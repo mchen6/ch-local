@@ -1353,3 +1353,15 @@ test('start runs nothing from a home another user could change: exit 2, with the
     fs.chmodSync(home, 0o700);
   }
 });
+
+// The shared runtime's kill grace (1.1): after its SIGTERM, a runtime
+// with no call left still waits for its charges to be written, up to the
+// local store's UPDATE_WAIT_MS (10 s) and its margins -- countinghouse's
+// lib/shutdown.js, whose test pins that bound under 12 s. So SIGKILL comes
+// at 13 s, still under STOP_MS, the daemon's wait for a stopped runtime.
+test('the shared runtime is killed 13 s after its SIGTERM, under the daemon\'s STOP_MS', () => {
+  const {SESSION_KILL_MS} = require('../lib/start');
+  const {STOP_MS} = require('../lib/daemon');
+  assert.strictEqual(SESSION_KILL_MS, 13000);
+  assert.ok(SESSION_KILL_MS < STOP_MS, `${SESSION_KILL_MS} < ${STOP_MS}`);
+});

@@ -1510,3 +1510,55 @@ test('cold start: the give-up line says the bound in whole seconds', async() => 
     fs.rmSync(home, {recursive: true, force: true});
   }
 });
+
+// The daemon's own stop signal (1.1): its runtime drains first, as an
+// upgrade's does -- its calls answered and billed, bounded by drainBoundMs --
+// then stops; a second signal stops it at once. (Before, the first signal
+// stopped it at once: a call running then went unbilled.)
+test('a stop signal: the runtime is asked to drain first, and stopped once it says drained', async() => {
+  const {home, io} = setup();
+  io.daemonDrainMs = 5000;
+  try {
+    const s = scripted(home);
+    let answer = null;
+    s.drainHold = new Promise((r) => { answer = r; });
+    const done = daemon({home}, io, {run: s.run});
+    const one = await s.nth(0);
+    await adopted(home);
+    io.signal('SIGTERM');
+    const until = Date.now() + 2000;
+    while (!one.requests.some((m) => m.type === 'drain') && Date.now() < until) await tick();
+    assert.ok(one.requests.some((m) => m.type === 'drain'), 'asked to drain');
+    await tick(100);
+    assert.strictEqual(one.ended, false, 'not stopped while it drains');
+    answer();
+    await tick(50);
+    assert.strictEqual(one.ended, false, 'nor once the drain is answered: it says drained when its calls end');
+    one.tell({type: 'drained'});
+    assert.strictEqual(await done, 0);
+    assert.strictEqual(one.ended, true, 'stopped after it drained');
+  } finally {
+    fs.rmSync(home, {recursive: true, force: true});
+  }
+});
+
+test('a second stop signal during the drain stops the runtime at once', async() => {
+  const {home, io} = setup();
+  io.daemonDrainMs = 5000;
+  try {
+    const s = scripted(home);
+    s.hangDrain = true;
+    const done = daemon({home}, io, {run: s.run});
+    const one = await s.nth(0);
+    await adopted(home);
+    io.signal('SIGTERM');
+    const until = Date.now() + 2000;
+    while (!one.requests.some((m) => m.type === 'drain') && Date.now() < until) await tick();
+    assert.strictEqual(one.ended, false, 'draining');
+    io.signal('SIGTERM');
+    assert.strictEqual(await done, 0);
+    assert.strictEqual(one.ended, true);
+  } finally {
+    fs.rmSync(home, {recursive: true, force: true});
+  }
+});
