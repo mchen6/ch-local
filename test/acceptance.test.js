@@ -651,6 +651,7 @@ test('shared: (b-latched) with no tested client a latched session is refused as 
   assert.deepStrictEqual(await failed(refusal('SETTING_DECLINED_THIS_SESSION', TEXT)), [REFUSED, SAME]);
   assert.deepStrictEqual(await failed(refusal('SETTING_CLIENT_NOT_CONFIRMED', TEXT)), [REFUSED, SAME], 'the latch\'s own refusal, while no client is tested');
   // (the own-lower sentence: the first's, word for word, and never the second's)
+  // (here the whole answers are alike, so only FIRST_OWN catches it: SAME alone would not)
   assert.deepStrictEqual(await failed(good, {unlatched: good}), [FIRST_OWN], 'a first session whose refusal lacks the sentence');
   assert.deepStrictEqual(await failed(good, {unlatched: refusal('SETTING_NEEDS_CONFIRMATION', `${TEXT} ${OWN.replace('restart your client', 'restart')}`)}), [FIRST_OWN, SAME], 'other words');
   assert.deepStrictEqual(await failed(refusal('SETTING_NEEDS_CONFIRMATION', `${TEXT} ${OWN}`)), [SAME, SECOND_NONE], 'a second session given the sentence');

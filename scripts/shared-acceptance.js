@@ -357,7 +357,9 @@ const LOCKED = 'not confirmed (locked in this session)';
 // 10 s, asking 60 s (above what the runtime started with) with no form: the
 // runtime's words (countinghouse lib/settings-tool.js OWN_LOWER: its lead,
 // and the short restart form SETTING_NEEDS_CONFIRMATION takes), the restart
-// command in this run's launcher form
+// command in this run's launcher form. It rests on (b)'s 10 s and the
+// runtime's start of 30 s (the default): a start of 60 s or more would give
+// the "ask again here" step instead
 const ownLower = (launcher) => `This session keeps its own lower value (10s), so that command alone won't change requestTimeout here: after it, run \`node "${launcher}" restart\`, then restart your client: this session keeps its own lower value across that restart.`;
 const OWN_LOWER_LEAD = 'This session keeps its own lower value';
 async function latchedChecks({second, first, why, reason, launcher, check}) {
@@ -375,7 +377,7 @@ async function latchedChecks({second, first, why, reason, launcher, check}) {
   const tail = ` ${ownLower(launcher)}`;
   const firstText = textOf(f);
   check('(b-latched) the first session, holding its own lower value, ends with the own-lower sentence word for word', firstText != null && firstText.endsWith(tail),
-    JSON.stringify(firstText).slice(0, 1500));
+    JSON.stringify({first: firstText, expectedEnd: tail}).slice(0, 2000));
   // (the first's answer before that sentence)
   const base = firstText != null && firstText.endsWith(tail) ? Object.assign({}, f, {content: [Object.assign({}, f.content[0], {text: firstText.slice(0, -tail.length)}), ...f.content.slice(1)]}) : f;
   check('(b-latched) word for word as the first session\'s, which is not latched', a != null && JSON.stringify(a) === JSON.stringify(base), JSON.stringify({second: a, first: base}).slice(0, 1500));
