@@ -186,7 +186,7 @@ jobs:
             if [ "$(npm view "$name@$version" version 2>/dev/null)" = "$version" ]; then
               echo "$name@$version is published already"
             else
-              (cd "$1" && npm publish --access public)
+              (cd "$1" && npm publish --access public --tag next)
             fi
           }
           for d in dist/npm-shim/ch-shim-*; do publish "$d"; done
