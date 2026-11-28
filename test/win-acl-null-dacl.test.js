@@ -1,9 +1,11 @@
 'use strict';
 require('./tmp-dirs');
 // A NULL DACL (no DACL at all: everyone has full access) on a home or a secret: what FAT32 and exFAT report, and what
-// SetSecurityInfo can set on NTFS. .NET's GetAccessRules gives no rule for it, so an ACL with an owner and no rules must
-// never read as private. The Windows legs only: a folder and a file of this test's own, each given a NULL DACL by .NET's
-// SetSecurityDescriptorSddlForm('D:NO_ACCESS_CONTROL') and SetAccessControl.
+// SetSecurityInfo can set on NTFS. A pin of what the check reads for one: .NET Framework's GetAccessRules (Windows
+// PowerShell 5.1, which ACL_FN runs) gives a single synthesized rule, Everyone (S-1-1-0), allow, all rights, so
+// privateProblem refuses it as accessible by S-1-1-0. A change in that (PowerShell 7's .NET, a reworked query) that left
+// a NULL DACL with no rule would read as private: this fails then. The Windows legs only: a folder and a file of this
+// test's own, each given a NULL DACL by .NET's SetSecurityDescriptorSddlForm('D:NO_ACCESS_CONTROL') and SetAccessControl.
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
