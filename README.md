@@ -1,11 +1,37 @@
 # @countinghouse/ch-local
 
-The countinghouse client-pack launcher: installs pinned packs into ~/.countinghouse, starts the runtime over stdio for Claude Code, Cursor, VS Code and Codex, prints each client's config entry, upgrades on request and never silently.
+**Ready-made tools for your coding agent that do the data work on your
+machine, so the raw data never reaches the model.**
+
+ch-local installs [countinghouse](https://github.com/mchen6/countinghouse)
+packs into Claude Code, Cursor, VS Code (Copilot) and Codex with one
+command, and keeps them running; upgrades are one command, or automatic if
+you turn that on.
+
+The first pack, **CI failure triage**, answers "why did CI fail?". It reads
+the failed runs and their logs from GitHub, cleans and redacts them, compares
+the failure with recent runs, and hands the agent only the few lines that
+explain it, whether it is new, flaky or recurring, and a receipt of what was
+read. Thousands of log lines stay on your machine.
 
 **Status: preview.** Every command below is built, with the Claude Code
 plugin: `start`, `session` and the shared runtime, and installing from npm
 (`install --pack <name>` with no `--from`). Installing from npm works once a
 release pins the packages; until then, install from tarballs with `--from`.
+
+## Quick start
+
+1. Node 24 (22.16 or later works): see [Before you start](docs/install/README.md#before-you-start).
+2. `npx @countinghouse/ch-local@latest install --pack ci-failure-triage`
+3. When it asks, add a read-only GitHub token. It stays on your machine, and
+   the pack talks only to GitHub.
+4. Connect your client: [Claude Code](docs/install/claude-code.md),
+   [Cursor](docs/install/cursor.md), [VS Code](docs/install/vscode.md) or
+   [Codex](docs/install/codex.md).
+
+Then ask your agent: *"Why did CI fail?"*
+
+Installs on Linux, macOS and Windows.
 
 ## What it does
 
