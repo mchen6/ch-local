@@ -42,7 +42,7 @@ test('the Claude Code page\'s agent section: the proxy check first, then the ins
   // (as read: the page wraps its sentences across lines)
   const section = page.slice(at, page.indexOf('\n## ', at + 1)).replace(/\s+/g, ' ');
   const proxy = section.indexOf('HTTPS_PROXY');
-  const install = section.indexOf('npx @countinghouse/ch-local install --pack ci-failure-triage');
+  const install = section.indexOf('npx @countinghouse/ch-local@latest install --pack ci-failure-triage');
   const plugin = section.indexOf('claude plugin install ch-packs@ch-packs');
   // (the plugin's one restart; a missing Git's restart before it is the user's own, in a new window)
   const restart = section.indexOf('ask the user to restart Claude Code');
@@ -160,6 +160,20 @@ test('the install README\'s Clients section says no client has been run on macOS
 });
 
 // Before you start (a person may follow the install page alone): the
+// Every npx install line the pages, the skills and the plugin give names
+// @latest: a plain name would run an older ch-local installed globally or in
+// the current project (npm exec takes any version there for a name alone)
+test('every npx install line in the pages, skills and plugin names @latest', () => {
+  const root = path.join(__dirname, '..');
+  const under = (dir, keep) => fs.readdirSync(dir, {recursive: true}).map((f) => path.join(dir, f)).filter((f) => keep(f) && fs.statSync(f).isFile());
+  const files = [...under(DOCS, (f) => f.endsWith('.md')), ...under(path.join(root, 'clients', 'claude-code', 'skills'), (f) => f.endsWith('SKILL.md')),
+    ...under(path.join(root, 'clients', 'claude-code', 'bin'), (f) => f.endsWith('.js')), path.join(root, 'README.md')];
+  for (const f of files) {
+    const plain = fs.readFileSync(f, 'utf8').match(/npx @countinghouse\/ch-local install/g);
+    assert.strictEqual(plain, null, `${path.relative(root, f)}: an npx install line without @latest`);
+  }
+});
+
 // README's first section says what a person needs and does before
 // any client page: the Node floor the launcher enforces (read from
 // lib/node-check.js), Node 24 on every route, the install command as the agent
@@ -174,7 +188,7 @@ test('the install README starts with Before you start: Node, the install command
   const floor = require('../lib/node-check').FLOOR.replace(/\.0$/, '');
   for (const text of ['**Node 24**', `${floor} or later works`, 'our tests run on Node 24 on Linux,', '`node -v`', '`v24.x`', '`brew install node@24`', 'add the PATH line that `brew info node@24` prints to your shell\'s startup file (~/.zshrc for zsh, the default; ~/.bash_profile for bash)', 'the macOS installer (.pkg) from https://nodejs.org/dist/latest-v24.x/. Or with Homebrew', 'https://nodejs.org/dist/latest-v24.x/', 'https://nodejs.org/en/download: choose v24 and Linux',
     `ch-local itself checks only for ${floor} or later`, 'answer N and paste a read-only token', 'Use your gh login\'s token for',
-    'npx @countinghouse/ch-local install --pack ci-failure-triage', 'Actions read and Contents read',
+    'npx @countinghouse/ch-local@latest install --pack ci-failure-triage', 'Actions read and Contents read',
     'ch-local credentials add ch-access-github', 'install asks for each module\'s key that is still missing']) assert.ok(section.includes(text), text);
   // (the prepared-folder route only until a release pins packages: the last test below checks it goes then)
   if (Object.keys(JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'lib', 'release-pins.json'), 'utf8')).pins || {}).length === 0) {
@@ -184,7 +198,7 @@ test('the install README starts with Before you start: Node, the install command
   }
   // (Node 24 on every route, never whatever is current: winget's LTS id and brew's node move to the newest major)
   assert.ok(!section.includes('winget install OpenJS.NodeJS.LTS') && !/brew install node(?!@24)/.test(section), 'every route gives 24');
-  const order = ['Node ', 'npx @countinghouse/ch-local install', 'credentials add', '**Then your client\'s page**'].map((t) => section.indexOf(t));
+  const order = ['Node ', 'npx @countinghouse/ch-local@latest install', 'credentials add', '**Then your client\'s page**'].map((t) => section.indexOf(t));
   assert.ok(order.every((n, i) => n >= 0 && (i === 0 || n > order[i - 1])), `in that order: ${order}`);
 });
 

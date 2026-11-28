@@ -23,7 +23,7 @@
    than 24 isn't tested; ch-local itself checks only for 22.16 or later.
 2. **Install the pack**, in your own terminal:
 
-       npx @countinghouse/ch-local install --pack ci-failure-triage
+       npx @countinghouse/ch-local@latest install --pack ci-failure-triage
 
    <!-- until a release: this paragraph, the Windows one after it and the Clients paragraph's "prepared local release" note go once lib/release-pins.json pins packages; test/docs.test.js then checks they are gone -->
    Installing from npm works once a release pins the packages. Until then,
