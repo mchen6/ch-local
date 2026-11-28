@@ -21,7 +21,7 @@ The launcher is `<home>/bin/ch-local.js`, where `<home>` is `$COUNTINGHOUSE_HOME
 
 First check whether `HTTPS_PROXY`, `HTTP_PROXY`, `https_proxy` or `http_proxy` is set in the environment. Check only whether each is set, and never print its value: a proxy address can hold a password. For example: `node -e "console.log(['HTTPS_PROXY','HTTP_PROXY','https_proxy','http_proxy'].filter((k) => process.env[k]))"`. If one is, say before anything else: "This release of countinghouse does not work through an HTTP proxy, so it can't install or run on a network that reaches the internet only through one." Then ask whether to try anyway.
 
-With the user's yes, run `npx @countinghouse/ch-local install --pack ci-failure-triage`. If the user names a local release folder instead (a pre-release build), use only that folder:
+With the user's yes, run `npx @countinghouse/ch-local@latest install --pack ci-failure-triage`. If the user names a local release folder instead (a pre-release build), use only that folder:
 
 - First, before any command uses the path, check its characters (on Windows, change each backslash to a forward slash yourself first, never with a command): it is absolute and uses only ASCII letters, digits, spaces and `_ / . : @ % + = , ~ -`, with no `'`, `$`, backquote, double quote, backslash or line break. On Linux and macOS it starts with one `/`; on Windows it starts with a drive letter, as `C:/` (write it with forward slashes), never with `/` or `//`. If not, stop and tell the user.
 - Then check that it holds `ch-local/bin/ch-local.js`, `release/` and `pins.json`, with file tools only (or a command that uses the same single-quoted path). If not, stop and tell the user.

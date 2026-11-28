@@ -122,7 +122,7 @@ test('the setup skill: its frontmatter, the checked sentences verbatim, nothing 
   assert.ok(!/dev-server|countinghouse-dev|section 8/.test(skill));
   // (no credential handed through the conversation: no export of one, no value)
   assert.ok(!/\bexport [A-Z_]+=|GITHUB_TOKEN=|ghp_|github_pat_/.test(skill));
-  assert.strictEqual(require('node:crypto').createHash('sha256').update(skill).digest('hex'), 'c157aef03cb0265b835023dc3c7ce5db411a69b32e96aec9bed3ef71ee51a999', 'the checked text, byte for byte');
+  assert.strictEqual(require('node:crypto').createHash('sha256').update(skill).digest('hex'), '2f5477ee04ac6141288208e062724a9b348941de4ea12d2fd3cb5a2276dded23', 'the checked text, byte for byte');
 });
 
 test('launch.js without an installed launcher exits non-zero with one line naming the install command', () => {
@@ -132,7 +132,8 @@ test('launch.js without an installed launcher exits non-zero with one line namin
     assert.strictEqual(r.status, 1);
     assert.strictEqual(r.stdout, '', 'stdout is the MCP channel: nothing on it');
     assert.strictEqual(r.stderr.trim().split('\n').length, 1);
-    assert.match(r.stderr, new RegExp(esc(`npx ${SCOPE}/ch-local install --pack ci-failure-triage`)));
+    // (@latest: npx never picks up an older ch-local installed globally or in the current project)
+    assert.match(r.stderr, new RegExp(esc(`npx ${SCOPE}/ch-local@latest install --pack ci-failure-triage`)));
     // (COUNTINGHOUSE_HOME set: the home named in words, on every platform,
     // or the install goes to the default home -- the closing pass, L3)
     assert.match(r.stderr, new RegExp(esc(`install --pack ci-failure-triage (with COUNTINGHOUSE_HOME set to ${home})`)));

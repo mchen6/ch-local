@@ -199,7 +199,7 @@ function main() {
   const isDefault = set != null && def != null && same(set, def);
   const shown = set == null || isDefault ? null : /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/.test(set) ? 'the folder it names now' : set;
   const named = shown != null ? ` (with COUNTINGHOUSE_HOME set to ${shown})` : '';
-  if (!fs.existsSync(launcher)) fail(`the launcher is not installed at ${launcher}; install it with: npx @countinghouse/ch-local install --pack ci-failure-triage${named}`);
+  if (!fs.existsSync(launcher)) fail(`the launcher is not installed at ${launcher}; install it with: npx @countinghouse/ch-local@latest install --pack ci-failure-triage${named}`);
   // (nothing runs from a home another user could change: exit 2)
   const checked = homeProblem(path.dirname(path.dirname(launcher)), launcher);
   if (checked.problem != null) fail(`${checked.problem}; nothing was started`, 2);
