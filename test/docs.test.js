@@ -119,7 +119,7 @@ test('the Cursor, VS Code and Codex pages say the skills come with Claude Code o
 // (a first session after the shared runtime stopped: what Cursor may say once, and the step if its tools don't appear)
 test('the Cursor page says what a first session after the shared runtime stopped may show, in its Add section', () => {
   const page = fs.readFileSync(path.join(DOCS, 'cursor.md'), 'utf8');
-  const line = 'On the first session after the shared runtime has stopped (after a reboot, for example), Cursor may say once that countinghouse "failed during live tool discovery". If its tools don\'t appear, run `agent mcp list` again.';
+  const line = 'On the first session after the shared runtime has stopped (after a reboot or an upgrade, for example), Cursor may say once that countinghouse "failed during live tool discovery". If its tools don\'t appear, turn countinghouse off and on in Cursor Settings → MCP; in Cursor\'s CLI, ask again.';
   const from = page.search(/^## Add$/m), rest = page.slice(from + 1), to = rest.search(/^## /m);
   const section = (to < 0 ? rest : rest.slice(0, to)).replace(/\s+/g, ' ');
   assert.ok(from >= 0 && section.includes(line), 'cursor.md: the first-session line, word for word, in its Add section');
