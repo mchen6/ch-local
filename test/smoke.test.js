@@ -46,6 +46,8 @@ async function addAtTerminal(home, launcher, own, env) {
       {env, encoding: 'utf8', timeout: 120000});
   }
   const lib = (n) => require(path.join(home, 'app', 'node_modules', '@countinghouse', 'ch-local', 'lib', n));
+  // (as the installed launcher does: its own home, where no variable names one)
+  if (env.COUNTINGHOUSE_HOME == null || env.COUNTINGHOUSE_HOME === '') env = {...env, COUNTINGHOUSE_HOME: home};
   let out = '';
   const asked = [];
   const io = {stdout: {write: (t) => { out += t; }}, stderr: {write: (t) => { out += t; }}, env, node: process.execPath, version: process.version,
