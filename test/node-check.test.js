@@ -48,7 +48,8 @@ test('node-check loads on an old Node: no node: requires, no newer syntax it nee
 // business's words. Homebrew's node@24 is keg-only, so `brew install node@24`
 // alone leaves `node -v` where it was: the PATH line `brew info node@24`
 // prints is part of the route. winget has no per-major id for 24, so Windows
-// takes the .msi from latest-v24.x. Each command and address stands on its
+// takes the .msi from latest-v24.x, the x64 one while ch-local's own Windows
+// runs are x64 only. Each command and address stands on its
 // own indented line with nothing after it, so a copy of it is whole.
 const BLOCKS = {
   darwin: [
@@ -61,7 +62,8 @@ const BLOCKS = {
     '     and open a new terminal'
   ],
   win32: [
-    '     the Windows installer (.msi, x64) from',
+    '     the Windows installer (.msi, x64; our end-to-end Windows checks run',
+    '     on x64, and x64 Node also runs on arm64 Windows 11) from',
     '       https://nodejs.org/dist/latest-v24.x/',
     '     then open a new terminal'
   ],

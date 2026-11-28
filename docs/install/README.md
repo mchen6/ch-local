@@ -15,7 +15,8 @@
      `brew install node@24`, then add the PATH line that `brew info node@24`
      prints to your shell's startup file (~/.zshrc for zsh, the default;
      ~/.bash_profile for bash), and open a new terminal.
-   - Windows: the Windows installer (`.msi`, x64) from
+   - Windows: the Windows installer (`.msi`, x64; our end-to-end Windows
+     checks run on x64, and x64 Node also runs on arm64 Windows 11) from
      https://nodejs.org/dist/latest-v24.x/.
 
    After an installer, open a new terminal before `node -v`. A newer major
