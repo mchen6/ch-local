@@ -345,11 +345,23 @@ const terminalInJson = (launcher, args) => JSON.stringify(`node "${launcher}" ${
 // decline; that it is latched, and the other is not, is in each session's own
 // history; the conditions handed over say why; a tightening still applies to
 // it; and another session's settings are its own. (With a client on the list
-// the latch has a refusal of its own again: the (b1) todo.)
+// the latch has a refusal of its own again: the (b1) todo.) The first session
+// holds its own lower value (10 s), so its refusal ends with the runtime's
+// own-lower sentence (countinghouse #601): the second's, with no value of its
+// own, is the first's before that sentence, word for word, and has none.
 // second, first: each session's tools/call of countinghouse_settings; why:
 // the conditions line's `why` ({reason, at?}) for the second client; reason:
 // the fixture's own expected reason. -> nothing; each finding via check().
 const LOCKED = 'not confirmed (locked in this session)';
+// the sentence a refusal gains for a session holding its own lower value of
+// 10 s, asking 60 s (above what the runtime started with) with no form: the
+// runtime's words (countinghouse lib/settings-tool.js OWN_LOWER: its lead,
+// and the short restart form SETTING_NEEDS_CONFIRMATION takes), the restart
+// command in this run's launcher form. It rests on (b)'s 10 s and the
+// runtime's start of 30 s (the default): a start of 60 s or more would give
+// the "ask again here" step instead
+const ownLower = (launcher) => `This session keeps its own lower value (10s), so that command alone won't change requestTimeout here: after it, run \`node "${launcher}" restart\`, then restart your client: this session keeps its own lower value across that restart.`;
+const OWN_LOWER_LEAD = 'This session keeps its own lower value';
 async function latchedChecks({second, first, why, reason, launcher, check}) {
   check('(b-latched) the conditions handed over for the second client say no, with the fixture\'s reason', why != null && why.reason === reason, JSON.stringify(why));
   const ask = {action: 'set', name: 'requestTimeout', value: '60s'};
@@ -360,7 +372,16 @@ async function latchedChecks({second, first, why, reason, launcher, check}) {
     a != null && a.isError === true && a.code === 'SETTING_NEEDS_CONFIRMATION' && JSON.stringify(a.content).includes(terminalInJson(launcher, 'settings set requestTimeout 60s')),
     JSON.stringify(loosen).slice(0, 1000));
   const unlatched = await first(ask);
-  check('(b-latched) word for word as the first session\'s, which is not latched', a != null && JSON.stringify(a) === JSON.stringify(answer(unlatched)), JSON.stringify({second: a, first: answer(unlatched)}).slice(0, 1500));
+  const f = answer(unlatched);
+  const textOf = (x) => (x != null && Array.isArray(x.content) && x.content[0] != null && typeof(x.content[0].text) === 'string' ? x.content[0].text : null);
+  const tail = ` ${ownLower(launcher)}`;
+  const firstText = textOf(f);
+  check('(b-latched) the first session, holding its own lower value, ends with the own-lower sentence word for word', firstText != null && firstText.endsWith(tail),
+    JSON.stringify({first: firstText, expectedEnd: tail}).slice(0, 2000));
+  // (the first's answer before that sentence)
+  const base = firstText != null && firstText.endsWith(tail) ? Object.assign({}, f, {content: [Object.assign({}, f.content[0], {text: firstText.slice(0, -tail.length)}), ...f.content.slice(1)]}) : f;
+  check('(b-latched) word for word as the first session\'s, which is not latched', a != null && JSON.stringify(a) === JSON.stringify(base), JSON.stringify({second: a, first: base}).slice(0, 1500));
+  check('(b-latched) the second session, with no value of its own, has no own-lower sentence', textOf(a) != null && !textOf(a).includes(OWN_LOWER_LEAD), JSON.stringify(textOf(a)).slice(0, 1500));
   const asked = async (call) => { const got = await call({action: 'get'}); return got.result != null && got.result.structuredContent != null ? got.result.structuredContent : null; };
   const changes = (got) => (got == null ? null : (got.history || []).filter((h) => h.setting === 'requestTimeout').map((h) => h.change));
   const here = changes(await asked(second));
