@@ -36,6 +36,28 @@ const {realIo, session, releaseFor, installWith} = require('./upgrade-helpers');
 // writable again by ch-local's own unlockTree, as uninstall does)
 const {unlockTree} = require('../lib/own-tree');
 
+// add-module, its question answered y at a terminal: on Linux and macOS through a pseudo-terminal
+// (test/pty-answer.py). Windows has no pseudo-terminal here, so, as scripts/acceptance.js does, the yes is stood in:
+// the installed ch-local's own addModule, run in this process with an io that answers y -- every check add-module
+// makes before and after its yes, only the terminal stood in. -> {status, stdout, stderr}
+async function addAtTerminal(home, launcher, own, env) {
+  if (process.platform !== 'win32') {
+    return spawnSync('python3', [path.join(ROOT, 'test', 'pty-answer.py'), 'y', 'Add it? [y/N]', process.execPath, launcher, 'add-module', own],
+      {env, encoding: 'utf8', timeout: 120000});
+  }
+  const lib = (n) => require(path.join(home, 'app', 'node_modules', '@countinghouse', 'ch-local', 'lib', n));
+  // (as the installed launcher does: its own home, where no variable names one)
+  if (env.COUNTINGHOUSE_HOME == null || env.COUNTINGHOUSE_HOME === '') env = {...env, COUNTINGHOUSE_HOME: home};
+  let out = '';
+  const asked = [];
+  const io = {stdout: {write: (t) => { out += t; }}, stderr: {write: (t) => { out += t; }}, env, node: process.execPath, version: process.version,
+    platform: process.platform, homedir: os.homedir, pid: process.pid, alive: lib('run-liveness.js').processAlive, hostname: os.hostname(),
+    interactive: true, stdoutTTY: true, ask: async (q) => { asked.push(q); return 'y'; }};
+  const status = await lib('own-command.js').addModule({dir: own}, io, {where: lib('home.js').layout(env, os.homedir)});
+  // (the one question, as at a terminal)
+  return {status: asked.length === 1 && asked[0] === 'Add it? [y/N] ' ? status : `asked ${JSON.stringify(asked)}`, stdout: out, stderr: ''};
+}
+
 test('the smoke test: a no-remote pack installed with --unreleased-pins, started through ch-local, answers over MCP with a receipt',
   {timeout: 900000, skip: RUNTIME == null && 'CH_SMOKE_RUNTIME_TGZ is not set (CI\'s smoke job sets it to a countinghouse tarball)'}, async () => {
     const work = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-smoke-'));
@@ -126,8 +148,7 @@ test('the smoke test: a no-remote pack installed with --unreleased-pins, started
       assert.strictEqual(noTerminal.status, 2, `${noTerminal.stdout}\n${noTerminal.stderr}`);
       assert.match(noTerminal.stderr, /add-module asks you, in your own terminal: run `node ".+ch-local\.js" add-module ".+own-smoke"` there\./);
       assert.ok(!fs.existsSync(path.join(home, 'own.json')), 'nothing added without a terminal');
-      const added = spawnSync('python3', [path.join(ROOT, 'test', 'pty-answer.py'), 'y', 'Add it? [y/N]', process.execPath, launcher, 'add-module', own],
-        {env: plain, encoding: 'utf8', timeout: 120000});
+      const added = await addAtTerminal(home, launcher, own, plain);
       assert.strictEqual(added.status, 0, `${added.stdout}\n${added.stderr}`);
       assert.match(added.stdout, /^Add your own module own-smoke 1\.0\.0 \(code [0-9a-f]{12}, 4 files\)\?\r?$/m, added.stdout);
       assert.match(added.stdout, /^It calls ch-step-smoke\.\r?$/m, added.stdout);
@@ -177,8 +198,7 @@ test('the smoke test: a no-remote pack installed with --unreleased-pins, started
       await saysWithin('not confirmed', 90000);
       const stillOn = spawnSync(process.execPath, [launcher, 'status'], {env: plain, encoding: 'utf8', timeout: 60000});
       assert.match(stillOn.stdout, /own-smoke \(own, unpinned, [0-9a-f]{12}\)\s+still on in the running runtime; its files changed since you added it: run `.+add-module ".+own-smoke"` again/, stillOn.stdout);
-      const addedAgain = spawnSync('python3', [path.join(ROOT, 'test', 'pty-answer.py'), 'y', 'Add it? [y/N]', process.execPath, launcher, 'add-module', own],
-        {env: plain, encoding: 'utf8', timeout: 120000});
+      const addedAgain = await addAtTerminal(home, launcher, own, plain);
       assert.strictEqual(addedAgain.status, 0, `${addedAgain.stdout}\n${addedAgain.stderr}`);
       assert.match(addedAgain.stdout, new RegExp(`Added own-smoke \\(own, ${hash[1]}\\): your clients see it now\\.`), addedAgain.stdout);
       // ("now": the first call after it)
