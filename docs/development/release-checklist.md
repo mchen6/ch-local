@@ -96,7 +96,9 @@ The checks are grouped. Within a group, the order doesn't matter.
     - How: each repository's Settings → Environments.
     - Check: a protected environment that only the release workflow uses,
       requiring the maintainer's approval.
-    - Evidence: `gh api repos/<owner>/<repo>/environments` for each.
+    - Evidence: `gh api repos/<owner>/<repo>/environments` for each, and
+      each publish workflow (`publish.yml`, and ch-local's `shim.yml`)
+      naming it: `environment: npm-release` on its publish job.
 12. **The tag rulesets are in place.**
     - How: each repository's Settings → Rules.
     - Check: `v*` and `shim-v*` tags only on commits reachable from `main`,
@@ -107,11 +109,13 @@ The checks are grouped. Within a group, the order doesn't matter.
 13. **Trusted publishers are configured on npm for every package a release
     pins.**
     - Which packages: `@countinghouse/ch-local`, `countinghouse`, each pack
-      and part, and the shim's six `@countinghouse/ch-shim-<os>-<arch>`
-      packages.
+      and part, and the shim's seven: the meta package
+      `@countinghouse/ch-shim` and its six
+      `@countinghouse/ch-shim-<os>-<arch>` packages (shim.yml publishes all
+      seven).
     - Check: each is tied to its repository and its workflow (`publish.yml`,
-      or `shim.yml` for the shim's six), with "require two-factor
-      authentication and disallow tokens" on.
+      or `shim.yml` for the shim's seven) and environment `npm-release`,
+      with "require two-factor authentication and disallow tokens" on.
     - Evidence: each package's settings on npmjs.com.
     - Also: a published shim names no local home path (byte check); shim.yml remap in 1.1.
 14. **No tag and no publish has happened before.**
