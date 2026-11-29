@@ -2903,3 +2903,78 @@ for (const speaks of [true, false]) {
     }
   });
 }
+
+// M1 (countinghouse #627's kept, {name, version, heldBy}): a swap's load can
+// keep a module another unit holds, at its old code. The path that reaches it
+// is ch-local's own record: a unit whose load was never answered, which the
+// runtime did load, holds the module. A stand-in runtime that does what the
+// real one does: each load held, answered or not; a load keeps what another
+// held unit holds, saying the version it runs and who holds it.
+function holdingRuntime({silent = new Set()} = {}) {
+  const units = new Map();   // name -> dirs, as loaded
+  const treeOf = (dir) => path.basename(dir);
+  const answer = (m) => {
+    if (m.type === 'unload') { units.delete(named(m)); return {ok: true}; }
+    if (m.type !== 'load') return {ok: true};
+    const kept = Object.keys(m.dirs).flatMap((n) => {
+      const by = [...units].find(([u, d]) => u !== m.name && d[n] != null);
+      return by == null ? [] : [{name: n, version: treeOf(by[1][n]), heldBy: by[0]}];
+    });
+    // (what it kept stays at the holder's code: the unit's closure as it runs)
+    units.set(m.name, Object.assign({}, m.dirs, ...kept.map((k) => ({[k.name]: units.get(k.heldBy)[k.name]}))));
+    if (silent.has(m.name)) { silent.delete(m.name); return null; }
+    return {ok: true, kept};
+  };
+  return {units, answer};
+}
+
+test('M1, the real path: a unit whose load was never answered holds a callee whose code then changed: that load is seen to have landed, and the swap ends at the new code', {skip: OWN_SKIP}, async () => {
+  const rt = holdingRuntime({silent: new Set(['my-c'])});
+  const s = await running({codes: NEW_CODES, timeoutMs: 300, answer: rt.answer});
+  try {
+    const run = () => JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8'));
+    const b = placeOwn(s.home, 'my-b');
+    const a = placeOwn(s.home, 'my-a', {calls: ['my-b/toolService.run']});
+    const c = placeOwn(s.home, 'my-c', {calls: ['my-b/toolService.run']});
+    writeOwnRecord(b.where, {v: 1, modules: {'my-b': b.entry, 'my-a': a.entry, 'my-c': c.entry}});
+    await until(() => run().ownSeen != null && ['my-a', 'my-b', 'my-c'].every((n) => run().ownSeen[n] != null));
+    assert.strictEqual(run().ownSeen['my-c'].state, 'waits', 'premise: my-c\'s load not answered (the runtime holds it)');
+    const b2 = placeOwn(s.home, 'my-b', {body: '// edited\n'});
+    writeOwnRecord(b.where, {v: 1, modules: {'my-b': b2.entry, 'my-a': a.entry, 'my-c': c.entry}});
+    await until(() => run().loaded['my-b'] === b2.tree && run().ownSeen['my-c'] != null && run().ownSeen['my-c'].state === 'loaded', 15000);
+    // (what runs, as the stand-in holds it: every unit at my-b's new code)
+    for (const n of ['my-a', 'my-b', 'my-c']) assert.strictEqual(path.basename(rt.units.get(n)['my-b']), b2.tree, `${n} runs my-b's new code`);
+    assert.ok(!/keeps its earlier code|didn't confirm the reload/.test(s.f.err), s.f.err.slice(-1500));
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
+test('M1, a holder ch-local never asked for: recorded at the code that runs, the neutral line once, not swapped again', {skip: OWN_SKIP}, async () => {
+  let held = null;
+  const s = await running({codes: NEW_CODES, answer: (m) => (m.type === 'load' && named(m) === 'my-b' && held != null ? {ok: true, kept: [{name: 'my-b', version: held, heldBy: null}]} : {ok: true})});
+  try {
+    const run = () => JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8'));
+    const b = placeOwn(s.home, 'my-b');
+    writeOwnRecord(b.where, {v: 1, modules: {'my-b': b.entry}});
+    await until(() => run().loaded['my-b'] === b.tree);
+    held = b.tree;   // (the runtime holds my-b's old code outside any unit)
+    const b2 = placeOwn(s.home, 'my-b', {body: '// edited\n'});
+    const at = s.requests.length;
+    writeOwnRecord(b.where, {v: 1, modules: {'my-b': b2.entry}});
+    await until(() => asksOf(s, at).includes('load my-b'));
+    await new Promise((r) => setTimeout(r, 300));
+    assert.strictEqual(run().loaded['my-b'], b.tree, 'recorded at the code that runs');
+    const line = 'my-b not loaded in place: the running runtime didn\'t confirm the reload; restart to load it (restart your client)';
+    const then = s.requests.length;
+    const d = placeOwn(s.home, 'my-d');
+    writeOwnRecord(b.where, {v: 1, modules: {'my-b': b2.entry, 'my-d': d.entry}});
+    await until(() => run().loaded['my-d'] != null);
+    assert.deepStrictEqual(asksOf(s, then), ['load my-d'], 'not swapped again');
+    assert.strictEqual(s.f.err.split(line).length - 1, 1, s.f.err.slice(-1500));
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
