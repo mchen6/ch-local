@@ -76,7 +76,8 @@ test('the setup skill: its frontmatter, the checked sentences verbatim, nothing 
     'First check whether `HTTPS_PROXY`, `HTTP_PROXY`, `https_proxy` or `http_proxy` is set in the environment.',
     '"countinghouse is ready. You can ask me what countinghouse can do for you, or how to design a composite scenario."',
     'Call `countinghouse_overview` and answer from it alone, in at most ten lines',
-    'https://github.com/mchen6/countinghouse/blob/master/docs/module-development.md',
+    'https://github.com/mchen6/countinghouse/blob/v8.0.0/docs/module-development.md',
+    'https://github.com/mchen6/countinghouse/blob/v8.0.0/docs/composite-tools.md',
     'that the sandbox is a security boundary; that modules cannot reach the network; that a module learns nothing about other files;',
     'Check only whether each is set, and never print its value: a proxy address can hold a password.',
     // (the reviewer's high on #105, round 1: the folder alone, the one
@@ -122,7 +123,7 @@ test('the setup skill: its frontmatter, the checked sentences verbatim, nothing 
   assert.ok(!/dev-server|countinghouse-dev|section 8/.test(skill));
   // (no credential handed through the conversation: no export of one, no value)
   assert.ok(!/\bexport [A-Z_]+=|GITHUB_TOKEN=|ghp_|github_pat_/.test(skill));
-  assert.strictEqual(require('node:crypto').createHash('sha256').update(skill).digest('hex'), '2f5477ee04ac6141288208e062724a9b348941de4ea12d2fd3cb5a2276dded23', 'the checked text, byte for byte');
+  assert.strictEqual(require('node:crypto').createHash('sha256').update(skill).digest('hex'), 'a802ae1a715130c297919346b4288ca102a6caf53a4e5c0db4b48408d177fefd', 'the checked text, byte for byte');
 });
 
 test('launch.js without an installed launcher exits non-zero with one line naming the install command', () => {
