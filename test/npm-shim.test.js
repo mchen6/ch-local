@@ -61,7 +61,8 @@ test('assemble refuses a missing binary, a version that is not [package]\'s, a p
     assert.throws(() => assemble(args('9.9.9', '1.2.3')), /shim\/Cargo.toml says 1.2.3/, 'the decoy 9.9.9 is not [package]\'s');
     assert.throws(() => assemble(args('1.0.0-rc.1')), /a release x.y.z only/);
     assert.throws(() => assemble(args('0.0.0')), /unwired scaffold/);
-    assert.strictEqual(cargoVersion(), '0.0.0', 'the scaffold itself is 0.0.0');
+    // (the scaffold's 0.0.0 stays refused above; the shim's first release is 1.0.0, with ch-local 1.0.0)
+    assert.strictEqual(cargoVersion(), '1.0.0', 'the shim\'s release version');
   } finally {
     fs.rmSync(dir, {recursive: true, force: true});
   }
