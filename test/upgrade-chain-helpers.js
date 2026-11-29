@@ -103,7 +103,8 @@ async function publishRelease({reg, root, code, work, runtimeTgz, io, at, edit =
 }
 
 // A fresh install from the registry, as `npx @countinghouse/ch-local@<v> install --pack smoke` runs it: the published tarball
-// unpacked into a directory of its own, its own install() required from there.
+// unpacked into a directory of its own, its own install() required from there, then its own offerAuto() as bin/ch-local.js
+// runs it after an install --pack (a 1.0 release asks at a terminal; this tree gives its notice).
 async function installFromRegistry({selfTgz, work, io, fromNpm}) {
   const dir = path.join(work, `npx-${path.basename(selfTgz, '.tgz')}`);
   fs.mkdirSync(dir, {recursive: true});
@@ -113,20 +114,40 @@ async function installFromRegistry({selfTgz, work, io, fromNpm}) {
   const code = path.join(dir, 'package');
   const status = await require(path.join(code, 'lib', 'install')).install({pack: 'smoke'}, io, undefined, fromNpm);
   if (status !== 0) throw new Error(`the install from the registry failed (${status}): ${io.err.slice(-4000)}`);
+  await require(path.join(code, 'lib', 'upgrade')).offerAuto(io);
   return code;
 }
 
 // `ch-local upgrade` (or `upgrade --auto on|off` with opts.auto), run by the home's own installed ch-local (its code and its
 // release document).
 const homeCode = (home) => path.join(home, 'app', 'node_modules', '@countinghouse', 'ch-local');
+// A home's own code, loaded fresh at each call: an upgrade swaps <home>/app in place, so the same paths name another
+// release's code, and Node's require cache would hand back the release loaded before the swap (it did: the default-on
+// leg's first run checked with 1.0.0's code after the upgrade to this tree).
+function homeRequire(home, rel) {
+  const under = [home, fs.realpathSync.native(home)].map((d) => d + path.sep);
+  for (const k of Object.keys(require.cache)) if (under.some((d) => k.startsWith(d))) delete require.cache[k];
+  return require(path.join(homeCode(home), rel));
+}
 function upgradeFromHome(home, io, fromNpm, opts = {}) {
-  return require(path.join(homeCode(home), 'lib', 'upgrade')).upgrade(opts, io, fromNpm);
+  return homeRequire(home, 'lib/upgrade').upgrade(opts, io, fromNpm);
 }
 
 // `upgrade --apply-auto`'s work, by the home's own installed ch-local, at the clock `now` (the child takes no test
 // argument by design: the registry and the root reach it here only, in this process)
 function autoApplyFromHome(home, io, fromNpm, now) {
-  return require(path.join(homeCode(home), 'lib', 'auto-apply')).autoApply({io, now, fromNpm});
+  return homeRequire(home, 'lib/auto-apply').autoApply({io, now, fromNpm});
+}
+
+// start's automatic check, by the home's own installed ch-local, at the clock `now`; the child it would run
+// (`upgrade --apply-auto`) recorded, never run. -> {r, said, runs}
+async function autoCheckFromHome(home, env, now) {
+  const said = [];
+  const runs = [];
+  const io = Object.assign(chainIo(env), {pid: process.pid, exec: async (cmd, args) => { runs.push(args); return {status: 0, stdout: ''}; }});
+  const where = homeRequire(home, 'lib/home').layout(env);
+  const r = await require(path.join(homeCode(home), 'lib', 'auto-upgrade')).autoCheck({where, io, say: (x) => said.push(x), host: 'chain', now});
+  return {r, said, runs};
 }
 
 // The shared path, as scripts/shared-acceptance.js runs it: the shim built from this checkout and put in the home, run by
@@ -175,4 +196,4 @@ function addCredential(tree, {variable = 'SMOKE_EXTRA_TOKEN', url = 'https://api
   return tree;
 }
 
-module.exports = {SELF, chainIo, publishRelease, installFromRegistry, upgradeFromHome, autoApplyFromHome, sharedSession, shim, fromNpmOf, tmpWork, identityFor, addCredential};
+module.exports = {SELF, chainIo, publishRelease, installFromRegistry, upgradeFromHome, autoApplyFromHome, autoCheckFromHome, sharedSession, shim, fromNpmOf, tmpWork, identityFor, addCredential};

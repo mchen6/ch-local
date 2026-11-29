@@ -223,3 +223,57 @@ test('automatic, through the running daemon: 71 h waits, 73 h installs, the daem
   });
 });
 
+// on by default (docs/development/auto-upgrade.md, "On by default"; drafted on one reading, pending the maintainer's
+// ruling): what a 1.0 home does once this tree is installed over it
+const settingsOf = (home) => { try { return JSON.parse(fs.readFileSync(path.join(home, 'settings.json'), 'utf8')).values || {}; } catch (e) { return {}; } };
+test('default on: a 1.0 home never asked (no terminal at its install) is told once at its first check on this tree, then on', {timeout: 2400000, skip}, async () => {
+  await world(async (w) => {
+    const {home, env, at} = await installedHome(w, {tree: (dir, version) => h.treeAt(V1, dir, version), version: '1.0.0'});
+    assert.strictEqual(settingsOf(home).autoUpgrade, undefined, '1.0 left it unset: no terminal to ask');
+    await publishNext(w, env, at, {version: '1.0.1'});
+    const up = c.chainIo(env, ['yes']);
+    assert.strictEqual(await c.upgradeFromHome(home, up, w.fromNpm), 0, `${up.out}\n${up.err}`);
+    assert.strictEqual(h.launcherVersion(home), '1.0.1');
+    const T = Date.now();
+    const first = await c.autoCheckFromHome(home, env, T);
+    assert.deepStrictEqual([first.r.why, first.runs.length], ['told', 0], JSON.stringify(first.r));
+    assert.strictEqual(first.said.length, 1);
+    assert.match(first.said[0], /^automatic upgrades are on by default from the next check: .*upgrade --auto off` turns them off$/);
+    assert.strictEqual(settingsOf(home).autoUpgrade, undefined, 'nothing stored for the person');
+    const next = await c.autoCheckFromHome(home, env, T + 60e3);
+    assert.deepStrictEqual([next.r.checked, next.runs.map((a) => a.slice(-2)), next.said], [true, [['upgrade', '--apply-auto']], []]);
+    // and the child, by the home's own code, takes a newer release as on: first seen, waiting
+    await publishNext(w, env, at, {version: '1.0.2'});
+    const seen = await c.autoApplyFromHome(home, c.chainIo(env), w.fromNpm, T + 120e3);
+    assert.strictEqual(seen.outcome, 'waiting', JSON.stringify(seen));
+  });
+});
+
+test('default on: a 1.0 home that turned them off keeps off on this tree, and is told nothing', {timeout: 2400000, skip}, async () => {
+  await world(async (w) => {
+    const {home, env, at} = await installedHome(w, {tree: (dir, version) => h.treeAt(V1, dir, version), version: '1.0.0'});
+    const off = c.chainIo(env);
+    assert.strictEqual(await c.upgradeFromHome(home, off, w.fromNpm, {auto: 'off'}), 0, `${off.out}\n${off.err}`);
+    assert.strictEqual(settingsOf(home).autoUpgrade, false);
+    await publishNext(w, env, at, {version: '1.0.1'});
+    const up = c.chainIo(env, ['yes']);
+    assert.strictEqual(await c.upgradeFromHome(home, up, w.fromNpm), 0, `${up.out}\n${up.err}`);
+    for (const dt of [0, 60e3, 2 * 24 * H]) {
+      const r = await c.autoCheckFromHome(home, env, Date.now() + dt);
+      assert.deepStrictEqual([r.r.why, r.runs.length, r.said], ['off', 0, []]);
+    }
+    await publishNext(w, env, at, {version: '1.0.2'});
+    assert.strictEqual((await c.autoApplyFromHome(home, c.chainIo(env), w.fromNpm, Date.now() + 80 * H)).outcome, 'off');
+  });
+});
+
+test('default on: a fresh install of this tree gives the notice at install and asks nothing; on from the first check', {timeout: 2400000, skip}, async () => {
+  await world(async (w) => {
+    const {home, env} = await installedHome(w);
+    assert.strictEqual(settingsOf(home).autoUpgrade, undefined);
+    assert.strictEqual(typeof JSON.parse(fs.readFileSync(path.join(home, 'upgrade-check.json'), 'utf8')).defaultOnTold, 'number', 'told at install');
+    const first = await c.autoCheckFromHome(home, env, Date.now() + 60e3);
+    assert.deepStrictEqual([first.r.checked, first.runs.length, first.said], [true, 1, []]);
+  });
+});
+
