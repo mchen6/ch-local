@@ -426,6 +426,19 @@ with the pins and floors moved to match.
     - Check: each package has its version on npm with provenance, `next`
       names it, and afterwards `latest` does too.
     - Evidence: `npm view <package> dist-tags` for every package.
+34. **Each placeholder is deprecated once `latest` names the release.**
+    - Why: a package npm had never seen before the release holds its
+      one-time placeholder (item 14) beside the release, and an install of
+      that version gets an empty package.
+    - How: the maintainer, with their own npm login: `npm deprecate
+      <package>@0.0.1-placeholder.0 "Placeholder for the first release;
+      install the latest version."` for each such package. Exactly that
+      version: never a range, never a release version, and never npm's own
+      `0.0.0-stage` stub, which isn't ours.
+    - Check: `latest` names the release version first (item 33), and
+      afterwards `npm view <package>@0.0.1-placeholder.0 deprecated` prints
+      the message for each.
+    - Evidence: that command's output for every such package.
 
 ## After the tag
 
