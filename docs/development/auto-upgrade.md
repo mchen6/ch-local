@@ -9,10 +9,10 @@ of them adds around it.
 
 - `ch-local upgrade` and automatic upgrades really install from npm, through
   one shared install step.
-- `ch-local install` asks once whether to turn automatic upgrades on.
-  - Only the user's own yes at a terminal turns them on. They're never on by
-    default.
-  - With no terminal to ask, they stay off.
+- Automatic upgrades are on by default (1.1), once the person has been told
+  so (below, "On by default"). A stored value always wins: a home that
+  answered no keeps off. *Which homes count as never set is pending the
+  maintainer's ruling; this is drafted on one reading of it.*
 - When on, only allowlisted, integrity-pinned, provenance-checked versions
   are installed. Each one is announced to the session and written to
   history, and `ch-local rollback` undoes it.
@@ -402,27 +402,39 @@ included (as the acceptance run's security review showed). So:
   - That lookup's `powershell.exe` is found under `SystemRoot`, which is on
     the allowlist and a client's config can set. That's a residual, below.
 
-## Turning it on
+## On by default
 
-- `ch-local install --pack <name>` asks once, after a successful install,
-  with the setting unset, at a terminal only (stdin a TTY). It says on
-  stdout: `Automatic upgrades install a new version of ch-local and
-  its packs, checked by its pin and its provenance, at the first check 72
-  hours or more after it was published and first seen here; a major or
-  breaking version, or one that adds to what you have or changes its
-  identity, always waits for your own <upgrade>. <rollback> returns to the
-  version before, while it is kept.` It then asks, on stderr, as every
-  loosening is asked: `Loosen autoUpgrade from off to on? This is kept until
-  you change it back. [y/N]`.
-  - `y` or `yes` turns them on, through `cliSet`, under the operator's
-    ceiling.
-  - Any other answer stores off, never asked again (so does a settings
-    file busy or unreadable at that moment). A refusal by the operator's
-    ceiling leaves it unset, so the next install asks again. With
-    no terminal, the install says: `automatic upgrades are off (no terminal
-    to ask); ch-local upgrade --auto on turns them on`, and leaves it unset.
-- A bare `install` and `add-pack` never ask.
-- `ch-local upgrade --auto on|off` stays as it is.
+*Drafted on one reading, pending the maintainer's ruling:* a home whose
+`autoUpgrade` was never set (a new install, and a 1.0 home that was never
+asked, or was installed with no terminal) is told once before anything
+changes for it. One helper decides, for start's check, the child, install
+and `settings list` (`lib/auto-default.js`):
+
+- A stored value wins, and nothing is said: on is on, and off (a 1.0 home
+  that answered no) is never turned on.
+- Never set, and not yet told: off. The notice is given once, on stdout:
+  `automatic upgrades are on by default: start checks for new versions at
+  most once a day, and a new one, checked by its pins and its provenance,
+  installs automatically at the first check 72 hours or more after it was
+  published and first seen here; a major or breaking version, or one that
+  adds to what you have or changes its identity, always waits for your own
+  <upgrade>; <rollback> returns to the version before, while it is kept.
+  They begin at the next check; <upgrade --auto off> turns them off`.
+  - `ch-local install --pack <name>` gives it after a successful install,
+    at a terminal or without one, and never asks a question.
+  - Otherwise start's first check gives it, records `told` in history, and
+    checks nothing that time.
+  - Its time is kept in `upgrade-check.json` (`defaultOnTold`). Nothing is
+    stored in `settings.json`: the default stays a default.
+- Never set, and told: on, from the next check. The child
+  (`upgrade --apply-auto`) never tells: unset and not told is off there.
+- Settings that can't be read are off, and nothing is said.
+- The operator's ceiling is checked first: forbidden, nothing is said, and
+  they are off.
+- `settings list` shows what is in effect: `autoUpgrade = on` once told.
+- A bare `install` and `add-pack` say nothing.
+- `ch-local upgrade --auto on|off` stays as it is: on is asked at a terminal
+  as a loosening, off is a tightening.
 
 ## Rollback
 
