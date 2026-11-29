@@ -15,11 +15,13 @@
 //   ch-local's own tarball, so it can't carry that digest.
 //
 // Each tarball's package.json is read in memory (lib/tar.js readMembers),
-// nothing unpacked. It refuses a tarball of another package, a ch-local whose
-// version is not this checkout's, and a runtime package the file pins at
-// another version or integrity. The lockfile is held to lib/lockfile-rules.js
-// with those tarballs, and the whole file to lib/release-pins.js, before
-// anything is written.
+// nothing unpacked. It runs after the pins are written: it refuses a
+// countinghouse the file doesn't pin, or pins at another version or
+// integrity (so the lockfile carries the published bytes' integrity), a
+// tarball of another package, and a ch-local whose version is not this
+// checkout's. The lockfile is held to lib/lockfile-rules.js with those
+// tarballs, and the whole file, as written, to lib/release-pins.js (its size
+// and floors included) before it is written, atomically (lib/atomic.js).
 //
 // It writes runtime.lockfile only; with --print it writes nothing and prints
 // the lockfile. Never the pins, never a tag, never a publish. It reaches the
@@ -35,6 +37,7 @@ const {tarballName} = require('../lib/unpack');
 const {runtimeLockfile} = require('../lib/release');
 const {lockfileProblem} = require('../lib/lockfile-rules');
 const {parseReleasePins} = require('../lib/release-pins');
+const {writeAtomic} = require('../lib/atomic');
 
 const RELEASE_PINS = path.join(__dirname, '..', 'lib', 'release-pins.json');
 const SELF = require('../package.json');
@@ -48,8 +51,8 @@ function parse(argv) {
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     if (k === '--print') a.print = true;
-    else if ((k === '--countinghouse' || k === '--ch-local') && i + 1 < argv.length && !argv[i + 1].startsWith('--')) a[k.slice(2)] = argv[++i];
-    else refuse(USAGE);
+    else if ((k === '--countinghouse' || k === '--ch-local') && a[k.slice(2)] == null && i + 1 < argv.length && !argv[i + 1].startsWith('--')) a[k.slice(2)] = argv[++i];
+    else refuse(USAGE);   // (an unknown argument, a value missing, or one given twice)
   }
   if (a.countinghouse == null || a['ch-local'] == null) refuse(USAGE);
   return a;
@@ -59,8 +62,12 @@ function parse(argv) {
 function manifestOf(file) {
   let bytes, m;
   // (read as a bundled tarball: ch-local's bundles its dependencies under package/node_modules/, as npm packs it)
-  try { bytes = fs.readFileSync(file); m = JSON.parse(String(readMembers(bytes, ['package.json'], {}, {bundled: true})['package.json'])); }
-  catch (err) { refuse(`${file}: its package.json can't be read (${err.message})`); }
+  try {
+    bytes = fs.readFileSync(file);
+    const member = readMembers(bytes, ['package.json'], {}, {bundled: true})['package.json'];
+    m = member == null ? null : JSON.parse(String(member));
+  } catch (err) { refuse(`${file}: its package.json can't be read (${err.message})`); }
+  if (m == null || typeof m !== 'object' || typeof m.name !== 'string' || typeof m.version !== 'string') refuse(`${file}: it holds no package.json with a name and a version`);
   return {bytes, name: m.name, version: m.version};
 }
 
@@ -73,6 +80,7 @@ async function main(argv, {stdout = process.stdout, stderr = process.stderr, rel
   try {
     const a = parse(argv);
     const doc = JSON.parse(fs.readFileSync(releasePins, 'utf8'));
+    if (doc == null || typeof doc !== 'object') refuse(`${releasePins}: not a release-pins document`);
     const runtime = doc.runtime;
     const given = {countinghouse: a.countinghouse, [SELF.name]: a['ch-local']};
     if (runtime == null || !Array.isArray(runtime.packages) || JSON.stringify([...runtime.packages].sort()) !== JSON.stringify(Object.keys(given).sort())) {
@@ -84,7 +92,9 @@ async function main(argv, {stdout = process.stdout, stderr = process.stderr, rel
       if (t.name !== name) refuse(`${given[name]}: its package.json names ${t.name}, not ${name}`);
       if (name === SELF.name && t.version !== SELF.version) refuse(`${given[name]}: ${name} is ${t.version}, not this checkout's ${SELF.version}`);
       const integrity = integrityOf(t.bytes);
-      const pinned = doc.pins != null ? doc.pins[name] : null;
+      // (countinghouse must be pinned already: its lockfile entry carries its pin's integrity; ch-local's own is filled in at install)
+      const pinned = doc.pins != null && typeof doc.pins === 'object' ? doc.pins[name] : null;
+      if (name !== SELF.name && pinned == null) refuse(`${name} is not pinned in ${releasePins}: write the pins first, then the lockfile`);
       if (pinned != null && pinned.version !== t.version) refuse(`${given[name]}: ${name} is ${t.version}, not its pinned ${pinned.version}`);
       if (pinned != null && pinned.integrity !== integrity) refuse(`${given[name]}: ${name}'s integrity is not its pin's`);
       pins[name] = {version: t.version, integrity}; tarballs[name] = t.bytes;
@@ -100,13 +110,17 @@ async function main(argv, {stdout = process.stdout, stderr = process.stderr, rel
       const why = lockfileProblem(lockfile, {runtime: runtime.packages, pins, tarballs});
       if (why != null) refuse(why);
       if (a.print) { stdout.write(JSON.stringify(lockfile, null, 2) + '\n'); return 0; }
-      const next = Object.assign({}, doc, {runtime: Object.assign({}, runtime, {lockfile})});
-      const parsed = parseReleasePins(JSON.parse(JSON.stringify(next)));
+      // (the bytes to be written are the ones checked, as a command reads them: a Buffer, so its size limit applies)
+      const text = JSON.stringify(Object.assign({}, doc, {runtime: Object.assign({}, runtime, {lockfile})}), null, 2) + '\n';
+      const parsed = parseReleasePins(Buffer.from(text));
       if (parsed.problem != null) refuse(parsed.problem);
-      fs.writeFileSync(releasePins, JSON.stringify(next, null, 2) + '\n');
+      writeAtomic(releasePins, text);
       stdout.write(`${releasePins}: runtime.lockfile written (${Object.keys(lockfile.packages).length - 1} entries), countinghouse ${pins.countinghouse.version} and ${SELF.name} ${pins[SELF.name].version}\n`);
       return 0;
-    } finally { fs.rmSync(work, {recursive: true, force: true}); }
+    } finally {
+      // (a folder that can't be removed is said, never a failure of the step: the file is written or not by then)
+      try { fs.rmSync(work, {recursive: true, force: true}); } catch (err) { stderr.write(`runtime-lockfile: ${work} could not be removed (${err.code || err.message})\n`); }
+    }
   } catch (err) {
     if (!(err instanceof StepError) && !(err instanceof SyntaxError) && err.code == null) throw err;
     stderr.write(`runtime-lockfile: ${err.message}; nothing was written\n`);
@@ -115,4 +129,4 @@ async function main(argv, {stdout = process.stdout, stderr = process.stderr, rel
 }
 
 module.exports = {main};
-if (require.main === module) main(process.argv.slice(2)).then((code) => { process.exitCode = code; });
+if (require.main === module) main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (err) => { process.stderr.write(`runtime-lockfile: ${err.stack || err}\n`); process.exitCode = 1; });

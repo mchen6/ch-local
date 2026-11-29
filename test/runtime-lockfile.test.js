@@ -16,14 +16,20 @@ const SELF = require('../package.json');
 const DEP = 'sha512-' + 'A'.repeat(86) + '==';
 const sink = () => { const out = {text: '', write: (s) => { out.text += s; return true; }}; return out; };
 
-// a working copy of the shipped release-pins.json, with the two tarballs beside it
-function setup({chLocal = {name: SELF.name, version: SELF.version}, countinghouse = {name: 'countinghouse', version: '8.0.0'}, pins = null, chLocalFiles = {}} = {}) {
+// a pin as the release page's step 2 writes it (lib/release-pins.js: exactly these seven)
+const pinOf = (version, integrity) => ({version, integrity, repository: 'mchen6/countinghouse', repositoryId: 1, ownerId: 1, workflow: '.github/workflows/publish.yml', tag: `v${version}`});
+
+// a working copy of the shipped release-pins.json, countinghouse pinned to its tarball (the step runs after the pins are written)
+// unless `pins` says otherwise, with the two tarballs beside it
+function setup({chLocal = {name: SELF.name, version: SELF.version}, countinghouse = {name: 'countinghouse', version: '8.0.0'}, pins = null, chLocalFiles = {}, countinghouseTgz = null} = {}) {
   const dir = tmp('ch-runtime-lock-');
   const doc = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'lib', 'release-pins.json'), 'utf8'));
-  if (pins != null) doc.pins = Object.assign({}, doc.pins, pins);
+  const chBytes = countinghouseTgz || packageTgz(countinghouse);
+  doc.pins = Object.assign({}, doc.pins, pins != null ? pins : {countinghouse: pinOf(countinghouse.version, integrityOf(chBytes))});
+  for (const [k, v] of Object.entries(doc.pins)) if (v === null) delete doc.pins[k];
   const releasePins = path.join(dir, 'release-pins.json');
   fs.writeFileSync(releasePins, JSON.stringify(doc, null, 2) + '\n');
-  const ch = path.join(dir, 'countinghouse.tgz'); fs.writeFileSync(ch, packageTgz(countinghouse));
+  const ch = path.join(dir, 'countinghouse.tgz'); fs.writeFileSync(ch, chBytes);
   const cl = path.join(dir, 'ch-local.tgz'); fs.writeFileSync(cl, packageTgz(chLocal, chLocalFiles));
   return {dir, releasePins, ch, cl, before: fs.readFileSync(releasePins, 'utf8')};
 }
@@ -41,6 +47,9 @@ function fakeNpm(calls, bad = null) {
     }
     packages['node_modules/dep'] = {version: '1.0.0', resolved: 'https://registry.npmjs.org/dep/-/dep-1.0.0.tgz', integrity: DEP};
     if (bad === 'host') packages['node_modules/dep'].resolved = 'https://elsewhere.invalid/dep-1.0.0.tgz';
+    // (ch-local bundling `bundled`, as the real one bundles @sigstore: npm writes the entry inBundle, the parent's bundleDependencies)
+    if (bad === 'bundled') { packages[`node_modules/${SELF.name}`].bundleDependencies = ['bundled']; packages[`node_modules/${SELF.name}/node_modules/bundled`] = {version: '1.0.0', inBundle: true}; }
+    if (bad === 'huge') for (let i = 0; i < 9000; i++) packages[`node_modules/dep${i}`] = {version: '1.0.0', resolved: `https://registry.npmjs.org/dep${i}/-/dep${i}-1.0.0.tgz`, integrity: DEP};
     fs.writeFileSync(path.join(cwd, 'package-lock.json'), JSON.stringify({name: manifest.name, lockfileVersion: 3, requires: true, packages}));
     return {status: 0, stdout: '', stderr: ''};
   }};
@@ -71,11 +80,15 @@ test('it writes runtime.lockfile from the two tarballs, and nothing else of the 
 
 test('ch-local\'s tarball bundles its dependencies, as the real one does, and is read all the same', async () => {
   // (ch-local 1.0.0's tarball holds package/node_modules/@sigstore/...: lib/tar.js refuses those members unless read as bundled)
-  const s = setup({chLocal: {name: SELF.name, version: SELF.version, bundleDependencies: ['bundled']}, chLocalFiles: {'node_modules/bundled/package.json': '{"name":"bundled","version":"1.0.0"}'}});
-  const err = sink();
-  try {
-    assert.strictEqual(await main(['--countinghouse', s.ch, '--ch-local', s.cl, '--print'], {stdout: sink(), stderr: err, releasePins: s.releasePins, npmIo: fakeNpm([])}), 0, err.text);
-  } finally { fs.rmSync(s.dir, {recursive: true, force: true}); }
+  // (and the lockfile's bundled entry is held to the tarball: one it doesn't hold is refused)
+  for (const [files, code] of [[{'node_modules/bundled/package.json': '{"name":"bundled","version":"1.0.0"}'}, 0], [{'lib/x.js': ''}, 1]]) {
+    const s = setup({chLocal: {name: SELF.name, version: SELF.version, bundleDependencies: ['bundled']}, chLocalFiles: files});
+    const err = sink();
+    try {
+      assert.strictEqual(await main(['--countinghouse', s.ch, '--ch-local', s.cl, '--print'], {stdout: sink(), stderr: err, releasePins: s.releasePins, npmIo: fakeNpm([], 'bundled')}), code, err.text);
+      if (code === 1) assert.match(err.text, /bundled is bundled by @countinghouse\/ch-local, but not in the tarball/);
+    } finally { fs.rmSync(s.dir, {recursive: true, force: true}); }
+  }
 });
 
 test('--print writes nothing and prints the lockfile', async () => {
@@ -92,8 +105,10 @@ test('it refuses, and writes nothing, for a tarball of another package, a ch-loc
   const cases = [
     [{countinghouse: {name: 'not-countinghouse', version: '8.0.0'}}, /names not-countinghouse, not countinghouse/],
     [{chLocal: {name: SELF.name, version: '9.9.9'}}, new RegExp(`is 9\\.9\\.9, not this checkout's ${SELF.version.replace(/\./g, '\\.')}`)],
-    [{pins: {countinghouse: {version: '8.0.1', integrity: DEP}}}, /countinghouse is 8\.0\.0, not its pinned 8\.0\.1/],
-    [{pins: {countinghouse: {version: '8.0.0', integrity: DEP}}}, /countinghouse's integrity is not its pin's/]
+    [{pins: {countinghouse: pinOf('8.0.1', DEP)}}, /countinghouse is 8\.0\.0, not its pinned 8\.0\.1/],
+    [{pins: {countinghouse: pinOf('8.0.0', DEP)}}, /countinghouse's integrity is not its pin's/],
+    [{pins: {countinghouse: null}}, /countinghouse is not pinned in .*: write the pins first, then the lockfile/],
+    [{countinghouseTgz: require('./tgz').tgz(require('./tgz').member('package/README.md', {data: 'x'}))}, /holds no package\.json with a name and a version/]
   ];
   for (const [opts, why] of cases) {
     const s = setup(opts); const calls = []; const out = sink(); const err = sink();
@@ -117,8 +132,23 @@ test('a lockfile that breaks the runtime lockfile rules is refused before anythi
   } finally { fs.rmSync(s.dir, {recursive: true, force: true}); }
 });
 
-test('the arguments: both tarballs, nothing else', async () => {
-  for (const argv of [[], ['--countinghouse', 'x.tgz'], ['--ch-local', 'x.tgz'], ['--countinghouse', 'a', '--ch-local', 'b', '--write'], ['--countinghouse']]) {
+test('the file as written is held to lib/release-pins.js: its size limit, and the floors', async () => {
+  // (a lockfile past 1 MiB: the file is refused as every command reads it, a Buffer, so nothing is written)
+  let s = setup(); let err = sink();
+  try {
+    assert.strictEqual(await main(['--countinghouse', s.ch, '--ch-local', s.cl], {stdout: sink(), stderr: err, releasePins: s.releasePins, npmIo: fakeNpm([], 'huge')}), 1);
+    assert.match(err.text, /release-pins\.json is over 1048576 bytes/); assert.strictEqual(fs.readFileSync(s.releasePins, 'utf8'), s.before);
+  } finally { fs.rmSync(s.dir, {recursive: true, force: true}); }
+  // (a countinghouse pinned and given below its floor, 8.0.0)
+  s = setup({countinghouse: {name: 'countinghouse', version: '7.9.9'}}); err = sink();
+  try {
+    assert.strictEqual(await main(['--countinghouse', s.ch, '--ch-local', s.cl], {stdout: sink(), stderr: err, releasePins: s.releasePins, npmIo: fakeNpm([])}), 1);
+    assert.match(err.text, /floor/); assert.strictEqual(fs.readFileSync(s.releasePins, 'utf8'), s.before);
+  } finally { fs.rmSync(s.dir, {recursive: true, force: true}); }
+});
+
+test('the arguments: both tarballs, nothing else, each once', async () => {
+  for (const argv of [[], ['--countinghouse', 'x.tgz'], ['--ch-local', 'x.tgz'], ['--countinghouse', 'a', '--ch-local', 'b', '--write'], ['--countinghouse'], ['--countinghouse', 'a', '--countinghouse', 'b', '--ch-local', 'c']]) {
     const err = sink();
     assert.strictEqual(await main(argv, {stdout: sink(), stderr: err, npmIo: fakeNpm([])}), 1, JSON.stringify(argv));
     assert.match(err.text, /usage: node scripts\/runtime-lockfile\.js --countinghouse <tarball> --ch-local <tarball> \[--print\]/);
