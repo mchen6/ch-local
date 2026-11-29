@@ -733,7 +733,7 @@ test('no --from: one package whose provenance fails stops the install, naming it
   }
 });
 
-test('this launcher pins no release yet, and says so; its runtime is ch-local and countinghouse', async () => {
+test('a launcher that pins no release of the pack says so; its runtime is ch-local and countinghouse', async () => {
   assert.deepStrictEqual(ALLOWLIST.runtime.packages, ['@countinghouse/ch-local', 'countinghouse']);
   assert.deepStrictEqual(Object.keys(ALLOWLIST.packs), ['ci-failure-triage']);
   const triage = ALLOWLIST.packs['ci-failure-triage'].modules;
@@ -742,9 +742,10 @@ test('this launcher pins no release yet, and says so; its runtime is ch-local an
   // The usage report is the runtime's built-in countinghouse_usage_report: nothing installs ch-report (reviewer, 2026-11-11).
   assert.ok(!triage.includes('@countinghouse/ch-report'));
   assert.ok(!triage.includes('countinghouse') && !triage.includes('@countinghouse/ch-local'), 'the runtime is not a pack\'s');
+  // (its own pins, none, as before a release: the shipped file pins the release since 1.0.0)
   const r = release(); const h = home();
   const io = fakeIo({env: {COUNTINGHOUSE_HOME: h}});
-  assert.strictEqual(await install({pack: 'ci-failure-triage', from: r.from}, io), 1);
+  assert.strictEqual(await install({pack: 'ci-failure-triage', from: r.from}, io, {...ALLOWLIST, pins: {}}), 1);
   assert.match(io.err, /no release of the pack "ci-failure-triage" is pinned in this ch-local yet/);
 });
 
