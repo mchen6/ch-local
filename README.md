@@ -204,10 +204,13 @@ the real version is published (publishing the real version without
 `--tag` moves `latest` to it), so publish the real version before the
 package's name is given to anyone. Then **Settings → Trusted publishing → GitHub
 Actions** with owner `mchen6`, repository `ch-local`, workflow
-`publish.yml`, allowing `npm publish` as well as `npm stage publish`;
+`publish.yml`, environment `npm-release`, allowing `npm publish` as well as
+`npm stage publish`;
 then **Settings → Publishing access → Require two-factor authentication
 and disallow tokens**. A new trusted-publisher configuration must publish
-once within two days or it expires.
+once within two days or it expires. The publish job runs in the
+repository's `npm-release` environment and waits there for the
+maintainer's approval before it publishes.
 
 ## The shim (ch-shim)
 
@@ -349,8 +352,10 @@ binaries:
    to anyone.
 4. On npmjs.com, for each of the seven packages: **Settings → Trusted
    publishing → GitHub Actions**, with owner `mchen6`, repository
-   `ch-local` and workflow `shim.yml`. Then **Settings → Publishing access
-   → Require two-factor authentication and disallow tokens**.
+   `ch-local`, workflow `shim.yml` and environment `npm-release`. Then
+   **Settings → Publishing access → Require two-factor authentication and
+   disallow tokens**. shim.yml's publish job waits in `npm-release` for the
+   maintainer's approval.
 5. Tag the next version within two days, so each new trusted-publisher
    configuration publishes once before it expires.
 
