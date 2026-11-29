@@ -346,6 +346,110 @@ test('L0: a session-only change the runtime could not make undoes nothing of the
   assert.deepStrictEqual(outsideEdits(where, readSettings(where)), [], 'the failed change for all sessions is undone');
 });
 
+test('a change whose write failed and whose "not made" could not be recorded either: said as a change that may not have been made, with the command that sets it; recorded once', async () => {
+  const {outsideEdits, reportOutsideEdits} = require('../lib/outside-edits');
+  const {chLocal, NOTICE_MAX} = require('../lib/command-line');
+  const history = (home) => fs.readFileSync(path.join(home, 'history.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  // (each case in a home of its own, the settings file at 20s)
+  const fresh = async () => {
+    const home = tmp('ch-home-');
+    const where = layout({COUNTINGHOUSE_HOME: home});
+    assert.strictEqual((await cli(home, 'settings', 'set', 'requestTimeout', '20s')).code, 0);
+    const at = new Date().toISOString();
+    const line = (l) => fs.appendFileSync(path.join(home, 'history.jsonl'), JSON.stringify({at, setting: 'requestTimeout', ...l}) + '\n');
+    const report = () => {
+      const said = [];
+      reportOutsideEdits(where, readSettings(where), {say: (text, notice) => said.push({text, notice})});
+      return said;
+    };
+    return {home, where, at, line, report};
+  };
+  // (20s is looser than either change: today's loosening tail, before the period)
+  const {localIso} = require('../lib/packs-command');
+  const unsure = (c, was) => `requestTimeout is 20s; the change to ${was} at ${localIso(c.at)} may not have been made (this loosens a guarding setting). To set it, run \`${chLocal(c.where, `settings set requestTimeout ${was}`)}\`.`;
+  // the settings tool's change for all sessions: its rename failed, its "all sessions: not made" lost
+  const a = await fresh();
+  a.line({by: 'settings tool', old: 20000, new: 12000, change: 'all sessions', session: 's1'});
+  const saidA = a.report();
+  assert.deepStrictEqual(saidA.map((x) => x.text), [unsure(a, '12s')]);
+  assert.ok([...saidA[0].notice].length <= NOTICE_MAX, saidA[0].notice);
+  // (this test's home has no launcher: its command is the long npx form, so the client is told the first sentence)
+  assert.strictEqual(saidA[0].notice, [...saidA[0].text].length <= NOTICE_MAX ? saidA[0].text : saidA[0].text.slice(0, saidA[0].text.indexOf(' To set it, run ')));
+  const last = history(a.home).pop();
+  assert.deepStrictEqual([last.by, last.setting, last.old, last.new, last.change], ['start', 'requestTimeout', 12000, 20000, 'not made, or changed back outside ch-local']);
+  assert.deepStrictEqual(outsideEdits(a.where, readSettings(a.where)), [], 'said once: its line sets what the file is expected to hold');
+  // ch-local's own change: its write failed, its "not made" lost
+  const b = await fresh();
+  b.line({by: 'cli', old: 20000, new: 15000});
+  assert.deepStrictEqual(b.report().map((x) => x.text), [unsure(b, '15s')]);
+  // the change written, then put back by hand: the history can't tell it from the above, and the line is true of both
+  const c = await fresh();
+  c.line({by: 'settings tool', old: 20000, new: 12000, change: 'all sessions', session: 's1'});
+  assert.deepStrictEqual(c.report().map((x) => x.text), [unsure(c, '12s')]);
+  // a file holding neither value: changed outside, as before
+  const d = await fresh();
+  d.line({by: 'cli', old: 20000, new: 15000});
+  const raw = JSON.parse(fs.readFileSync(settingsFile(d.home), 'utf8'));
+  raw.values.requestTimeout = 25000;
+  fs.writeFileSync(settingsFile(d.home), JSON.stringify(raw));
+  assert.deepStrictEqual(d.report().map((x) => x.text), ['requestTimeout was changed outside ch-local: 15s -> 25s (this loosens a guarding setting)']);
+  // a change the history says was not made: nothing to say (its "not made" was recorded)
+  const e = await fresh();
+  e.line({by: 'cli', old: 20000, new: 15000});
+  e.line({by: 'cli', change: 'not made', problem: 'EIO'});
+  assert.deepStrictEqual(e.report(), []);
+});
+
+test('the line of a change that may not have been made, too long for the client\'s notice: the client is told its first sentence, the terminal both', async () => {
+  const {reportOutsideEdits} = require('../lib/outside-edits');
+  const {NOTICE_MAX} = require('../lib/command-line');
+  // (a home with no launcher: its command is the npx form, which with the first sentence passes the cut)
+  const home = tmp('ch-home-');
+  const where = layout({COUNTINGHOUSE_HOME: home});
+  assert.strictEqual((await cli(home, 'settings', 'set', 'requestTimeout', '20s')).code, 0);
+  fs.appendFileSync(path.join(home, 'history.jsonl'), JSON.stringify({at: new Date().toISOString(), by: 'cli', setting: 'requestTimeout', old: 20000, new: 15000}) + '\n');
+  const said = [];
+  reportOutsideEdits(where, readSettings(where), {say: (text, notice) => said.push({text, notice})});
+  assert.strictEqual(said.length, 1);
+  assert.ok([...said[0].text].length > NOTICE_MAX, 'the case needs a line past the cut');
+  assert.match(said[0].text, /may not have been made \(this loosens a guarding setting\)\. To set it, run `.*settings set requestTimeout 15s`\.$/);
+  assert.strictEqual(said[0].notice, said[0].text.slice(0, said[0].text.indexOf(' To set it, run ')));
+  assert.ok([...said[0].notice].length <= NOTICE_MAX, said[0].notice);
+});
+
+test('one failed write of several lines (a terminal "on" that removes a leftover pack.*), its "not made" lost: each line said as a change that may not have been made, the removal with no command', async () => {
+  const {reportOutsideEdits} = require('../lib/outside-edits');
+  const home = tmp('ch-home-');
+  const where = layout({COUNTINGHOUSE_HOME: home});
+  fs.writeFileSync(settingsFile(home), JSON.stringify({version: 1, values: {'pack.ci-failure-triage': false}}));
+  fs.writeFileSync(path.join(home, 'history.jsonl'), JSON.stringify({by: 'cli', setting: 'pack.ci-failure-triage', old: true, new: false}) + '\n');
+  const at = new Date().toISOString();
+  // (the two lines a terminal "on" writes, then its write failed and neither "not made" could be appended)
+  fs.appendFileSync(path.join(home, 'history.jsonl'), JSON.stringify({at, by: 'cli', setting: 'pack.ci-failure-triage', old: false, change: 'removed with enabled.@countinghouse/ch-pack-ci-failure-triage on'}) + '\n');
+  const said = [];
+  reportOutsideEdits(where, readSettings(where), {say: (text) => said.push(text)});
+  const {localIso} = require('../lib/packs-command');
+  assert.deepStrictEqual(said.filter((l) => l.startsWith('pack.')), [`pack.ci-failure-triage is off; the change to on at ${localIso(at)} may not have been made.`]);
+  const last = fs.readFileSync(path.join(home, 'history.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).pop();
+  assert.strictEqual(last.change, 'not made, or changed back outside ch-local');
+});
+
+test('the line of a change that may not have been made: both sentences to the client when they fit its notice cut, else the first', () => {
+  const {unsureLines} = require('../lib/outside-edits');
+  const {NOTICE_MAX} = require('../lib/command-line');
+  const short = unsureLines({setting: 'requestTimeout', value: '20s', was: '12s', at: '2026-01-02T03:04:05.678Z', command: 'ch-local settings set requestTimeout 12s'});
+  assert.strictEqual(short.line, 'requestTimeout is 20s; the change to 12s at 2026-01-02T03:04:05.678Z may not have been made. To set it, run `ch-local settings set requestTimeout 12s`.');
+  assert.strictEqual(short.notice, short.line);
+  assert.ok([...short.line].length <= NOTICE_MAX);
+  const long = unsureLines({setting: 'requestTimeout', value: '20s', was: '12s', at: '2026-01-02T03:04:05.678Z', command: `ch-local settings set requestTimeout 12s ${'x'.repeat(NOTICE_MAX)}`});
+  assert.strictEqual(long.notice, 'requestTimeout is 20s; the change to 12s at 2026-01-02T03:04:05.678Z may not have been made.');
+  // (exactly at the cut: both; one past it: the first)
+  const at = (n) => unsureLines({setting: 's', value: 'a', was: 'b', command: 'c'.repeat(n)});
+  const base = [...at(0).line].length;
+  assert.strictEqual(at(NOTICE_MAX - base).notice, at(NOTICE_MAX - base).line);
+  assert.notStrictEqual(at(NOTICE_MAX - base + 1).notice, at(NOTICE_MAX - base + 1).line);
+});
+
 test('L0: module.* names are expected and not warned about; any other unknown name still is; every read returns kept', () => {
   const home = tmp('ch-home-');
   const where = layout({COUNTINGHOUSE_HOME: home});

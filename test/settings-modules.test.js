@@ -217,7 +217,9 @@ test('outside edits: a module value the tools wrote, reset or kept is never repo
   const said = [];
   const edits = reportOutsideEdits(where, readSettings(where), {say: (s) => said.push(s)});
   assert.deepStrictEqual(edits.map((e) => e.setting).sort(), [STORED('note'), STORED('units')].sort());
-  assert.ok(said.some((s) => s === `${STORED('units')} was changed outside ch-local: (not set) -> imperial`), said.join(' | '));
+  // (units back by hand to its value from before the terminal's reset: the history can't tell it from a reset whose
+  // write and "not made" both failed, so it is said as a change that may not have been made; a removal names no command)
+  assert.ok(said.some((s) => new RegExp(`^${STORED('units').replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')} is imperial; the change to \\(not set\\) at \\S+ may not have been made\\.$`).test(s)), said.join(' | '));
   assert.ok(said.some((s) => s.startsWith(`${STORED('note')} was changed outside ch-local: (a long value) -> ${'r'.repeat(64)}…`)), said.join(' | '));
   const line = historyOf(home).find((l) => l.setting === STORED('note') && l.change === 'changed outside ch-local');
   assert.strictEqual(line.new.length, 64);
@@ -247,7 +249,9 @@ test('outside edits: a terminal "on" that removes a leftover pack.* is not an ou
   const edits = reportOutsideEdits(where, readSettings(where), {say: (s) => said.push(s), refusal: forbiddenBy(ceilingFor(where, {env: {}}))});
   assert.strictEqual(edits.length, 1);
   assert.ok(edits[0].refused != null, 'refused by the ceiling');
-  assert.match(said[0], /enabled\.@countinghouse\/ch-pack-ci-failure-triage was changed outside ch-local: off -> on \(this loosens a guarding setting\); not applied: .*forbids it/);
+  // (back by hand to the value from before the terminal's off: the history can't tell it from an off whose write and
+  // "not made" both failed, so it is said as a change that may not have been made; refused by the ceiling all the same)
+  assert.match(said[0], /^enabled\.@countinghouse\/ch-pack-ci-failure-triage is on; the change to off at \S+ may not have been made \(this loosens a guarding setting\); not applied: .*forbids it\. To set it, run `[^`]*settings set enabled\.@countinghouse\/ch-pack-ci-failure-triage off`\.$/);
 });
 
 // the medium on L3, 8: a reset never changes a value the ceiling fixes
