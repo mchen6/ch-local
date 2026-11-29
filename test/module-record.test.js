@@ -167,15 +167,15 @@ test('a module\'s active version comes from the live packs: a withdrawn pack\'s 
 // A released ch-local installs only from npm: its own entry unpinned (a release
 // pins itself only by the digest an npm install's provenance verifies), the
 // rest of its runtime pinned, no --unreleased-pins. A --from folder can't
-// install it, so no line offers one (lib/pins.js fromNpmOnly).
-test('fromNpmOnly: a release\'s allowlist (self unpinned, the rest pinned, no development pins) and nothing else', () => {
-  const {fromNpmOnly} = require('../lib/pins');
+// install it, so no line offers one (lib/pins.js npmOnlyRelease).
+test('npmOnlyRelease: a release\'s allowlist (self unpinned, the rest pinned, no development pins) and nothing else', () => {
+  const {npmOnlyRelease} = require('../lib/pins');
   const pin = {version: '1.0.0', integrity: `sha512-${'A'.repeat(86)}==`};
   const runtime = {packages: ['@countinghouse/ch-local', 'countinghouse']};
-  assert.strictEqual(fromNpmOnly({runtime, pins: {countinghouse: pin}}), true, 'a release');
-  assert.strictEqual(fromNpmOnly({runtime, pins: {countinghouse: pin}}, true), false, 'with --unreleased-pins');
-  assert.strictEqual(fromNpmOnly({runtime, pins: {countinghouse: pin, '@countinghouse/ch-local': pin}}), false, 'its own entry pinned: a folder can install it');
-  assert.strictEqual(fromNpmOnly({runtime, pins: {}}), false, 'before a release: nothing pinned');
+  assert.strictEqual(npmOnlyRelease({runtime, pins: {countinghouse: pin}}), true, 'a release');
+  assert.strictEqual(npmOnlyRelease({runtime, pins: {countinghouse: pin}}, true), false, 'with --unreleased-pins');
+  assert.strictEqual(npmOnlyRelease({runtime, pins: {countinghouse: pin, '@countinghouse/ch-local': pin}}), false, 'its own entry pinned: a folder can install it');
+  assert.strictEqual(npmOnlyRelease({runtime, pins: {}}), false, 'before a release: nothing pinned');
 });
 
 test('a home made by an earlier development ch-local: told to install from npm on a release, from a folder otherwise', () => {

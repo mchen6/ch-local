@@ -31,7 +31,7 @@ const USAGE = `usage: ch-local snippet <${CLIENT_LIST}>
        ch-local install
                 reinstalls what this home lists, at this ch-local's own release:
                 it never adds a pack, and never moves to another release
-                (--from <directory> --unreleased-pins <file>: a prepared development release, under CH_LOCAL_DEV=1)
+                (install --pack <name> --from <directory> --unreleased-pins <file>: a prepared development release, under CH_LOCAL_DEV=1)
        ch-local add-pack <name> --from <directory of tarballs>
        ch-local remove-pack <name>
        ch-local add-module <directory of your own module>

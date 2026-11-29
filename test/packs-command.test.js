@@ -246,7 +246,7 @@ test('a home made by an earlier development launcher (installed.json only) is to
   const io = fakeIo({env: {COUNTINGHOUSE_HOME: home}});
   assert.strictEqual(await status({}, io), 1);
   // (the advice this ch-local gives: install from npm on a release, from a folder otherwise)
-  const npmOnly = require('../lib/pins').fromNpmOnly(require('../lib/allowlist').ALLOWLIST);
+  const npmOnly = require('../lib/pins').npmOnlyRelease(require('../lib/allowlist').ALLOWLIST);
   assert.match(io.out + io.err, new RegExp(`made by an earlier development ch-local; run \`[^\`]*install --pack ci-failure-triage${npmOnly ? '' : ' --from <dir>'}\` again`));
 });
 

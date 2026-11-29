@@ -280,7 +280,7 @@ test('L4: a home whose record cannot be read is not upgraded automatically, and 
     const dev = home();
     fs.unlinkSync(path.join(dev, 'modules.json'));
     fs.writeFileSync(path.join(dev, 'installed.json'), '{"pack": "ci-failure-triage"}');
-    const npmOnly = require('../lib/pins').fromNpmOnly(require('../lib/allowlist').ALLOWLIST);
+    const npmOnly = require('../lib/pins').npmOnlyRelease(require('../lib/allowlist').ALLOWLIST);
     assert.strictEqual(unhomed((await run(dev, w)).line), `automatic upgrades are paused: this home was made by an earlier development ch-local; run \`npx @countinghouse/ch-local install --pack ci-failure-triage${npmOnly ? '' : ' --from <dir>'}\` again`);
   } finally {
     await w.close();
