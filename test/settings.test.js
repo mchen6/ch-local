@@ -28,9 +28,10 @@ const cli = async (home, ...argv) => {
 const history = (home) => fs.readFileSync(path.join(home, 'history.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
 
 // On Windows the sandbox setting has only audit (countinghouse#195), so
-// these use another guarding setting as the loosening there.
+// these use another guarding setting as the loosening there (a raised
+// timeout: autoUpgrade, on by default, is no loosening from unset).
 const WIN = process.platform === 'win32';
-const LOOSEN = WIN ? ['autoUpgrade', 'on'] : ['moduleSandbox', 'audit'];
+const LOOSEN = WIN ? ['requestTimeout', '120s'] : ['moduleSandbox', 'audit'];
 
 test('settings get lists every setting with its default and bounds; set stays within them, and is recorded', async () => {
   const home = tmp('ch-home-');
@@ -59,7 +60,7 @@ test('the CLI may loosen a guarding setting (the user at a terminal), and says s
   assert.strictEqual(r.code, 0);
   assert.match(r.io.out, /this loosens a guarding setting/);
   assert.throws(() => setSetting(where, 'maxOutputBytes', '32MiB', {by: 'settings tool'}), {code: 'SETTING_LOOSENS_A_GUARD'});
-  assert.strictEqual(setSetting(where, LOOSEN[0], WIN ? 'off' : 'enforce', {by: 'settings tool'}).loosened, false, 'tightening is anyone\'s');
+  assert.strictEqual(setSetting(where, LOOSEN[0], WIN ? '10s' : 'enforce', {by: 'settings tool'}).loosened, false, 'tightening is anyone\'s');
 });
 
 test('loosens: raising a cap or a timeout, audit, automatic upgrades on and a pack on loosen; the reverse never does', () => {
