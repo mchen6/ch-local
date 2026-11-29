@@ -61,8 +61,12 @@ test('assemble refuses a missing binary, a version that is not [package]\'s, a p
     assert.throws(() => assemble(args('9.9.9', '1.2.3')), /shim\/Cargo.toml says 1.2.3/, 'the decoy 9.9.9 is not [package]\'s');
     assert.throws(() => assemble(args('1.0.0-rc.1')), /a release x.y.z only/);
     assert.throws(() => assemble(args('0.0.0')), /unwired scaffold/);
-    // (the scaffold's 0.0.0 stays refused above; the shim's first release is 1.0.0, with ch-local 1.0.0)
-    assert.strictEqual(cargoVersion(), '1.0.0', 'the shim\'s release version');
+    // the shim's own version is a release, never the scaffold's 0.0.0, and shim/Cargo.lock names the same
+    const version = cargoVersion();
+    assert.match(version, /^\d+\.\d+\.\d+$/);
+    assert.notStrictEqual(version, '0.0.0', 'shim/Cargo.toml names a release version, not the scaffold\'s');
+    const locked = /\[\[package\]\]\nname = "ch-shim"\nversion = "([^"]+)"/.exec(fs.readFileSync(path.join(__dirname, '..', 'shim', 'Cargo.lock'), 'utf8'));
+    assert.strictEqual(locked && locked[1], version, 'shim/Cargo.lock names shim/Cargo.toml\'s version');
   } finally {
     fs.rmSync(dir, {recursive: true, force: true});
   }
