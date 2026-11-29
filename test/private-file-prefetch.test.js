@@ -92,3 +92,34 @@ test('Windows: readPrivateIn refuses a folder whose prefetched ACL has another a
   assert.throws(() => readPrivateIn(dir, 'secret', 80, 'win32', r.acl), /inherit-only rule for S-1-5-32-545/);
   assert.strictEqual(r.seen.single, 0);
 });
+
+// The folder's refusal says how to make it this user's alone, as the credential store's does (win-acl's fixHint for a directory)
+test('Windows: a folder refused for another account\'s inherit-only rule says how to make it this user\'s alone', () => {
+  const {checkPathWindows} = require('../lib/private-file');
+  const {fixHint} = require('../lib/win-acl');
+  const dir = tmp('ch-pf-win-');
+  const inheritOnly = {owner: me, user: me, otherAces: false, rules: [{sid: me, type: 'Allow', rights: 2032127}, {sid: 'S-1-5-32-545', type: 'Allow', rights: 0x2, inheritOnly: true}]};
+  const hint = fixHint(dir, inheritOnly, {directory: true});
+  assert.ok(hint != null && hint.includes('PurgeAccessRules') && hint.includes('S-1-5-32-545'), hint);
+  assert.throws(() => checkPathWindows(dir, true, {privateProblem, fileAcl: () => inheritOnly}),
+    (e) => e.message.endsWith(`; to make it this user's alone, in Windows PowerShell (powershell.exe):\n  ${hint}`) && /inherit-only rule for S-1-5-32-545/.test(e.message));
+});
+
+// On Windows itself: the hinted commands clear a real inherit-only grant on a real folder, and the folder then passes
+test('Windows, for real: the hint clears an inherit-only grant for Users on a folder, and the folder then passes', {skip: process.platform !== 'win32' && 'Windows only'}, () => {
+  const {checkPathWindows} = require('../lib/private-file');
+  const winAcl = require('../lib/win-acl');
+  const {execFileSync} = require('node:child_process');
+  const dir = tmp('ch-pf-win-real-');
+  const icacls = path.win32.join(winAcl.windowsDir(), 'System32', 'icacls.exe');
+  execFileSync(icacls, [dir, '/grant', '*S-1-5-32-545:(OI)(CI)(IO)(W)'], {windowsHide: true});
+  const before = winAcl.fileAcl(dir);
+  assert.ok((before.rules || []).some((r) => r.sid === 'S-1-5-32-545' && r.inheritOnly === true && r.type === 'Allow'), JSON.stringify(before));
+  assert.throws(() => checkPathWindows(dir, true), /not|inherit-only|accessible/);
+  const hint = winAcl.fixHint(dir, before, {directory: true});
+  assert.ok(hint != null, 'a hint');
+  winAcl.runPowershell(hint);
+  const after = winAcl.fileAcl(dir);
+  assert.strictEqual(winAcl.privateProblem(dir, after, {directory: true}), null, JSON.stringify(after));
+  assert.doesNotThrow(() => checkPathWindows(dir, true));
+});
