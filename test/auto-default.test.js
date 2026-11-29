@@ -193,3 +193,25 @@ test('two starts at once tell once: a check holding the lock leaves the tell to 
   assert.strictEqual(told.r.why, 'told');
   assert.ok(!fs.existsSync(path.join(h, 'upgrade-check.lock')), 'the lock is released');
 });
+
+test('under a development override a home never set is told nothing, at install or at start, and nothing runs', async () => {
+  const {offerAuto} = require('../lib/upgrade');
+  for (const env of [{CH_LOCAL_DEV: '1'}, {CH_LOCAL_REMOTE_MAP: 'https://x.invalid=http://y.invalid'}]) {
+    const {h, where} = await home();
+    const io = Object.assign(fakeIo({env: Object.assign({COUNTINGHOUSE_HOME: h}, env)}), {interactive: false});
+    await offerAuto(io);
+    assert.strictEqual(io.out, '', 'install says nothing');
+    const said = [];
+    const c = child();
+    const r = await autoCheck({where, io: Object.assign(fakeIo({env: Object.assign({}, shell, env), exec: c.exec}), {pid: 1, platform: 'linux'}), say: (x) => said.push(x), host: 'box', now: Date.now()});
+    assert.deepStrictEqual([r.checked, r.why, said, c.runs.length, stampOf(h).defaultOnTold], [false, 'override', [], 0, undefined], JSON.stringify(env));
+  }
+  // an unreleased install, by its record
+  const {h, where} = await home();
+  require('./store-helpers').editHome(h, (rec) => ({...rec, unreleased: true}));
+  const io = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: h}}), {interactive: false});
+  await offerAuto(io);
+  assert.strictEqual(io.out, '');
+  const r = await check(where, Date.now());
+  assert.deepStrictEqual([r.r.why, r.said], ['override', []]);
+});
