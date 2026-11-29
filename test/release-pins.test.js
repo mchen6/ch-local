@@ -13,13 +13,16 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {parseReleasePins, additions} = require('../lib/release-pins');
 
-const shipped = () => JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'lib', 'release-pins.json'), 'utf8'));
+// the shipped file itself, as lib/allowlist.js reads it; and the base a test builds its own release on (test/release-base.js:
+// what only a release writes cleared, so the cases hold on main and in the release commit alike)
+const shippedFile = () => JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'lib', 'release-pins.json'), 'utf8'));
+const shipped = require('./release-base').releaseBase;
 const SHA = `sha512-${'A'.repeat(86)}==`;
 const pin = (v = '1.2.3') => ({version: v, integrity: SHA, repository: 'mchen6/ch-pack-ci-failure-triage', repositoryId: 1000001, ownerId: 2000002, workflow: '.github/workflows/publish.yml', tag: `v${v}`});
 const problemOf = (doc) => parseReleasePins(doc).problem;
 
 test('the shipped file parses (version 2), and lib/allowlist.js reads its packs, descriptions, origins and pins from it, unchanged for its callers', () => {
-  const r = parseReleasePins(shipped());
+  const r = parseReleasePins(shippedFile());
   assert.strictEqual(r.problem, undefined, r.problem);
   const {ALLOWLIST, ALLOWED_ORIGINS, originsOf} = require('../lib/allowlist');
   assert.deepStrictEqual(ALLOWLIST.packs, r.pins.packs);
