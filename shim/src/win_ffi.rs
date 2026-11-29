@@ -706,6 +706,29 @@ mod tests {
     }
 
     #[test]
+    fn a_private_folder_with_an_inherit_only_grant_for_users_is_refused() {
+        let me = sid_string(&current_user_sid().unwrap());
+        struct Gone(std::path::PathBuf);
+        impl Drop for Gone {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let d = temp_file("acl-dir");
+        std::fs::remove_file(&d).unwrap();
+        std::fs::create_dir(&d).unwrap();
+        let _gone = Gone(d.clone());
+        icacls(&d, &["/inheritance:r", "/grant:r", &format!("*{me}:(OI)(CI)F"), "*S-1-5-18:(OI)(CI)F"]);
+        std::fs::write(d.join("secret"), b"x").unwrap();
+        assert!(trust::check_dir(&d).is_ok(), "{:?}", trust::check_dir(&d).err());
+        icacls(&d, &["/grant", "*S-1-5-32-545:(OI)(CI)(IO)(W)"]);
+        let e = trust::check_dir(&d).unwrap_err();
+        assert!(e.why.contains("inherit-only rule for S-1-5-32-545"), "{}", e.why);
+        let e = trust::read_private_in(&d, "secret", 64).unwrap_err();
+        assert!(e.why.contains("inherit-only rule for S-1-5-32-545"), "{}", e.why);
+    }
+
+    #[test]
     fn process_alive_as_node_s_kill_0() {
         assert!(process_alive(std::process::id()));
         assert!(process_alive(0), "libuv counts 0 as alive");
