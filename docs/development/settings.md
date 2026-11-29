@@ -190,8 +190,10 @@ written before the file too, and is said as `<setting> is still <value>; its
 removal at <time>, with the change to <parent setting>, may not have been
 made. Setting <parent setting> again removes it too.`: a leftover `pack.*` is
 removed with its `enabled.*` turned on, and turning that on again removes it,
-whatever it holds. A module value's reset comes with no other setting's
-change: its line is the first sentence alone, without the parent. The client is told the second
+whatever it holds. A module value's reset is said as `<setting> is still
+<value>; its reset at <time> may not have been made. To reset it, run
+\`ch-local settings reset <setting>\`.`: while the file still holds the
+value, that command removes it. The client is told the second
 sentence too when both fit its notice. The file is the user's: the edit still applies, unless it is a loosening the
 ceiling forbids, which is said and recorded at every start and not applied.
 A settings lock held by another writer, or kept fresh on purpose, never

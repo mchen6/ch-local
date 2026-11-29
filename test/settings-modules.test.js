@@ -218,9 +218,9 @@ test('outside edits: a module value the tools wrote, reset or kept is never repo
   const edits = reportOutsideEdits(where, readSettings(where), {say: (s) => said.push(s)});
   assert.deepStrictEqual(edits.map((e) => e.setting).sort(), [STORED('note'), STORED('units')].sort());
   // (units back by hand to its value from before the terminal's reset: the history can't tell it from a reset whose
-  // write and "not made" both failed, so it is said as a removal that may not have been made; a module value's reset
-  // comes with no other setting's change, so no second sentence)
-  assert.ok(said.some((s) => new RegExp(`^${STORED('units').replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')} is still imperial; its removal at \\S+ may not have been made\\.$`).test(s)), said.join(' | '));
+  // write and "not made" both failed, so it is said as a reset that may not have been made, with the command that redoes it)
+  const unitsSaid = said.find((x) => x.startsWith(`${STORED('units')} is still imperial; its reset at `));
+  assert.ok(unitsSaid != null && unitsSaid.endsWith(` may not have been made. To reset it, run \`${require('../lib/command-line').chLocal(where, `settings reset ${STORED('units')}`)}\`.`), said.join(' | '));
   assert.ok(said.some((s) => s.startsWith(`${STORED('note')} was changed outside ch-local: (a long value) -> ${'r'.repeat(64)}…`)), said.join(' | '));
   const line = historyOf(home).find((l) => l.setting === STORED('note') && l.change === 'changed outside ch-local');
   assert.strictEqual(line.new.length, 64);
@@ -279,6 +279,29 @@ test('a leftover pack.* whose removal may not have been made: setting its enable
   const values = JSON.parse(fs.readFileSync(path.join(home, 'settings.json'), 'utf8')).values;
   assert.ok(!Object.prototype.hasOwnProperty.call(values, 'pack.ci-failure-triage'), JSON.stringify(values));
   assert.strictEqual(values[`enabled.${SCENARIO}`], true);
+  assert.deepStrictEqual(outsideEdits(where, readSettings(where)), []);
+});
+
+// a module value's reset whose write and "not made" both failed: said as a reset that may not have been made, and the
+// command it names redoes it, as the line says
+test('a module value whose reset may not have been made: the command the line names resets it', async () => {
+  const {outsideEdits, reportOutsideEdits, resetForTests} = require('../lib/outside-edits');
+  const {readSettings} = require('../lib/settings');
+  const {layout} = require('../lib/home');
+  resetForTests();
+  const home = await installed();
+  const where = layout({COUNTINGHOUSE_HOME: home});
+  assert.strictEqual((await cli(home, ['settings', 'set', 'ch-pack-ci-failure-triage.units', 'imperial'])).code, 0);
+  // (the line `settings reset` writes, then its write failed and its "not made" could not be appended)
+  fs.appendFileSync(path.join(home, 'history.jsonl'), JSON.stringify({at: new Date().toISOString(), by: 'cli', setting: STORED('units'), old: 'imperial', change: 'reset'}) + '\n');
+  const said = [];
+  reportOutsideEdits(where, readSettings(where), {say: (x) => said.push(x)});
+  const line = said.find((x) => x.startsWith(`${STORED('units')} `));
+  assert.ok(line != null && line.includes(' is still imperial; its reset at ') && line.endsWith(`may not have been made. To reset it, run \`${require('../lib/command-line').chLocal(where, `settings reset ${STORED('units')}`)}\`.`), said.join(' | '));
+  // as the line says: the command, as named
+  assert.strictEqual((await cli(home, ['settings', 'reset', STORED('units')])).code, 0);
+  const values = JSON.parse(fs.readFileSync(path.join(home, 'settings.json'), 'utf8')).values;
+  assert.ok(!Object.prototype.hasOwnProperty.call(values, STORED('units')), JSON.stringify(values));
   assert.deepStrictEqual(outsideEdits(where, readSettings(where)), []);
 });
 
