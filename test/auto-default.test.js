@@ -149,13 +149,47 @@ test('install: unset is a notice, never a question, at a terminal or without one
   assert.strictEqual(stampOf(h).defaultOnTold, undefined);
 });
 
-test('settings list shows what is in effect: unset and told is on, unset and not yet told is off', async () => {
+test('the default is on, so every comparison sees it: a reset of a stored off is a loosening, --auto off from unset a tightening, settings list on', async () => {
+  const {planReset, planSetting} = require('../lib/settings');
   const {h, where} = await home();
   const row = () => listSettings(where).find((s) => s.name === 'autoUpgrade');
-  assert.strictEqual(row().value, false, 'not told yet: off until the notice');
-  fs.writeFileSync(path.join(h, 'upgrade-check.json'), JSON.stringify({defaultOnTold: Date.now() - 60e3}), {mode: 0o600});
-  assert.strictEqual(row().value, true);
-  assert.strictEqual(row().default, true, 'on by default');
+  assert.deepStrictEqual([row().value, row().default], [true, true], 'on by default');
+  const off = planSetting(where, 'autoUpgrade', 'off');
+  assert.deepStrictEqual([off.old, off.next, off.loosened], [true, false, false], 'from unset: on to off, a tightening');
   setSetting(where, 'autoUpgrade', 'off', {by: 'cli'});
   assert.strictEqual(row().value, false);
+  // (a reset back to the default turns them on: asked, as every loosening is)
+  assert.deepStrictEqual(planReset(where).loosens, [{name: 'autoUpgrade', old: false, new: true}]);
+  const on = planSetting(where, 'autoUpgrade', 'on');
+  assert.strictEqual(on.loosened, true);
+  assert.ok(fs.existsSync(h));
+});
+
+test('install says it once: a second install --pack is said nothing; a stamp that can\'t be written is said nothing, and the install is not failed', async () => {
+  const {offerAuto} = require('../lib/upgrade');
+  const {h} = await home();
+  const first = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: h}}), {interactive: false});
+  await offerAuto(first);
+  assert.match(first.out, /automatic upgrades are on by default: /);
+  const second = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: h}}), {interactive: false});
+  await offerAuto(second);
+  assert.strictEqual(second.out, '', 'once');
+  const b = await home();
+  // (upgrade-check.json a directory with something in it: the stamp can't be written over it)
+  fs.mkdirSync(path.join(b.h, 'upgrade-check.json', 'x'), {recursive: true});
+  const io = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: b.h}}), {interactive: false});
+  await offerAuto(io);
+  assert.strictEqual(io.out, '', 'not recorded: not said (start tells instead)');
+});
+
+test('two starts at once tell once: a check holding the lock leaves the tell to it', async () => {
+  const {h, where} = await home();
+  const now = Date.now();
+  fs.writeFileSync(path.join(h, 'upgrade-check.lock'), String(now - 1000));
+  const r = await check(where, now);
+  assert.deepStrictEqual([r.r.why, r.said, stampOf(h).defaultOnTold], ['another start is checking', [], undefined]);
+  fs.rmSync(path.join(h, 'upgrade-check.lock'));
+  const told = await check(where, now + 1000);
+  assert.strictEqual(told.r.why, 'told');
+  assert.ok(!fs.existsSync(path.join(h, 'upgrade-check.lock')), 'the lock is released');
 });

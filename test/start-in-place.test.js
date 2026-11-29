@@ -453,7 +453,8 @@ test('never silent: an outside edit found at start reaches the client once the r
 test('A5: in shared mode, what applies at the next start names `ch-local restart`, never a client\'s restart', async () => {
   const {setSetting} = require('../lib/settings');
   const {layout} = require('../lib/home');
-  const s = await running({shared: true});
+  // (autoUpgrade stored off before the start: on by default, turning it on is a loosening from a stored off)
+  const s = await running({shared: true, beforeStart: (home) => require('../lib/settings').setSetting(layout({COUNTINGHOUSE_HOME: home}), 'autoUpgrade', 'off', {by: 'cli'})});
   try {
     const where = layout({COUNTINGHOUSE_HOME: s.home});
     setSetting(where, 'autoUpgrade', 'on', {by: 'cli', mayLoosen: true});
@@ -534,7 +535,8 @@ test('A5: in shared mode an applied tightening is said, not told', async () => {
 test('never silent: a loosening applied while running is told to the client; a tightening is not', async () => {
   const {setSetting} = require('../lib/settings');
   const {layout} = require('../lib/home');
-  const s = await running();
+  // (autoUpgrade stored off before the start: it is on by default, so turning it on is a loosening from a stored off)
+  const s = await running({beforeStart: (home) => require('../lib/settings').setSetting(layout({COUNTINGHOUSE_HOME: home}), 'autoUpgrade', 'off', {by: 'cli'})});
   try {
     const where = layout({COUNTINGHOUSE_HOME: s.home});
     setSetting(where, 'maxOutputBytes', '32MiB', {by: 'cli', mayLoosen: true});

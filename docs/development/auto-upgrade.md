@@ -407,8 +407,13 @@ included (as the acceptance run's security review showed). So:
 *Drafted on one reading, pending the maintainer's ruling:* a home whose
 `autoUpgrade` was never set (a new install, and a 1.0 home that was never
 asked, or was installed with no terminal) is told once before anything
-changes for it. One helper decides, for start's check, the child, install
-and `settings list` (`lib/auto-default.js`):
+changes for it. `autoUpgrade`'s default is on (`lib/settings.js`), so every
+comparison of an old and a new value sees it as on: `settings reset` of a
+stored off is a loosening, asked as every loosening is; an outside edit
+that removes a stored off is an outside loosening; `upgrade --auto off` on
+an unset home is a tightening; `settings list` shows on. One helper
+(`lib/auto-default.js`) then gates the automatic machinery, for start's
+check, the child and install:
 
 - A stored value wins, and nothing is said: on is on, and off (a 1.0 home
   that answered no) is never turned on.
@@ -422,16 +427,24 @@ and `settings list` (`lib/auto-default.js`):
   They begin at the next check; <upgrade --auto off> turns them off`.
   - `ch-local install --pack <name>` gives it after a successful install,
     at a terminal or without one, and never asks a question.
-  - Otherwise start's first check gives it, records `told` in history, and
-    checks nothing that time.
+  - Otherwise start's first check gives it, within the runtime's notice
+    cut, records `told` in history, and checks nothing that time. It tells
+    under the check's lock, so two starts at once tell once, and never in a
+    home another user could change.
   - Its time is kept in `upgrade-check.json` (`defaultOnTold`). Nothing is
-    stored in `settings.json`: the default stays a default.
+    stored in `settings.json`: the default stays a default. A stamp that is
+    reset (not private, or a time after now) loses it: the notice is given
+    again, and nothing runs until then.
+  - Install says it only once it is recorded, and a stamp that can't be
+    written never fails the install: start's check tells instead.
 - Never set, and told: on, from the next check. The child
   (`upgrade --apply-auto`) never tells: unset and not told is off there.
 - Settings that can't be read are off, and nothing is said.
 - The operator's ceiling is checked first: forbidden, nothing is said, and
   they are off.
-- `settings list` shows what is in effect: `autoUpgrade = on` once told.
+- The countinghouse runtime's settings tool has its own `autoUpgrade` entry,
+  default off: its default moves with this one, in a countinghouse change of
+  its own, before this ships.
 - A bare `install` and `add-pack` say nothing.
 - `ch-local upgrade --auto on|off` stays as it is: on is asked at a terminal
   as a loosening, off is a tightening.

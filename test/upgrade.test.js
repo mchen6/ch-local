@@ -202,13 +202,14 @@ test('the automatic-upgrade sentences name a home that is not the default, on Wi
   assert.ok(autoBack(where, 'win32').startsWith(`\`npx @countinghouse/ch-local rollback\`${home} returns`), autoBack(where, 'win32'));
 });
 
-test('the automatic-upgrade setting is off by default, stored on request, and asks the network nothing', async () => {
+test('the automatic-upgrade setting is on by default, stored on request, and asks the network nothing', async () => {
   const s = setup();
   try {
-    // turning it on loosens a guarding setting: asked at a terminal
+    // on by default: storing on from unset loosens nothing, so nothing is asked (from a stored off it is asked:
+    // test/ceiling.test.js, test/auto-default.test.js)
     const on = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: s.home}, answers: ['y']}), {interactive: true});
     assert.strictEqual(await upgrade({auto: 'on'}, on), 0);
-    assert.match(on.asked[0], /Loosen autoUpgrade from off to on\?/);
+    assert.deepStrictEqual(on.asked, []);
     assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(s.home, 'settings.json'), 'utf8')), {version: 1, values: {autoUpgrade: true}});
     const where = require('../lib/home').layout({COUNTINGHOUSE_HOME: s.home});
     const command = (args, platform) => require('../lib/command-line').hintCommand(where, args, platform);
