@@ -2820,16 +2820,24 @@ test('loaded already as asked, after a load not answered: recorded loaded, said 
     writeOwnRecord(a.where, {v: 1, modules: {'my-tool': a.entry}});
     await until(() => run().ownSeen != null && run().ownSeen['my-tool'] != null);
     assert.strictEqual(run().ownSeen['my-tool'].state, 'waits', 'premise: its load not answered');
+    // (sent again with the same entry: adopted, as an ok load; nothing more)
     reply = (m) => ({ok: false, code: 'CONTROL_LOADED_ALREADY', message: 'my-tool is loaded already; reload it', modules: heldOf(m)});
-    writeOwnRecord(a.where, {v: 1, modules: {'my-tool': {...a.entry, addedAt: new Date(500).toISOString()}}});
-    await until(() => run().ownSeen['my-tool'].addedAt === new Date(500).toISOString());
-    assert.deepStrictEqual([run().ownSeen['my-tool'].state, run().loaded['my-tool']], ['loaded', a.tree]);
-    // (a re-add after the adoption: seen as one, so what runs is loaded again)
-    reply = {ok: true};
+    const at0 = s.requests.length;
+    require('../lib/settings').setSetting(layout({COUNTINGHOUSE_HOME: s.home}), 'upgradeCheck', 'weekly', {by: 'cli'});
+    await until(() => run().ownSeen['my-tool'].state === 'loaded');
+    assert.deepStrictEqual([asksOf(s, at0), run().loaded['my-tool']], [['load my-tool'], a.tree]);
+    // (a re-add while a load is unanswered: adopted at the addedAt the landed
+    // load was sent with, so the re-add is seen as one, and what runs is
+    // loaded again)
+    reply = null;
+    const b = placeOwn(s.home, 'my-tool');
+    writeOwnRecord(a.where, {v: 1, modules: {'my-tool': {...b.entry, addedAt: new Date(400).toISOString()}}});
+    await until(() => asksOf(s, at0).includes('unload my-tool'));
+    reply = (m) => ({ok: false, code: 'CONTROL_LOADED_ALREADY', message: 'my-tool is loaded already; reload it', modules: heldOf(m)});
     const at = s.requests.length;
-    writeOwnRecord(a.where, {v: 1, modules: {'my-tool': {...a.entry, addedAt: new Date(1000).toISOString()}}});
-    await until(() => asksOf(s, at).length === 2);
-    assert.deepStrictEqual(asksOf(s, at), ['unload my-tool', 'load my-tool']);
+    writeOwnRecord(a.where, {v: 1, modules: {'my-tool': {...b.entry, addedAt: new Date(500).toISOString()}}});
+    await until(() => asksOf(s, at).length >= 3, 15000);
+    assert.deepStrictEqual(asksOf(s, at).slice(0, 3), ['load my-tool', 'unload my-tool', 'load my-tool'], 'adopted at the earlier addedAt, then the re-add is seen');
   } finally {
     s.end();
     await s.done;
@@ -2941,7 +2949,8 @@ test('M1, the real path: a unit whose load was never answered holds a callee who
     assert.strictEqual(run().ownSeen['my-c'].state, 'waits', 'premise: my-c\'s load not answered (the runtime holds it)');
     const b2 = placeOwn(s.home, 'my-b', {body: '// edited\n'});
     writeOwnRecord(b.where, {v: 1, modules: {'my-b': b2.entry, 'my-a': a.entry, 'my-c': c.entry}});
-    await until(() => run().loaded['my-b'] === b2.tree && run().ownSeen['my-c'] != null && run().ownSeen['my-c'].state === 'loaded', 15000);
+    // (every unit back, each at my-b's new code as the stand-in holds it)
+    await until(() => ['my-a', 'my-b', 'my-c'].every((n) => rt.units.has(n) && path.basename(rt.units.get(n)['my-b']) === b2.tree && run().ownSeen[n] != null && run().ownSeen[n].state === 'loaded'), 15000);
     // (what runs, as the stand-in holds it: every unit at my-b's new code)
     for (const n of ['my-a', 'my-b', 'my-c']) assert.strictEqual(path.basename(rt.units.get(n)['my-b']), b2.tree, `${n} runs my-b's new code`);
     assert.ok(!/keeps its earlier code|didn't confirm the reload/.test(s.f.err), s.f.err.slice(-1500));
@@ -2951,7 +2960,7 @@ test('M1, the real path: a unit whose load was never answered holds a callee who
   }
 });
 
-test('M1, a holder ch-local never asked for: recorded at the code that runs, the neutral line once, not swapped again', {skip: OWN_SKIP}, async () => {
+test('M1, a holder ch-local never asked for: recorded at the code that runs, said once with no added beside it, not swapped again', {skip: OWN_SKIP}, async () => {
   let held = null;
   const s = await running({codes: NEW_CODES, answer: (m) => (m.type === 'load' && named(m) === 'my-b' && held != null ? {ok: true, kept: [{name: 'my-b', version: held, heldBy: null}]} : {ok: true})});
   try {
@@ -2966,13 +2975,31 @@ test('M1, a holder ch-local never asked for: recorded at the code that runs, the
     await until(() => asksOf(s, at).includes('load my-b'));
     await new Promise((r) => setTimeout(r, 300));
     assert.strictEqual(run().loaded['my-b'], b.tree, 'recorded at the code that runs');
-    const line = 'my-b not loaded in place: the running runtime didn\'t confirm the reload; restart to load it (restart your client)';
+    const line = 'my-b keeps its earlier code for now: my-b is still in use in the running runtime, so the change takes effect at the next start; restart your client';
     const then = s.requests.length;
     const d = placeOwn(s.home, 'my-d');
     writeOwnRecord(b.where, {v: 1, modules: {'my-b': b2.entry, 'my-d': d.entry}});
     await until(() => run().loaded['my-d'] != null);
     assert.deepStrictEqual(asksOf(s, then), ['load my-d'], 'not swapped again');
     assert.strictEqual(s.f.err.split(line).length - 1, 1, s.f.err.slice(-1500));
+    // (a kept line stands alone: the load's "added" notice is not said beside it)
+    assert.strictEqual(s.f.err.split('my-b added (own,').length - 1, 1, 'only the first load said added');
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
+// (a load answered ok whose kept this ch-local can't read: not vouched for --
+// unconfirmed, never recorded at what was asked)
+test('a load answered ok with a kept that can\'t be read: the neutral line, never recorded as loaded', async () => {
+  const s = await otherRefusedBy({ok: true, kept: [{name: '@countinghouse/ch-step-redact', version: '0.1.0'}]}, {codes: NEW_CODES});
+  try {
+    assert.strictEqual(await addPack({pack: 'other', from: s.r.from}, s.cmd(), s.r.allow), 0);
+    await until(() => s.f.err.includes(UNCONFIRMED));
+    const run = JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8'));
+    assert.deepStrictEqual(run.loaded, TRIAGE_LOADED);
+    assert.ok(!s.f.err.includes('ch-pack-other added'), 'no added beside it');
   } finally {
     s.end();
     await s.done;
