@@ -87,6 +87,8 @@ async function running({answer = () => ({ok: true}), timeoutMs, passThrough = []
   const r = reuse != null ? null : release();
   const cmd = () => fakeIo({env: {COUNTINGHOUSE_HOME: home}, exec: npm()});
   if (reuse == null) assert.strictEqual(await install({pack: 'ci-failure-triage', from: r.from}, cmd(), r.allow), 0);
+  // (told, as a 1.1 `install --pack` leaves a home: bin/ch-local.js's offerAuto, which install() itself doesn't run)
+  require('../lib/auto-default').markTold(home);
   if (reuse == null && bound != null) bindAccess(home, bound);
   if (beforeStart != null) beforeStart(home);
   const f = fakeIo({env: {COUNTINGHOUSE_HOME: home, ...env}, homedir: '/nowhere'});

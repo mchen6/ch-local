@@ -83,6 +83,8 @@ test('start: a pack turned off is not loaded; the runtime\'s settings are passed
   const r = release();
   const cmd = () => fakeIo({env: {COUNTINGHOUSE_HOME: home}, exec: npm()});
   assert.strictEqual(await install({pack: 'ci-failure-triage', from: r.from}, cmd(), r.allow), 0);
+  // (told, as a 1.1 `install --pack` leaves a home: bin/ch-local.js's offerAuto, which install() itself doesn't run)
+  require('../lib/auto-default').markTold(home);
   assert.strictEqual(await addPack({pack: 'other', from: r.from}, cmd(), r.allow), 0);
   assert.strictEqual((await cli(home, 'settings', 'set', 'enabled.@countinghouse/ch-pack-other', 'off')).code, 0);
   assert.strictEqual((await cli(home, 'settings', 'set', 'maxOutputBytes', '32MiB')).code, 0);
