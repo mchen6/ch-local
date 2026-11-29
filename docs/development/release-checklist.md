@@ -226,7 +226,8 @@ The checks are grouped. Within a group, the order doesn't matter.
 23. **The guide links point at the release's tag.**
     - Why: `countinghouse_overview` and the setup skill send the user to
       countinghouse's module guide; on `blob/master` it can describe what
-      this release doesn't have.
+      this release doesn't have. The module skill sends the model to the
+      same guide at a commit, which can fall behind it the same way.
     - How: at gating, change each link from `blob/master` to
       `blob/<the release tag>`: countinghouse `lib/overview.js` (`GUIDE`)
       and the setup skill's section 7
@@ -235,9 +236,21 @@ The checks are grouped. Within a group, the order doesn't matter.
       them, so change them in the same commit: countinghouse
       `test/mcp-contract/42-overview.js` (`GUIDE`) and ch-local
       `test/plugin.test.js` (the setup skill's checked sentences).
-    - Check: no `blob/master` link is left in either file, and both tests
-      pass.
-    - Evidence: the two commits.
+    - How, the module skill
+      (`clients/claude-code/skills/countinghouse-module/SKILL.md`): it is a
+      copy of countinghouse's own `.claude/skills/countinghouse-module/SKILL.md`,
+      its doc references at the commit it was copied from (its first comment
+      names it; `MODULE_SKILL` in `test/plugin.test.js` records that commit and
+      the copy's sha256). In countinghouse, run
+      `git diff <recorded commit> <the release tag> -- .claude/skills/countinghouse-module/SKILL.md <every docs/... file the copy links>`.
+      Empty: the copy stands. Otherwise re-copy it at the tag's commit (the
+      same header, its `docs/...` references as `blob/<that commit>/docs/...`
+      links) and move `MODULE_SKILL`'s source and sha256 in the same commit;
+      the test fails on a copy edited by hand.
+    - Check: no `blob/master` link is left in either file; the module skill's
+      diff is empty, or its re-copy is made; and both tests pass.
+    - Evidence: the two commits, and the module skill's diff output (or its
+      re-copy commit).
 
 24. **The pinned countinghouse knows every held-back reason this ch-local
     writes.**
