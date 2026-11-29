@@ -186,8 +186,12 @@ changed back outside ch-local`: a change whose write and whose `not made`
 line both failed leaves the file just so, as a hand edit back to that value
 does, and the history cannot tell the two apart. `<time>` is the line's, in
 local time. A removal's line (a leftover `pack.*`, a module value's reset) is
-written before the file too, and is said the same way, without the second
-sentence: no one command sets it back. The client is told the second
+written before the file too, and is said as `<setting> is still <value>; its
+removal at <time>, with the change to <parent setting>, may not have been
+made. Setting <parent setting> again removes it too.`: a leftover `pack.*` is
+removed with its `enabled.*` turned on, and turning that on again removes it,
+whatever it holds. A module value's reset comes with no other setting's
+change: its line is the first sentence alone, without the parent. The client is told the second
 sentence too when both fit its notice. The file is the user's: the edit still applies, unless it is a loosening the
 ceiling forbids, which is said and recorded at every start and not applied.
 A settings lock held by another writer, or kept fresh on purpose, never

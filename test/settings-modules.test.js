@@ -218,8 +218,9 @@ test('outside edits: a module value the tools wrote, reset or kept is never repo
   const edits = reportOutsideEdits(where, readSettings(where), {say: (s) => said.push(s)});
   assert.deepStrictEqual(edits.map((e) => e.setting).sort(), [STORED('note'), STORED('units')].sort());
   // (units back by hand to its value from before the terminal's reset: the history can't tell it from a reset whose
-  // write and "not made" both failed, so it is said as a change that may not have been made; a removal names no command)
-  assert.ok(said.some((s) => new RegExp(`^${STORED('units').replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')} is imperial; the change to \\(not set\\) at \\S+ may not have been made\\.$`).test(s)), said.join(' | '));
+  // write and "not made" both failed, so it is said as a removal that may not have been made; a module value's reset
+  // comes with no other setting's change, so no second sentence)
+  assert.ok(said.some((s) => new RegExp(`^${STORED('units').replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')} is still imperial; its removal at \\S+ may not have been made\\.$`).test(s)), said.join(' | '));
   assert.ok(said.some((s) => s.startsWith(`${STORED('note')} was changed outside ch-local: (a long value) -> ${'r'.repeat(64)}…`)), said.join(' | '));
   const line = historyOf(home).find((l) => l.setting === STORED('note') && l.change === 'changed outside ch-local');
   assert.strictEqual(line.new.length, 64);
@@ -252,6 +253,33 @@ test('outside edits: a terminal "on" that removes a leftover pack.* is not an ou
   // (back by hand to the value from before the terminal's off: the history can't tell it from an off whose write and
   // "not made" both failed, so it is said as a change that may not have been made; refused by the ceiling all the same)
   assert.match(said[0], /^enabled\.@countinghouse\/ch-pack-ci-failure-triage is on; the change to off at \S+ may not have been made \(this loosens a guarding setting\); not applied: .*forbids it\. To set it, run `[^`]*settings set enabled\.@countinghouse\/ch-pack-ci-failure-triage off`\.$/);
+});
+
+// a terminal "on" whose write and whose "not made" lines all failed: the leftover pack.* is said as a removal that may
+// not have been made, and setting the enabled.* again (which still holds what it held) removes it, as the line says
+test('a leftover pack.* whose removal may not have been made: setting its enabled.* again removes it too', async () => {
+  const {outsideEdits, reportOutsideEdits, resetForTests} = require('../lib/outside-edits');
+  const {readSettings} = require('../lib/settings');
+  const {layout} = require('../lib/home');
+  resetForTests();
+  const home = await installed();
+  const where = layout({COUNTINGHOUSE_HOME: home});
+  fs.writeFileSync(path.join(home, 'history.jsonl'), JSON.stringify({by: 'cli', setting: 'pack.ci-failure-triage', old: true, new: false}) + '\n');
+  fs.writeFileSync(path.join(home, 'settings.json'), JSON.stringify({version: 1, values: {'pack.ci-failure-triage': false}}));
+  const at = new Date().toISOString();
+  for (const l of [{setting: `enabled.${SCENARIO}`, old: false, new: true}, {setting: 'pack.ci-failure-triage', old: false, change: `removed with enabled.${SCENARIO} on`}]) {
+    fs.appendFileSync(path.join(home, 'history.jsonl'), JSON.stringify({at, by: 'cli', ...l}) + '\n');
+  }
+  const said = [];
+  reportOutsideEdits(where, readSettings(where), {say: (x) => said.push(x)});
+  const line = said.find((x) => x.startsWith('pack.ci-failure-triage '));
+  assert.ok(line != null && line.endsWith(`may not have been made. Setting enabled.${SCENARIO} again removes it too.`), said.join(' | '));
+  // as the line says: set again (asked at the terminal, as any "on" past an "off" is)
+  assert.strictEqual((await cli(home, ['settings', 'set', `enabled.${SCENARIO}`, 'on'], {answers: ['y']})).code, 0);
+  const values = JSON.parse(fs.readFileSync(path.join(home, 'settings.json'), 'utf8')).values;
+  assert.ok(!Object.prototype.hasOwnProperty.call(values, 'pack.ci-failure-triage'), JSON.stringify(values));
+  assert.strictEqual(values[`enabled.${SCENARIO}`], true);
+  assert.deepStrictEqual(outsideEdits(where, readSettings(where)), []);
 });
 
 // the medium on L3, 8: a reset never changes a value the ceiling fixes

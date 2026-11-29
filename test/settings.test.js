@@ -429,7 +429,7 @@ test('one failed write of several lines (a terminal "on" that removes a leftover
   const said = [];
   reportOutsideEdits(where, readSettings(where), {say: (text) => said.push(text)});
   const {localIso} = require('../lib/packs-command');
-  assert.deepStrictEqual(said.filter((l) => l.startsWith('pack.')), [`pack.ci-failure-triage is off; the change to on at ${localIso(at)} may not have been made.`]);
+  assert.deepStrictEqual(said.filter((l) => l.startsWith('pack.')), [`pack.ci-failure-triage is still off; its removal at ${localIso(at)}, with the change to enabled.@countinghouse/ch-pack-ci-failure-triage, may not have been made. Setting enabled.@countinghouse/ch-pack-ci-failure-triage again removes it too.`]);
   const last = fs.readFileSync(path.join(home, 'history.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).pop();
   assert.strictEqual(last.change, 'not made, or changed back outside ch-local');
 });
@@ -443,6 +443,10 @@ test('the line of a change that may not have been made: both sentences to the cl
   assert.ok([...short.line].length <= NOTICE_MAX);
   const long = unsureLines({setting: 'requestTimeout', value: '20s', was: '12s', at: '2026-01-02T03:04:05.678Z', command: `ch-local settings set requestTimeout 12s ${'x'.repeat(NOTICE_MAX)}`});
   assert.strictEqual(long.notice, 'requestTimeout is 20s; the change to 12s at 2026-01-02T03:04:05.678Z may not have been made.');
+  // a removal: with its parent's change, the second sentence names setting the parent again; with none, no second sentence
+  assert.strictEqual(unsureLines({setting: 'pack.p', value: 'off', at: 'T', removal: true, parent: 'enabled.m'}).line,
+    'pack.p is still off; its removal at T, with the change to enabled.m, may not have been made. Setting enabled.m again removes it too.');
+  assert.strictEqual(unsureLines({setting: 'module.m.s', value: '7', at: 'T', removal: true}).line, 'module.m.s is still 7; its removal at T may not have been made.');
   // (exactly at the cut: both; one past it: the first)
   const at = (n) => unsureLines({setting: 's', value: 'a', was: 'b', command: 'c'.repeat(n)});
   const base = [...at(0).line].length;
