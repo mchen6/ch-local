@@ -118,7 +118,9 @@ test('Windows, for real: the hint clears an inherit-only grant for Users on a fo
   assert.throws(() => checkPathWindows(dir, true), /not|inherit-only|accessible/);
   const hint = winAcl.fixHint(dir, before, {directory: true});
   assert.ok(hint != null, 'a hint');
-  winAcl.runPowershell(hint);
+  // (run as a person runs it, in Windows PowerShell, with no library timeout: a cold PowerShell on a CI runner takes longer than
+  // win-acl's own 10 s bound for its ACL reads)
+  execFileSync(winAcl.powershellPath(), ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', hint], {timeout: 180000, windowsHide: true, encoding: 'utf8'});
   const after = winAcl.fileAcl(dir);
   assert.strictEqual(winAcl.privateProblem(dir, after, {directory: true}), null, JSON.stringify(after));
   assert.doesNotThrow(() => checkPathWindows(dir, true));
