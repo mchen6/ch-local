@@ -69,3 +69,26 @@ test('Windows: a reader with no prefetch is used as before, two single reads', (
   assert.strictEqual(single, 2);
 });
 
+
+// A private folder's inherit-only rules flow into every file made in it, so the folder is read as a directory's ACL (win-acl's
+// privateProblem with {directory: true}), as every other private folder ch-local checks is; a file's inherit-only rule flows nowhere
+test('Windows: a folder whose inherit-only rule grants another account more than harmless is refused; the same rule on a file is not', () => {
+  const {checkPathWindows} = require('../lib/private-file');
+  const dir = tmp('ch-pf-win-');
+  const inheritOnly = {owner: me, user: me, otherAces: false, rules: [{sid: me, type: 'Allow', rights: 2032127}, {sid: 'S-1-5-32-545', type: 'Allow', rights: 0x2, inheritOnly: true}]};
+  const acl = {privateProblem, fileAcl: () => inheritOnly};
+  assert.throws(() => checkPathWindows(dir, true, acl), (e) => /inherit-only rule for S-1-5-32-545/.test(e.message), 'the folder');
+  const file = path.join(dir, 'f'); fs.writeFileSync(file, 'x');
+  assert.doesNotThrow(() => checkPathWindows(file, false, acl), 'the file');
+  // (and a folder whose rules are all its own is read as before)
+  assert.doesNotThrow(() => checkPathWindows(dir, true, {privateProblem, fileAcl: () => mine}));
+});
+
+test('Windows: readPrivateIn refuses a folder whose prefetched ACL has another account\'s inherit-only rule; the file is never read', () => {
+  const dir = tmp('ch-pf-win-');
+  fs.writeFileSync(path.join(dir, 'secret'), 'abc');
+  const inheritOnly = {owner: me, user: me, otherAces: false, rules: [{sid: me, type: 'Allow', rights: 2032127}, {sid: 'S-1-5-32-545', type: 'Allow', rights: 0x2, inheritOnly: true}]};
+  const r = reader((p) => (path.resolve(p) === path.resolve(dir) ? inheritOnly : mine));
+  assert.throws(() => readPrivateIn(dir, 'secret', 80, 'win32', r.acl), /inherit-only rule for S-1-5-32-545/);
+  assert.strictEqual(r.seen.single, 0);
+});
