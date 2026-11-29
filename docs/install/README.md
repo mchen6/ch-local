@@ -25,27 +25,6 @@
 
        npx @countinghouse/ch-local@latest install --pack ci-failure-triage
 
-   <!-- until a release: this paragraph, the Windows one after it and the Clients paragraph's "prepared local release" note go once lib/release-pins.json pins packages; test/docs.test.js then checks they are gone -->
-   Installing from npm works once a release pins the packages. Until then,
-   install from a prepared local release (`<dir>`, which holds
-   `ch-local/bin/ch-local.js`, `release/` and `pins.json`; how to build one,
-   and why only on the machine that built it:
-   [Before the first release](claude-code.md#before-the-first-release-a-prepared-local-release)).
-   `<dir>` is an absolute path that uses only ASCII letters, digits, spaces
-   and `_ / \ . : @ + = , ~ -` (no `%`, which cmd expands inside double
-   quotes, and `\` allowed, as Windows paths use it; the agent's route on the
-   Claude Code page writes the path with forward slashes instead):
-
-       CH_LOCAL_DEV=1 node '<dir>/ch-local/bin/ch-local.js' install --pack ci-failure-triage --from '<dir>/release' --unreleased-pins '<dir>/pins.json'
-
-   On Windows, in cmd: `set CH_LOCAL_DEV=1`, then
-   `node "<dir>\ch-local\bin\ch-local.js" install --pack ci-failure-triage --from "<dir>\release" --unreleased-pins "<dir>\pins.json"`,
-   then `set CH_LOCAL_DEV=`. In PowerShell: `$env:CH_LOCAL_DEV = '1'`, then
-   `node '<dir>\ch-local\bin\ch-local.js' install --pack ci-failure-triage --from '<dir>\release' --unreleased-pins '<dir>\pins.json'`,
-   then `Remove-Item Env:CH_LOCAL_DEV`. (Left set, it would count every
-   later ch-local command in that window as a development install.) The
-   home is recorded as unreleased: `status` and every start say so, and
-   `upgrade` refuses until a clean install from a release.
 3. **The credential.** At its end, install asks for each module's key that
    is still missing, with nothing shown as you type or paste it (when it
    isn't run from a terminal, it prints the line to run instead). If it
@@ -73,8 +52,7 @@ Every client runs the same launcher: the Node you have, with
 `~/.countinghouse/bin/ch-local.js session --home ~/.countinghouse`
 (`$COUNTINGHOUSE_HOME` instead of `~/.countinghouse` when it is set). The
 launcher is installed once, by Before you start's step 2: every tarball is
-checked against the version and integrity the release pins (for a prepared
-local release, its `pins.json`), then installed
+checked against the version and integrity the release pins, then installed
 into `~/.countinghouse/app` by `npm ci`. `ch-local add
 <cursor|vscode|codex>` writes a client's entry for you, and `ch-local
 uninstall` takes back exactly what install and add wrote.

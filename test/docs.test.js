@@ -211,13 +211,6 @@ test('the install README starts with Before you start: Node, the install command
   assert.ok(order.every((n, i) => n >= 0 && (i === 0 || n > order[i - 1])), `in that order: ${order}`);
 });
 
-// (the hand route's path rule says why it differs from the agent route's:
-// cmd expands % inside double quotes; Windows paths use \)
-test('install README: the release folder\'s character rule says why it differs from the agent route\'s', () => {
-  const flat = fs.readFileSync(path.join(DOCS, 'README.md'), 'utf8').replace(/\s+/g, ' ');
-  assert.ok(flat.includes('`_ / \\ . : @ + = , ~ -` (no `%`, which cmd expands inside double quotes, and `\\` allowed, as Windows paths use it; the agent\'s route on the Claude Code page writes the path with forward slashes instead)'), 'the clause');
-});
-
 // (the launcher offers no fetch of its own Node: the README says what it prints)
 test('the README says what every command does below the Node floor, and offers no fetch', () => {
   const flat = fs.readFileSync(path.join(__dirname, '..', 'README.md'), 'utf8').replace(/\s+/g, ' ');
