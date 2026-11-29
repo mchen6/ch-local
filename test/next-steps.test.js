@@ -16,7 +16,7 @@ const stub = (rel, exports) => { const p = require.resolve(rel); require.cache[p
 
 function cli({installCode = 0, addCode = 0, added = true} = {}) {
   stub('../lib/install', {...require('../lib/install'), install: async (args, io) => { io.stdout.write('installed the pack\n'); return installCode; }});
-  stub('../lib/upgrade', {...require('../lib/upgrade'), offerAuto: async (io) => { io.stdout.write('automatic upgrades are on by default: they begin at the next check\n'); }});
+  stub('../lib/upgrade', {...require('../lib/upgrade'), offerAuto: async (io) => { io.stdout.write('automatic upgrades are on: they begin at the next check\n'); }});
   stub('../lib/packs-command', {...require('../lib/packs-command'), addPack: async (args, io) => { io.stdout.write('added the pack\n'); if (args.report != null) args.report.added = added; return addCode; }});
   delete require.cache[require.resolve('../bin/ch-local')];
   return require('../bin/ch-local').main;
@@ -27,7 +27,7 @@ test('install: the "next" line is the last on stdout, after the auto-upgrade que
   const io = fakeIo({});
   assert.strictEqual(await cli()(['install', '--pack', 'ci-failure-triage'], io), 0, io.err);
   assert.strictEqual(lastLine(io.out), READY);
-  assert.ok(io.out.indexOf('automatic upgrades are on by default') < io.out.indexOf(READY));
+  assert.ok(io.out.indexOf('automatic upgrades are on:') < io.out.indexOf(READY));
   const failed = fakeIo({});
   assert.strictEqual(await cli({installCode: 1})(['install', '--pack', 'ci-failure-triage'], failed), 1);
   assert.ok(!failed.out.includes(READY));

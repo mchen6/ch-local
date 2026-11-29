@@ -417,16 +417,27 @@ check, the child and install:
 
 - A stored value wins, and nothing is said: on is on, and off (a 1.0 home
   that answered no) is never turned on.
-- Never set, and not yet told: off. The notice is given once, on stdout:
-  `automatic upgrades are on by default: start checks for new versions at
-  most once a day, and a new one, checked by its pins and its provenance,
-  installs automatically at the first check 72 hours or more after it was
-  published and first seen here; a major or breaking version, or one that
-  adds to what you have or changes its identity, always waits for your own
-  <upgrade>; <rollback> returns to the version before, while it is kept.
-  They begin at the next check; <upgrade --auto off> turns them off`.
+- Never set, and not yet told: off. The notice is given once, in the
+  words approved for 1.1 ("on", never "on by default": what happens to the
+  person, not the default).
   - `ch-local install --pack <name>` gives it after a successful install,
-    at a terminal or without one, and never asks a question.
+    on stdout, at a terminal or without one, and never asks a question:
+    `automatic upgrades are on: ch-local checks for a new release at most
+    once a day and installs it 72 hours or more after it's published, once
+    its pins and provenance check out. A major version, or one that adds to
+    what you have or changes its identity, waits for you to run <upgrade>.
+    <rollback> returns to the version before while it's kept. They begin at
+    the next check; to turn them off: <upgrade --auto off>`.
+  - Start's line, a session notice within the runtime's 200-character cut,
+    counted with the home's own command, the first that fits: `automatic
+    upgrades are now on: a new release installs 72 h after it's published;
+    a major version or anything that adds or changes what you have waits
+    for you. To turn them off: <upgrade --auto off>`; else the same without
+    "or changes what you have" (a default home's fits so); else `automatic
+    upgrades are now on; a major version or an addition waits for you. To
+    turn them off: <upgrade --auto off>` (a home named by
+    COUNTINGHOUSE_HOME); its explanation cut, the command whole, only where
+    even that won't fit.
   - Otherwise start's first check gives it, within the runtime's notice
     cut, records `told` in history, and checks nothing that time. It tells
     under the check's lock, so two starts at once tell once, and never in a

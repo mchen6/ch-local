@@ -66,10 +66,10 @@ The checks are grouped. Within a group, the order doesn't matter.
 
 ## Upgrades
 
-8. **Automatic upgrades are on by default, once told.**
+8. **Automatic upgrades are on, once told.**
    - How: a clean install with no terminal (stdin not a TTY), then
      `ch-local settings`.
-   - Check: install says "automatic upgrades are on by default" and how to
+   - Check: install says "automatic upgrades are on: ..." and how to
      turn them off, asks nothing, and `autoUpgrade` is on. A stored off is
      kept, and nothing is said.
    - Evidence: `test/auto-default.test.js`, and the hand install's output.

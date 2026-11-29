@@ -62,8 +62,10 @@ test('unset: the first check says the notice once, records it, and runs no child
   const first = await check(where, now);
   assert.deepStrictEqual([first.r.checked, first.r.why, first.runs.length], [false, 'told', 0]);
   assert.strictEqual(first.said.length, 1, JSON.stringify(first.said));
-  assert.match(first.said[0], /^automatic upgrades are on by default from the next check: /);
-  assert.ok(first.said[0].endsWith(`; \`${chLocal(where, 'upgrade --auto off')}\` turns them off`), first.said[0]);
+  // (the approved words: a home named by COUNTINGHOUSE_HOME, as here, passes the cut even shortened, so its
+  // explanation is cut and the command arrives whole; the default home's: exactly below)
+  assert.match(first.said[0], /^automatic upgrades are now on[:;] /);
+  assert.ok(first.said[0].endsWith(`. To turn them off: \`${chLocal(where, 'upgrade --auto off')}\``), first.said[0]);
   assert.ok([...first.said[0]].length <= require('../lib/command-line').NOTICE_MAX, 'within the runtime\'s notice cut');
   assert.strictEqual(stampOf(h).defaultOnTold, now, 'when it was said, kept');
   const told = require('../lib/history').lastHistory(where, (e) => e.by === 'auto-upgrade' && e.change === 'upgrade check');
@@ -136,8 +138,10 @@ test('install: unset is a notice, never a question, at a terminal or without one
     const io = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: h}, answers: ['no']}), {interactive});
     await offerAuto(io);
     assert.deepStrictEqual(io.asked, [], 'no question');
-    assert.match(io.out, /automatic upgrades are on by default: /);
-    assert.ok(io.out.includes(`${chLocal(where, 'upgrade --auto off')} turns them off`), io.out);
+    // (the approved words, whole)
+    const {hintCommand} = require('../lib/command-line');
+    const cmd = (args) => hintCommand(where, args, io.platform);
+    assert.ok(io.out.includes(`automatic upgrades are on: ch-local checks for a new release at most once a day and installs it 72 hours or more after it's published, once its pins and provenance check out. A major version, or one that adds to what you have or changes its identity, waits for you to run ${cmd('upgrade')}. ${cmd('rollback')} returns to the version before while it's kept. They begin at the next check; to turn them off: ${cmd('upgrade --auto off')}\n`), io.out);
     assert.strictEqual(readSettings(where).values.autoUpgrade, undefined, 'nothing stored');
     assert.strictEqual(typeof stampOf(h).defaultOnTold, 'number', 'told at install');
   }
@@ -170,7 +174,7 @@ test('install says it once: a second install --pack is said nothing; a stamp tha
   const {h} = await home();
   const first = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: h}}), {interactive: false});
   await offerAuto(first);
-  assert.match(first.out, /automatic upgrades are on by default: /);
+  assert.match(first.out, /^automatic upgrades are on: /);
   const second = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: h}}), {interactive: false});
   await offerAuto(second);
   assert.strictEqual(second.out, '', 'once');
@@ -214,4 +218,27 @@ test('under a development override a home never set is told nothing, at install 
   assert.strictEqual(io.out, '');
   const r = await check(where, Date.now());
   assert.deepStrictEqual([r.r.why, r.said], ['override', []]);
+});
+
+// The start line in the words approved for 1.1, counted with the real command, in their order: the full line if it fits the
+// runtime's cut; else without "or changes what you have" (the default home's, exactly 200); else the third form (a home named
+// by COUNTINGHOUSE_HOME); its explanation cut, the command whole, only where even that won't fit.
+test('the start line: the approved words in their order, always within the cut with the command whole', () => {
+  const {defaultOnLine} = require('../lib/auto-default');
+  const {NOTICE_MAX} = require('../lib/command-line');
+  const os = require('node:os');
+  const SHORT = 'automatic upgrades are now on: a new release installs 72 h after it\'s published; a major version or anything that adds waits for you';
+  const THIRD = 'automatic upgrades are now on; a major version or an addition waits for you';
+  const off = (w) => `. To turn them off: \`${chLocal(w, 'upgrade --auto off')}\``;
+  const def = layout({}, os.homedir);
+  assert.strictEqual(defaultOnLine(def), `${SHORT}${off(def)}`, 'the default home: the shortened form, whole');
+  const named = layout({COUNTINGHOUSE_HOME: '/home/someone/.countinghouse-r1'}, os.homedir);
+  assert.strictEqual(defaultOnLine(named), `${THIRD}${off(named)}`, 'a named home: the third form, whole');
+  // (a path long enough that no form fits whole, short enough that the command does: the explanation cut)
+  const far = layout({COUNTINGHOUSE_HOME: `/home/someone/${'alexandra'.repeat(8)}`}, os.homedir);
+  const cut = defaultOnLine(far);
+  assert.ok([...cut].length <= NOTICE_MAX, cut);
+  assert.ok(cut.endsWith(`\`${chLocal(far, 'upgrade --auto off')}\``), 'the command whole');
+  assert.match(cut, /^automatic upgrades .*…\. To turn them off: /, 'the third form, its explanation cut before the command');
+  for (const w of [def, named]) assert.ok([...defaultOnLine(w)].length <= NOTICE_MAX);
 });
