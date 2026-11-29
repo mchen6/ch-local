@@ -61,13 +61,17 @@ test('a loosening is asked at a terminal, recorded as confirmed there; no is no;
 
 test('without a terminal a loosening is refused, and nothing is recorded or changed; there is no --yes', async () => {
   const home = tmp('ch-home-');
-  for (const argv of [['settings', 'set', 'requestTimeout', '120s'], ['upgrade', '--auto', 'on']]) {
-    const r = await run(home, argv, {interactive: false});
-    assert.strictEqual(r.code, 2);
-    assert.match(r.io.err, /loosens a guarding setting, which is confirmed at a terminal: run it in one; nothing was changed/);
-  }
+  const r = await run(home, ['settings', 'set', 'requestTimeout', '120s'], {interactive: false});
+  assert.strictEqual(r.code, 2);
+  assert.match(r.io.err, /loosens a guarding setting, which is confirmed at a terminal: run it in one; nothing was changed/);
   assert.deepStrictEqual(history(home), []);
   assert.ok(!fs.existsSync(path.join(home, 'settings.json')));
+  // (autoUpgrade is on by default: turning it on loosens a stored off, refused without a terminal as well)
+  assert.strictEqual((await run(home, ['upgrade', '--auto', 'off'], {interactive: false})).code, 0, 'a tightening is anyone\'s');
+  const on = await run(home, ['upgrade', '--auto', 'on'], {interactive: false});
+  assert.strictEqual(on.code, 2);
+  assert.match(on.io.err, /loosens a guarding setting, which is confirmed at a terminal: run it in one; nothing was changed/);
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(home, 'settings.json'), 'utf8')).values.autoUpgrade, false, 'still off');
   const flag = await run(home, ['settings', 'set', 'requestTimeout', '120s', '--yes'], {interactive: false});
   assert.notStrictEqual(flag.code, 0, 'no --yes');
 });

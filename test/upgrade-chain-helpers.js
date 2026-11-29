@@ -146,7 +146,7 @@ async function autoCheckFromHome(home, env, now) {
   const runs = [];
   const io = Object.assign(chainIo(env), {pid: process.pid, exec: async (cmd, args) => { runs.push(args); return {status: 0, stdout: ''}; }});
   const where = homeRequire(home, 'lib/home').layout(env);
-  const r = await require(path.join(homeCode(home), 'lib', 'auto-upgrade')).autoCheck({where, io, say: (x) => said.push(x), host: 'chain', now});
+  const r = await homeRequire(home, 'lib/auto-upgrade').autoCheck({where, io, say: (x) => said.push(x), host: 'chain', now});
   return {r, said, runs};
 }
 
