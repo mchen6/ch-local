@@ -4,9 +4,9 @@
 machine, so the raw data never reaches the model.**
 
 ch-local installs [countinghouse](https://github.com/mchen6/countinghouse)
-packs into Claude Code, Cursor, VS Code (Copilot) and Codex with one
-command, and keeps them running; upgrades are one command, or automatic if
-you turn that on.
+packs with one command, connects them to Claude Code, Cursor, VS Code
+(Copilot) and Codex in a step per client, and keeps them running; upgrades
+are one command, or automatic if you turn that on.
 
 The first pack, **CI failure triage**, answers "why did CI fail?". It reads
 the failed runs and their logs from GitHub, cleans and redacts them, compares
