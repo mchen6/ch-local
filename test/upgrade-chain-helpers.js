@@ -116,10 +116,49 @@ async function installFromRegistry({selfTgz, work, io, fromNpm}) {
   return code;
 }
 
-// `ch-local upgrade`, run by the home's own installed ch-local (its code and its release document).
-function upgradeFromHome(home, io, fromNpm) {
-  const code = path.join(home, 'app', 'node_modules', '@countinghouse', 'ch-local');
-  return require(path.join(code, 'lib', 'upgrade')).upgrade({}, io, fromNpm);
+// `ch-local upgrade` (or `upgrade --auto on|off` with opts.auto), run by the home's own installed ch-local (its code and its
+// release document).
+const homeCode = (home) => path.join(home, 'app', 'node_modules', '@countinghouse', 'ch-local');
+function upgradeFromHome(home, io, fromNpm, opts = {}) {
+  return require(path.join(homeCode(home), 'lib', 'upgrade')).upgrade(opts, io, fromNpm);
+}
+
+// `upgrade --apply-auto`'s work, by the home's own installed ch-local, at the clock `now` (the child takes no test
+// argument by design: the registry and the root reach it here only, in this process)
+function autoApplyFromHome(home, io, fromNpm, now) {
+  return require(path.join(homeCode(home), 'lib', 'auto-apply')).autoApply({io, now, fromNpm});
+}
+
+// The shared path, as scripts/shared-acceptance.js runs it: the shim built from this checkout and put in the home, run by
+// a client named claude with a client's session variables, in a repository outside the run's folder. -> {mcp, client,
+// stop}: stop ends the client's tree and the daemon (which outlives the shim by design), on every path.
+async function sharedSession(home, env, {shimFile}) {
+  const {spawn} = require('node:child_process');
+  const sa = require('../scripts/shared-acceptance');
+  const installed = sa.installShim(home, shimFile);
+  const harness = sa.claudeHarness(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-chain-client-')));
+  const repo = fs.mkdtempSync(path.join(sa.clientRepoRoot(), 'ch-chain-repo-'));
+  fs.mkdirSync(path.join(repo, '.git'));
+  const client = spawn(harness.claude, [harness.script, installed, home], {cwd: repo, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32',
+    env: Object.assign({}, env, {COUNTINGHOUSE_HOME: home, CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'cli', CLAUDE_CONFIG_DIR: harness.config, CLAUDE_PROJECT_DIR: repo})});
+  let stderr = '';
+  client.stderr.setEncoding('utf8');
+  client.stderr.on('data', (d) => { stderr = (stderr + d).slice(-100000); });
+  const exited = new Promise((r) => client.once('exit', (code, signal) => r({code, signal})));
+  const stop = async () => {
+    try { if (process.platform === 'win32') spawnSync('taskkill', ['/T', '/F', '/PID', String(client.pid)]); else process.kill(-client.pid, 'SIGTERM'); } catch (e) { /* gone */ }
+    await Promise.race([exited, new Promise((r) => setTimeout(r, 10000))]);
+    await sa.stopDaemon(home);
+    for (const d of [repo, path.dirname(harness.claude)]) fs.rmSync(d, {recursive: true, force: true});
+  };
+  return {mcp: sa.session(client), client, stop, stderr: () => stderr, daemonPid: () => sa.daemonPid(home)};
+}
+
+// the shim binary, built once per run from this checkout (cargo build --release --locked), or the problem
+let shimBuilt = null;
+function shim() {
+  if (shimBuilt == null) shimBuilt = require('../scripts/shared-acceptance').buildShim();
+  return shimBuilt;
 }
 
 const fromNpmOf = (reg, root) => ({registry: reg.url, trust: provenance.trustMaterial(root.trustedRoot, root.npmKeys)});
@@ -136,4 +175,4 @@ function addCredential(tree, {variable = 'SMOKE_EXTRA_TOKEN', url = 'https://api
   return tree;
 }
 
-module.exports = {SELF, chainIo, publishRelease, installFromRegistry, upgradeFromHome, fromNpmOf, tmpWork, identityFor, addCredential};
+module.exports = {SELF, chainIo, publishRelease, installFromRegistry, upgradeFromHome, autoApplyFromHome, sharedSession, shim, fromNpmOf, tmpWork, identityFor, addCredential};

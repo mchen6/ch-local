@@ -167,3 +167,59 @@ test('the 1.0 path: a home built and upgraded by ch-local 1.0.0\'s own code, to 
   });
 });
 
+// until get() is true, within ms, polled: something observable, never a fixed sleep
+async function until(get, ms, what) {
+  for (const end = Date.now() + ms; Date.now() < end;) { if (get()) return; await new Promise((r) => setTimeout(r, 200)); }
+  assert.fail(`${what}: not within ${ms} ms`);
+}
+const toolNames = async (mcp) => (await mcp.request('tools/list', {}, 120000)).result.tools.map((x) => x.name).sort();
+
+test('automatic, through the running daemon: 71 h waits, 73 h installs, the daemon takes it and the session carries on; rollback declines it', {timeout: 2400000, skip}, async () => {
+  const built = c.shim();
+  assert.ok(built.file != null, `the shim could not be built from this checkout: ${built.problem}`);
+  await world(async (w) => {
+    const {home, env, at} = await installedHome(w);
+    // on, as a person turns it on: the home's own `upgrade --auto on`, a yes at a terminal
+    const on = c.chainIo(env, ['y']);
+    assert.strictEqual(await c.upgradeFromHome(home, on, w.fromNpm, {auto: 'on'}), 0, `${on.out}\n${on.err}`);
+    // a session through the shim, attached to the daemon it starts, which runs the shared runtime
+    const s = await c.sharedSession(home, env, {shimFile: built.file});
+    let T0;
+    try {
+      const init = await s.mcp.request('initialize', {protocolVersion: '2026-07-28', capabilities: {}, clientInfo: {name: 'claude-code', version: '2.1.323'}}, 120000);
+      assert.ok(init.result != null, `the shim answers initialize: ${JSON.stringify(init).slice(0, 1000)}\n${s.stderr()}`);
+      s.mcp.notify('notifications/initialized', {});
+      const first = s.daemonPid();
+      assert.ok(first != null, 'a daemon runs the session');
+      const before = await toolNames(s.mcp);
+      assert.ok(before.includes('smoke_echo'), JSON.stringify(before));
+      // release N+1 published; the automatic upgrade's own checks, at the clock it is given
+      await publishNext(w, env, at);
+      T0 = Date.now();
+      const apply = (dt) => c.autoApplyFromHome(home, c.chainIo(env), w.fromNpm, T0 + dt);
+      const seen = await apply(0);
+      assert.strictEqual(seen.outcome, 'waiting', JSON.stringify(seen));
+      assert.match(seen.line, /ch-local 1\.1\.1 is available; it installs automatically after /);
+      assert.strictEqual((await apply(71 * H)).outcome, 'waiting', '71 h after it was first seen: too soon');
+      const done = await apply(73 * H);
+      assert.strictEqual(done.outcome, 'installed', JSON.stringify(done));
+      assert.strictEqual(h.launcherVersion(home), '1.1.1');
+      // the daemon takes it: ch-local changed, so it drains and hands the session table to a new daemon
+      await until(() => { const p = s.daemonPid(); return p != null && p !== first; }, 180000, 'a new daemon on release N+1');
+      // the session carries on through the shim: its tools answer, and a call does
+      assert.deepStrictEqual(await toolNames(s.mcp), before, 'the same session lists its tools after the hand-over');
+      const called = await s.mcp.request('tools/call', {name: 'smoke_echo', arguments: {text: 'hello'}}, 120000);
+      assert.ok(called.result != null && called.result.isError !== true, `a call after the hand-over: ${JSON.stringify(called).slice(0, 1000)}\n${s.stderr()}`);
+    } finally {
+      await s.stop();
+    }
+    // the rollback, as a user runs it: release N again, and N+1 declined, never installed again automatically
+    h.run(process.execPath, [path.join(home, 'bin', 'ch-local.js'), 'rollback', '--yes'], {env, timeout: 300000});
+    assert.strictEqual(h.launcherVersion(home), '1.1.0', 'rolled back to release N');
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(home, 'upgrade-check.json'), 'utf8')).declined, ['1.1.1']);
+    const again = await c.autoApplyFromHome(home, c.chainIo(env), w.fromNpm, T0 + 80 * H);
+    assert.strictEqual(again.outcome, 'declined', JSON.stringify(again));
+    assert.strictEqual(h.launcherVersion(home), '1.1.0', 'not installed again');
+  });
+});
+
