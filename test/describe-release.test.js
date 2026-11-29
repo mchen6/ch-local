@@ -69,7 +69,7 @@ test('a development pins file\'s descriptions: only the pack modules it pins, th
 // (the shipped document with this file's pack: its floors, which name the
 // shipped pack's modules, go with the shipped pack)
 const wholeDoc = (modules) => {
-  const {floors, ...rest} = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'lib', 'release-pins.json'), 'utf8'));
+  const {floors, ...rest} = require('./release-base').releaseBase();
   void floors;
   return {...rest, packs: {x: {modules: [PACK, ACCESS]}}, modules, pins: {}};
 };
@@ -138,7 +138,7 @@ test('a directory as install\'s --from holds it: ch-local\'s own tarball, bundli
 test('the release document is written only as the parser reads it: version 2, allowedOrigins gone, refused whole otherwise (the Reviewer\'s high review of #98, 4)', () => {
   const dir = dirOf();
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-describe-whole-')), 'release-pins.json');
-  const shipped = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'lib', 'release-pins.json'), 'utf8'));
+  const shipped = require('./release-base').releaseBase();
   delete shipped.floors;
   const quiet = {write: () => {}};
   // a version 1 document with this release's packs: converted
@@ -209,7 +209,7 @@ test('--notes <file> writes the release\'s change notes, one per line; --notes n
   const dir = dirOf();
   const at = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-describe-notes-'));
   const file = path.join(at, 'release-pins.json');
-  const shipped = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'lib', 'release-pins.json'), 'utf8'));
+  const shipped = require('./release-base').releaseBase();
   delete shipped.floors;
   const quiet = {write: () => {}};
   fs.writeFileSync(file, JSON.stringify({...shipped, packs: release().packs}));

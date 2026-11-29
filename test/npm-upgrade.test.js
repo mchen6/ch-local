@@ -23,6 +23,8 @@ const io = {env: {}, fetch: (url, opts) => globalThis.fetch(url, opts)};
 const root = testRoot();
 const trust = provenance.trustMaterial(root.trustedRoot, root.npmKeys);
 const at = new Date(Date.now() - 100 * 3600e3);
+// (the shipped file itself, on purpose: `current` is the running release, which lib/allowlist.js reads from that file,
+// and a next release built on it is "the same release, one thing changed"; on a release commit both carry its pins)
 const shipped = () => JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'lib', 'release-pins.json'), 'utf8'));
 const current = parseReleasePins(shipped()).pins;
 
