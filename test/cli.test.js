@@ -91,10 +91,20 @@ test('an unknown client or command exits 2 with usage', () => {
 // help, that it never adds a pack and never moves to another release
 test('the usage says what install with no --pack does, and what it never does', () => {
   const r = run(['frobnicate'], {});
-  assert.ok(r.stderr.includes(`       ch-local install [--from <directory of tarballs>]
+  assert.ok(r.stderr.includes(`       ch-local install --pack <name>
+       ch-local install
                 reinstalls what this home lists, at this ch-local's own release:
                 it never adds a pack, and never moves to another release
+                (--from <directory> --unreleased-pins <file>: a prepared development release, under CH_LOCAL_DEV=1)
 `), r.stderr);
+});
+
+// A released ch-local installs from npm, so the usage's install forms name no
+// --from; the development route is one line under them
+test('the usage\'s install forms name no --from; the development route is said apart', () => {
+  const r = run(['frobnicate'], {});
+  const install = r.stderr.split('\n').filter((l) => /^\s+ch-local install\b/.test(l));
+  assert.deepStrictEqual(install.map((l) => l.trim()), ['ch-local install --pack <name>', 'ch-local install'], r.stderr);
 });
 
 // The real io's question (bin/ch-local.js realIo.ask): the answer is resolved
