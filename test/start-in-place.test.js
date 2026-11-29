@@ -2871,3 +2871,35 @@ test('loaded already with no list of what runs: never taken as loaded; the neutr
     await s.done;
   }
 });
+
+// L1: an unload not answered may yet be done: the unit stays recorded, and the
+// next apply sends the unload again. A runtime that speaks the codes answers
+// CONTROL_NOT_LOADED where it was done: taken as done. One that says no codes
+// (8.0.0) can't say it: its refusal stays a refusal.
+for (const speaks of [true, false]) {
+  test(`an unload not answered, sent again: CONTROL_NOT_LOADED is done${speaks ? '' : ' only from a runtime that speaks the codes'}`, {skip: OWN_SKIP}, async () => {
+    let reply = {ok: true};
+    const s = await running({codes: speaks ? NEW_CODES : undefined, timeoutMs: 300, answer: (m) => (m.type === 'unload' && named(m) === 'my-tool' ? reply : {ok: true})});
+    try {
+      const run = () => JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8'));
+      const a = placeOwn(s.home, 'my-tool');
+      const b = placeOwn(s.home, 'my-other');
+      writeOwnRecord(a.where, {v: 1, modules: {'my-tool': a.entry}});
+      await until(() => run().ownSeen != null && run().ownSeen['my-tool'] != null && run().ownSeen['my-tool'].state === 'loaded');
+      reply = null;   // not answered
+      writeOwnRecord(a.where, {v: 1, modules: {}});
+      await until(() => ownAsks(s).filter((m) => m.type === 'unload').length === 1);
+      await until(() => run().ownSeen != null && run().ownSeen['my-tool'] == null);
+      assert.strictEqual(run().loaded['my-tool'], a.tree, 'premise: still recorded, as it may not be done');
+      // (another apply: the unload sent again; done already)
+      reply = {ok: false, code: 'CONTROL_NOT_LOADED', message: 'my-tool is not loaded'};
+      writeOwnRecord(a.where, {v: 1, modules: {'my-other': b.entry}});
+      await until(() => ownAsks(s).filter((m) => m.type === 'unload').length === 2);
+      await until(() => run().ownSeen['my-other'] != null);
+      assert.strictEqual(run().loaded['my-tool'], speaks ? undefined : a.tree, speaks ? 'taken as done' : 'from a runtime without the codes: not known');
+    } finally {
+      s.end();
+      await s.done;
+    }
+  });
+}
