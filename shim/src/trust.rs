@@ -179,6 +179,10 @@ pub fn read_private_in(dir: &Path, name: &str, max: usize) -> Result<Vec<u8>, Tr
         let fd = posix::open_dir(dir)?;
         posix::open_in(&fd, name, &shown)?
     };
+    // (Windows: what is read is checked, the folder and then the file, each through its own handle, owner and
+    // every rule; not the folder's parent, whose check is the runtime's: it makes things there, which would take
+    // the parent's inherit-only rules, while a reader meets only what is already made, and a folder or file
+    // swapped in through the parent is owned by whoever made it, which the owner rule refuses)
     #[cfg(windows)]
     let file = {
         windows::check_dir(dir)?;
