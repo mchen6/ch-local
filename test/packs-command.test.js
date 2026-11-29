@@ -192,6 +192,32 @@ test('add-pack refuses pins whose runtime is not the installed one', async () =>
   assert.ok(!fs.existsSync(pkgDir(s.home, '@countinghouse/ch-pack-other')));
 });
 
+// (a released ch-local's own entry is unpinned: it installs only from npm, so
+// its lines name no --from; like every allowlist it carries its release, the
+// version the npm stub installs)
+const released = (r) => { const pins = {...r.allow.pins}; delete pins['@countinghouse/ch-local']; return {...r.allow, pins, release: {version: '0.2.0', security: null}}; };
+
+test('a released ch-local: add-pack before any install says to install from npm first, with no --from', async () => {
+  const r = release();
+  const io = fakeIo({env: {COUNTINGHOUSE_HOME: tmp('ch-home-')}});
+  assert.strictEqual(await addPack({pack: 'other', from: r.from}, io, released(r)), 1);
+  assert.match(io.err, /nothing is installed yet; run `(?:COUNTINGHOUSE_HOME="[^"]+" )?npx @countinghouse\/ch-local install --pack other`(?: \(with COUNTINGHOUSE_HOME set to [^)]+\))? first/);
+  assert.doesNotMatch(io.err, /--from/);
+});
+
+test('a released ch-local: a part at another version names the way from npm, the newer release and then install --pack', async () => {
+  const s = await installed();
+  const newer = release({versions: {'@countinghouse/ch-step-redact': '0.2.0'}});
+  const io = s.io();
+  assert.strictEqual(await addPack({pack: 'other', from: newer.from}, io, released(newer)), 1);
+  const w = require('../lib/home').layout({COUNTINGHOUSE_HOME: s.home});
+  const self = require('../lib/command-line').chLocalSelf(w, 'install --pack ci-failure-triage');
+  const reEsc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, (c) => `\\${c}`);
+  const note = require('../lib/command-line').homeNote(w);
+  assert.match(io.err, new RegExp(`install the newer release with \`${reEsc(self)}\`${reEsc(note)}, then add the pack with \`${cmd(s.home, 'install --pack other')}\``));
+  assert.doesNotMatch(io.err, /--from/);
+});
+
 test('a part at another version names a way forward that exists: a clean install from the newer release, then add-pack', async () => {
   const s = await installed();
   const newer = release({versions: {'@countinghouse/ch-step-redact': '0.2.0'}});
@@ -219,7 +245,9 @@ test('a home made by an earlier development launcher (installed.json only) is to
   fs.writeFileSync(path.join(home, 'installed.json'), JSON.stringify({pack: 'ci-failure-triage', versions: {}, credentials: []}));
   const io = fakeIo({env: {COUNTINGHOUSE_HOME: home}});
   assert.strictEqual(await status({}, io), 1);
-  assert.match(io.out + io.err, /made by an earlier development ch-local; run `[^`]*install --pack ci-failure-triage --from <dir>` again/);
+  // (the advice this ch-local gives: install from npm on a release, from a folder otherwise)
+  const npmOnly = require('../lib/pins').fromNpmOnly(require('../lib/allowlist').ALLOWLIST);
+  assert.match(io.out + io.err, new RegExp(`made by an earlier development ch-local; run \`[^\`]*install --pack ci-failure-triage${npmOnly ? '' : ' --from <dir>'}\` again`));
 });
 
 // The reviewer's high review of #5.

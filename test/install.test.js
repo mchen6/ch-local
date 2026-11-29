@@ -1430,6 +1430,18 @@ test('install with no --pack: nothing installed is refused with the --pack line'
   assert.deepStrictEqual(fs.readdirSync(h), [], 'nothing written');
 });
 
+test('install with no --pack and nothing installed: a released ch-local names no --from; one a folder can install adds it', async () => {
+  const r = release(); const h = home();
+  const pins = {...r.allow.pins}; delete pins['@countinghouse/ch-local'];
+  const io = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm()});
+  assert.strictEqual(await install({from: r.from}, io, {...r.allow, pins}), 2);
+  assert.match(io.err, /nothing is installed here, so there is nothing to reinstall: run `[^`]*install --pack <name>`/);
+  assert.doesNotMatch(io.err, /--from/);
+  const io2 = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm()});
+  assert.strictEqual(await install({from: r.from}, io2, r.allow), 2);
+  assert.match(io2.err, /\(with --from <directory of tarballs> for tarballs on disk\)/);
+});
+
 test('install with no --pack reinstalls what the record lists, at this release\'s pins, and adds no pack', async () => {
   const r = release(); const h = home();
   const io = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm()});
