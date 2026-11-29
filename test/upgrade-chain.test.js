@@ -222,4 +222,3 @@ test('automatic, through the running daemon: 71 h waits, 73 h installs, the daem
     assert.strictEqual(h.launcherVersion(home), '1.1.0', 'not installed again');
   });
 });
-
