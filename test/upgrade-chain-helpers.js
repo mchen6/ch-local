@@ -1,0 +1,139 @@
+'use strict';
+// The upgrade chain's helpers (test/upgrade-chain.test.js): a whole release
+// built by the release's own tools from a ch-local tree, published to the
+// fake registry (test/fake-registry.js) with its provenance under the test
+// root (test/sigstore-fixture.js); a home installed from it, as npx would; and
+// an upgrade run by the home's OWN installed ch-local. Nothing here reaches
+// the network but npm itself, and the test runs npm offline against a primed
+// cache (CH_CHAIN_NPM_CACHE): a CH_CHAIN_PRIME=1 run of the test itself fills it, online.
+//
+// Each release carries its own lib/release-pins.json, as a published one does,
+// and each tree's code is required only from a directory no earlier require
+// has read: lib/allowlist.js parses that file when it is first required.
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const {spawnSync} = require('node:child_process');
+const h = require('./upgrade-helpers');
+const provenance = require('../lib/provenance');
+
+const SELF = '@countinghouse/ch-local';
+const hex = (b) => crypto.createHash('sha512').update(b).digest('hex');
+const sri = (b) => `sha512-${crypto.createHash('sha512').update(b).digest('base64')}`;
+
+// the io a person's terminal gives: realIo with scripted answers to ask(), and a fetch that reaches the fake registry only
+// (127.0.0.1): any other host is a failure of the test, never a request
+// (answers given: a terminal, io.interactive as lib/upgrade.js reads it; none: no terminal)
+function chainIo(env, answers = null) {
+  const io = h.realIo(env);
+  io.interactive = answers != null;
+  answers = answers || [];
+  io.asked = [];
+  io.ask = async (q) => { io.asked.push(q); return answers.length > 0 ? answers.shift() : ''; };
+  io.fetch = (u, o) => {
+    if (new URL(u).hostname !== '127.0.0.1') throw new Error(`the chain test reached ${new URL(u).hostname}: only the fake registry is allowed`);
+    return globalThis.fetch(u, o);
+  };
+  return io;
+}
+
+// what each registry holds, kept here (the fake registry serves; this says who published what): per registry, each
+// package's identity BY NAME, so it is the same in every release (one that moved would be an identity change, which
+// blocks an automatic upgrade and is a leg of its own), and each name@version's integrity
+const state = new WeakMap();
+const of = (reg) => { if (!state.has(reg)) state.set(reg, {identities: new Map(), bytes: new Map()}); return state.get(reg); };
+function identityFor(reg, name) {
+  const ids = of(reg).identities;
+  if (!ids.has(name)) ids.set(name, {repository: `mchen6/${name.split('/').pop()}`, repositoryId: 4100000 + ids.size + 1, ownerId: 1168741, workflow: '.github/workflows/publish.yml'});
+  return ids.get(name);
+}
+
+// Publish `code` (a ch-local tree at its own version) as a release: its
+// tarballs by releaseFor (the tree, the smoke fixture pack, the runtime),
+// pins with identities, the runtime lockfile, the module descriptions; that
+// document written into a copy of the tree and ch-local packed again from it,
+// so its tarball carries its own release. edit(doc) changes the document
+// before it is packed (a held addition, a lie). -> {version, doc, selfTgz}
+// signedAs: the identity ch-local's own certificate names (by default the document's self)
+async function publishRelease({reg, root, code, work, runtimeTgz, io, at, edit = null, lie = null, signedAs = null}) {
+  const rel = await h.releaseFor(code, io, path.join(work, 'rel'), runtimeTgz);
+  const built = JSON.parse(fs.readFileSync(rel.pinsFile, 'utf8'));
+  const {tarballName} = require(path.join(code, 'lib', 'install'));
+  const doc = JSON.parse(fs.readFileSync(path.join(code, 'lib', 'release-pins.json'), 'utf8'));
+  delete doc.floors;   // (a test release pins its own versions: the shipped floors are the shipped release's)
+  doc.packs = JSON.parse(JSON.stringify(rel.allow.packs));
+  doc.modules = JSON.parse(JSON.stringify(built.modules));
+  doc.pins = {};
+  const attest = (name, v, bytes, identity) => reg.attest(name, v, {attestations: [
+    {predicateType: provenance.PROVENANCE, bundle: root.provenance(name, v, lie === name ? hex(Buffer.from('other')) : hex(bytes), identity, at)},
+    {predicateType: provenance.PUBLISH, bundle: root.publish(name, v, hex(bytes), at)}]});
+  for (const [name, pin] of Object.entries(built.pins)) {
+    if (name === SELF) continue;
+    const bytes = fs.readFileSync(path.join(rel.from, tarballName(name, pin.version)));
+    // (a package both releases pin at one version is published once, as npm would hold it)
+    const key = `${name}@${pin.version}`;
+    const was = of(reg).bytes.get(key);
+    if (was != null && was !== pin.integrity) throw new Error(`${key} is published already with other bytes: a changed package takes a new version`);
+    const identity = Object.assign({}, identityFor(reg, name), {tag: `v${pin.version}`});
+    if (was == null) {
+      reg.publish(name, pin.version, bytes);
+      attest(name, pin.version, bytes, identity);
+      of(reg).bytes.set(key, pin.integrity);
+    }
+    doc.pins[name] = Object.assign({version: pin.version, integrity: pin.integrity}, identity);
+  }
+  const lockfile = JSON.parse(JSON.stringify(built.runtimeLockfile));
+  lockfile.packages['node_modules/countinghouse'].integrity = built.pins.countinghouse.integrity;
+  delete lockfile.packages[`node_modules/${SELF}`].integrity;   // (filled in at install from the verified digest)
+  doc.runtime.lockfile = lockfile;
+  if (edit != null) edit(doc);
+  // (ch-local packed again from a copy carrying its release: npm pack of the tree as the release's publish workflow packs it)
+  const copy = path.join(work, 'self');
+  fs.cpSync(code, copy, {recursive: true, filter: (src) => !src.split(path.sep).includes('.git')});
+  fs.writeFileSync(path.join(copy, 'lib', 'release-pins.json'), JSON.stringify(doc, null, 2) + '\n');
+  const out = path.join(work, 'self-tgz'); fs.mkdirSync(out);
+  const {packInto} = require(path.join(code, 'lib', 'release'));
+  const packed = await packInto(io, copy, out);
+  const selfTgz = path.join(out, packed.filename);
+  const selfBytes = fs.readFileSync(selfTgz);
+  reg.publish(SELF, packed.version, selfBytes, {latest: true});
+  attest(SELF, packed.version, selfBytes, Object.assign({}, signedAs || doc.self, {tag: `v${packed.version}`}));
+  return {version: packed.version, doc, selfTgz, selfIntegrity: sri(selfBytes)};
+}
+
+// A fresh install from the registry, as `npx @countinghouse/ch-local@<v> install --pack smoke` runs it: the published tarball
+// unpacked into a directory of its own, its own install() required from there.
+async function installFromRegistry({selfTgz, work, io, fromNpm}) {
+  const dir = path.join(work, `npx-${path.basename(selfTgz, '.tgz')}`);
+  fs.mkdirSync(dir, {recursive: true});
+  // (Windows: its own tar.exe, as test/upgrade-helpers.js runs it, never a POSIX tar a shell's PATH may put first)
+  const x = spawnSync(h.TAR, ['-xzf', selfTgz, '-C', dir]);
+  if (x.status !== 0) throw new Error(`could not unpack ${selfTgz}: ${x.error || x.stderr}`);
+  const code = path.join(dir, 'package');
+  const status = await require(path.join(code, 'lib', 'install')).install({pack: 'smoke'}, io, undefined, fromNpm);
+  if (status !== 0) throw new Error(`the install from the registry failed (${status}): ${io.err.slice(-4000)}`);
+  return code;
+}
+
+// `ch-local upgrade`, run by the home's own installed ch-local (its code and its release document).
+function upgradeFromHome(home, io, fromNpm) {
+  const code = path.join(home, 'app', 'node_modules', '@countinghouse', 'ch-local');
+  return require(path.join(code, 'lib', 'upgrade')).upgrade({}, io, fromNpm);
+}
+
+const fromNpmOf = (reg, root) => ({registry: reg.url, trust: provenance.trustMaterial(root.trustedRoot, root.npmKeys)});
+const tmpWork = (prefix) => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+
+// A tree's smoke step given a remote with a credential, at a new version: what a release that adds to a pack carries
+// (lib/describe-module.js reads it from package.json's countinghouse.remotes)
+function addCredential(tree, {variable = 'SMOKE_EXTRA_TOKEN', url = 'https://api.extra.invalid/v1', version = '0.0.2'} = {}) {
+  const f = path.join(tree, 'test', 'fixtures', 'smoke', 'ch-step-smoke', 'package.json');
+  const pkg = JSON.parse(fs.readFileSync(f, 'utf8'));
+  pkg.version = version;
+  pkg.countinghouse = Object.assign({}, pkg.countinghouse, {remotes: [{name: 'extra', url, credential: variable}]});
+  fs.writeFileSync(f, JSON.stringify(pkg, null, 2) + '\n');
+  return tree;
+}
+
+module.exports = {SELF, chainIo, publishRelease, installFromRegistry, upgradeFromHome, fromNpmOf, tmpWork, identityFor, addCredential};
