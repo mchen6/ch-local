@@ -19,14 +19,15 @@ const sink = () => { const out = {text: '', write: (s) => { out.text += s; retur
 // a pin as the release page's step 2 writes it (lib/release-pins.js: exactly these seven)
 const pinOf = (version, integrity) => ({version, integrity, repository: 'mchen6/countinghouse', repositoryId: 1, ownerId: 1, workflow: '.github/workflows/publish.yml', tag: `v${version}`});
 
-// a working copy of the shipped release-pins.json, countinghouse pinned to its tarball (the step runs after the pins are written)
+// a working copy of the release base (test/release-base.js: the shipped document, no pins yet), countinghouse pinned to its
+// tarball (the step runs after the pins are written)
 // unless `pins` says otherwise, with the two tarballs beside it
 function setup({chLocal = {name: SELF.name, version: SELF.version}, countinghouse = {name: 'countinghouse', version: '8.0.0'}, pins = null, chLocalFiles = {}, countinghouseTgz = null} = {}) {
   const dir = tmp('ch-runtime-lock-');
   // (the shipped document as a base, what only a release writes cleared: test/release-base.js)
   const doc = require('./release-base').releaseBase();
   const chBytes = countinghouseTgz || packageTgz(countinghouse);
-  doc.pins = Object.assign({}, doc.pins, pins != null ? pins : {countinghouse: pinOf(countinghouse.version, integrityOf(chBytes))});
+  doc.pins = Object.assign({}, pins != null ? pins : {countinghouse: pinOf(countinghouse.version, integrityOf(chBytes))});
   for (const [k, v] of Object.entries(doc.pins)) if (v === null) delete doc.pins[k];
   const releasePins = path.join(dir, 'release-pins.json');
   fs.writeFileSync(releasePins, JSON.stringify(doc, null, 2) + '\n');

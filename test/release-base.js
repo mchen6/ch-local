@@ -8,6 +8,8 @@ const path = require('node:path');
 
 function releaseBase() {
   const doc = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'lib', 'release-pins.json'), 'utf8'));
+  // (a shipped file without them is the shipped file's defect, which its own test names: never filled in here)
+  for (const k of ['release', 'runtime']) if (doc[k] == null || typeof(doc[k]) !== 'object') throw new Error(`lib/release-pins.json has no ${k} object`);
   doc.pins = {};
   doc.runtime = Object.assign({}, doc.runtime, {lockfile: null});
   const release = Object.assign({}, doc.release, {security: null});

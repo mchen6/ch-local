@@ -23,6 +23,8 @@ const problemOf = (doc) => parseReleasePins(doc).problem;
 
 test('the shipped file parses (version 2), and lib/allowlist.js reads its packs, descriptions, origins and pins from it, unchanged for its callers', () => {
   const r = parseReleasePins(shippedFile());
+  // (and as an upgrade reads it, from its bytes: JSON only, within the size bound)
+  assert.strictEqual(parseReleasePins(fs.readFileSync(path.join(__dirname, '..', 'lib', 'release-pins.json'))).problem, undefined, 'the shipped bytes parse');
   assert.strictEqual(r.problem, undefined, r.problem);
   const {ALLOWLIST, ALLOWED_ORIGINS, originsOf} = require('../lib/allowlist');
   assert.deepStrictEqual(ALLOWLIST.packs, r.pins.packs);
@@ -299,14 +301,14 @@ test('belowFloor: semver precedence, pre-releases below their version, a non-ver
   assert.strictEqual(belowFloor('0.10.0', '0.2.3'), false);
   assert.strictEqual(belowFloor('0.2.2', '0.2.3'), true);
   for (const v of ['0.2.3-rc.1', '0.2.2-rc.1', '0.2', 'x', '', undefined]) assert.strictEqual(belowFloor(v, '0.2.3'), true, String(v));
-  assert.deepStrictEqual(require('../lib/allowlist').ALLOWLIST.floors, shipped().floors, 'the allowlist carries the floors');
+  assert.deepStrictEqual(require('../lib/allowlist').ALLOWLIST.floors, shippedFile().floors, 'the allowlist carries the floors');
 });
 
 // (the medium on the docs PR: a key of release this ch-local doesn't read
 // marks a later format, as a top-level one does)
 test('an unknown key in release is a later format', () => {
   const {parseReleasePins} = require('../lib/release-pins');
-  const base = JSON.parse(require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'lib', 'release-pins.json'), 'utf8'));
+  const base = shipped();
   const r = parseReleasePins({...base, release: {...base.release, later: 1}});
   assert.ok(r.problem != null);
   assert.strictEqual(r.later, true);
