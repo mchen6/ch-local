@@ -13,6 +13,9 @@ the failed runs and their logs from GitHub, cleans and redacts them, compares
 the failure with recent runs, and hands the agent only the few lines that
 explain it, whether it is new, flaky or recurring, and a receipt of what was
 read. Thousands of log lines stay on your machine.
+On 9 recently failed CI runs in public Python projects, Claude Code using the CI triage pack through
+ch-local was fully correct at least as often as with GitHub's MCP server, the `gh` CLI or Code Mode,
+at a fifth to a third of their token cost ([results](https://github.com/mchen6/ch-pack-ci-failure-triage#how-it-compares)).
 
 **Status: preview.** Every command below is built, with the Claude Code
 plugin: `start`, `session` and the shared runtime, and installing from npm
