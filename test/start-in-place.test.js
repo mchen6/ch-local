@@ -78,7 +78,7 @@ test.afterEach(() => {
 });
 
 async function running({answer = () => ({ok: true}), timeoutMs, passThrough = [], duringSpawn = null, beforeStart = null, shared = false, ghToken = null, home: reuse = null, deep = false,
-  env = {}, bound = 'stored', clientAncestry = Promise.resolve({lines: null, policyPresent: false}), release: running_release = null, heldRetryMs = null} = {}) {
+  env = {}, bound = 'stored', clientAncestry = Promise.resolve({lines: null, policyPresent: false}), release: running_release = null, heldRetryMs = null, codes = undefined} = {}) {
   // (deep: a home whose launcher path is as long as a user's, or longer:
   // the notices' 200 characters are measured with it -- #147's M3; 'long':
   // one far longer, where a line is cut before its command; 'far': one whose
@@ -120,7 +120,9 @@ async function running({answer = () => ({ok: true}), timeoutMs, passThrough = []
         }
       },
       // as the runtime does once it listens (countinghouse #210)
-      onMessage: (fn) => { listener = fn; setImmediate(() => fn({type: 'ready'})); }
+      // (codes: the control codes this runtime says it answers with, as a
+      // runtime with countinghouse's codes does; none: an older one, 8.0.0)
+      onMessage: (fn) => { listener = fn; setImmediate(() => fn(codes === undefined ? {type: 'ready'} : {type: 'ready', codes})); }
     };
   };
   const done = start({passThrough, session: shared ? {home, socket: path.join(home, 'run', 'daemon', 's')} : null}, f);
@@ -2722,4 +2724,150 @@ test('ownCodeChanged: a callee whose version is a tree on either side, and diffe
   assert.strictEqual(ownCodeChanged({x: '1.2.0'}, {x: t1}), 'x');
   assert.strictEqual(ownCodeChanged({x: '1.2.0'}, {x: '1.3.0'}), null);
   assert.strictEqual(ownCodeChanged({x: t1}, {x: t1}), null);
+});
+
+// The readd leftovers (countinghouse #627): a runtime that says it answers
+// with the control codes (its ready names them) is read by them; one that
+// doesn't (8.0.0) is read as the older runtime, never by what is installed on
+// disk, which an upgrade changes under a runtime still running.
+const NEW_CODES = ['CONTROL_APPLIES_AT_START', 'CONTROL_BAD_RESTORE', 'CONTROL_BUSY', 'CONTROL_FAILED', 'CONTROL_LOADED_ALREADY', 'CONTROL_MODULE_UNCERTAIN',
+  'CONTROL_NONE', 'CONTROL_NOT_LIVE', 'CONTROL_NOT_LOADED', 'CONTROL_NOT_READY', 'CONTROL_NO_ANSWER', 'CONTROL_OPERATION_UNDER_WAY', 'CONTROL_RESTORE_DONE',
+  'CONTROL_STILL_UNLOADING', 'CONTROL_UNKNOWN', 'CONTROL_UNKNOWN_SETTING'];
+const UNCONFIRMED = 'ch-pack-other not loaded in place: the running runtime didn\'t confirm the reload; restart to load it (restart your client)';
+const otherRefusedBy = (reply, opts = {}) => running(Object.assign({answer: (m) => (m.type === 'load' && m.name === '@countinghouse/ch-pack-other' ? reply : {ok: true})}, opts));
+const loadsOf = (s, name) => s.requests.filter((m) => m.type === 'load' && m.name === name);
+
+test('a runtime that speaks the codes: a load refused CONTROL_FAILED says the runtime\'s reason, cleaned, and promises no restart', async () => {
+  const reason = '@countinghouse/ch-pack-other: the package at that directory is \u001b[2Jevil‮name';
+  const s = await otherRefusedBy({ok: false, code: 'CONTROL_FAILED', message: reason}, {codes: NEW_CODES});
+  try {
+    assert.strictEqual(await addPack({pack: 'other', from: s.r.from}, s.cmd(), s.r.allow), 0);
+    await until(() => s.history().length === 1);
+    const status = require('../lib/command-line').chLocal(layout({COUNTINGHOUSE_HOME: s.home}), 'status');
+    const line = `ch-pack-other not loaded (CONTROL_FAILED): @countinghouse/ch-pack-other: the package at that directory is ?[2Jevil?name. A restart won't load it until that's fixed; \`${status}\` shows its state.`;
+    assert.ok(s.f.err.includes(line), s.f.err.slice(-1500));
+    assert.ok(!/[\u001b‮]/.test(s.f.err), 'the reason cleaned');
+    assert.ok(!s.f.err.includes('ch-pack-other added 0.3.0: not applied in place'), 'no restart promise');
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
+for (const code of ['CONTROL_OPERATION_UNDER_WAY', 'CONTROL_STILL_UNLOADING', 'CONTROL_SOMETHING_NEWER']) {
+  test(`a runtime that speaks the codes: a load answered ${code} is the neutral line (a restart loads it), said once`, async () => {
+    const s = await otherRefusedBy({ok: false, code, message: 'x'}, {codes: NEW_CODES});
+    try {
+      assert.strictEqual(await addPack({pack: 'other', from: s.r.from}, s.cmd(), s.r.allow), 0);
+      await until(() => loadsOf(s, '@countinghouse/ch-pack-other').length === 1 && s.f.err.includes(UNCONFIRMED));
+      // (another apply: the load sent again, the line not said again)
+      require('../lib/settings').setSetting(layout({COUNTINGHOUSE_HOME: s.home}), 'upgradeCheck', 'weekly', {by: 'cli'});
+      await until(() => loadsOf(s, '@countinghouse/ch-pack-other').length === 2);
+      await new Promise((r) => setTimeout(r, 200));
+      assert.strictEqual(s.f.err.split(UNCONFIRMED).length - 1, 1, s.f.err.slice(-1500));
+    } finally {
+      s.end();
+      await s.done;
+    }
+  });
+}
+
+// (the 8.0.0 pairing: a 1.0 start's runtime, which says no codes and answers
+// CONTROL_FAILED for loaded already, busy and refused alike)
+test('a runtime that says no codes (8.0.0): a load\'s CONTROL_FAILED is the neutral line, never the refused one; loaded already is never taken as loaded', async () => {
+  const s = await otherRefusedBy({ok: false, code: 'CONTROL_FAILED', message: '@countinghouse/ch-pack-other is loaded already; reload it'});
+  try {
+    assert.strictEqual(await addPack({pack: 'other', from: s.r.from}, s.cmd(), s.r.allow), 0);
+    await until(() => s.f.err.includes(UNCONFIRMED));
+    assert.ok(!s.f.err.includes('A restart won\'t load it'), s.f.err.slice(-1500));
+    const run = JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8'));
+    assert.deepStrictEqual(run.loaded, TRIAGE_LOADED, 'not taken as loaded');
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
+// (the upgrade case: the user upgraded, so the home's countinghouse on disk is
+// a newer one, while the start's 8.0.0 runtime runs on: still read as 8.0.0)
+test('a newer countinghouse installed under a running runtime that says no codes: still the neutral line', async () => {
+  const s = await otherRefusedBy({ok: false, code: 'CONTROL_FAILED', message: 'x'});
+  try {
+    const pkg = path.join(layout({COUNTINGHOUSE_HOME: s.home}).app, 'node_modules', 'countinghouse', 'package.json');
+    fs.mkdirSync(path.dirname(pkg), {recursive: true});
+    fs.writeFileSync(pkg, JSON.stringify({name: 'countinghouse', version: '9.9.9'}));
+    assert.strictEqual(await addPack({pack: 'other', from: s.r.from}, s.cmd(), s.r.allow), 0);
+    await until(() => s.f.err.includes(UNCONFIRMED));
+    assert.ok(!s.f.err.includes('A restart won\'t load it'), s.f.err.slice(-1500));
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
+// M2: a load answered by nothing may yet be done. Sent again, a runtime that
+// speaks the codes says loaded already, with what runs of it: as asked, it is
+// recorded loaded, as an ok load is (its addedAt too, so a later re-add is
+// seen); at another closure, recorded at what runs, and swapped.
+const heldOf = (m) => Object.fromEntries(Object.entries(m.dirs).map(([n, d]) => [n, ownTreeOf(d)]));
+const ownTreeOf = (dir) => path.basename(dir);
+test('loaded already as asked, after a load not answered: recorded loaded, said once; a later re-add is seen', {skip: OWN_SKIP}, async () => {
+  let reply = null;
+  const s = await running({codes: NEW_CODES, timeoutMs: 300, answer: (m) => (m.type === 'load' && named(m) === 'my-tool' ? (typeof reply === 'function' ? reply(m) : reply) : {ok: true})});
+  try {
+    const run = () => JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8'));
+    const a = placeOwn(s.home, 'my-tool');
+    writeOwnRecord(a.where, {v: 1, modules: {'my-tool': a.entry}});
+    await until(() => run().ownSeen != null && run().ownSeen['my-tool'] != null);
+    assert.strictEqual(run().ownSeen['my-tool'].state, 'waits', 'premise: its load not answered');
+    reply = (m) => ({ok: false, code: 'CONTROL_LOADED_ALREADY', message: 'my-tool is loaded already; reload it', modules: heldOf(m)});
+    writeOwnRecord(a.where, {v: 1, modules: {'my-tool': {...a.entry, addedAt: new Date(500).toISOString()}}});
+    await until(() => run().ownSeen['my-tool'].addedAt === new Date(500).toISOString());
+    assert.deepStrictEqual([run().ownSeen['my-tool'].state, run().loaded['my-tool']], ['loaded', a.tree]);
+    // (a re-add after the adoption: seen as one, so what runs is loaded again)
+    reply = {ok: true};
+    const at = s.requests.length;
+    writeOwnRecord(a.where, {v: 1, modules: {'my-tool': {...a.entry, addedAt: new Date(1000).toISOString()}}});
+    await until(() => asksOf(s, at).length === 2);
+    assert.deepStrictEqual(asksOf(s, at), ['unload my-tool', 'load my-tool']);
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
+test('loaded already at another closure: recorded at what runs, then swapped to what was asked', {skip: OWN_SKIP}, async () => {
+  let reply = null;
+  const s = await running({codes: NEW_CODES, timeoutMs: 300, answer: (m) => (m.type === 'load' && named(m) === 'my-tool' ? (typeof reply === 'function' ? reply(m) : reply) : {ok: true})});
+  try {
+    const run = () => JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8'));
+    const a = placeOwn(s.home, 'my-tool');
+    const b = placeOwn(s.home, 'my-tool', {body: '// edited\n'});
+    writeOwnRecord(a.where, {v: 1, modules: {'my-tool': b.entry}});
+    await until(() => run().ownSeen != null && run().ownSeen['my-tool'] != null);
+    // (what runs is a's code, a load the runtime took earlier and never answered)
+    reply = {ok: false, code: 'CONTROL_LOADED_ALREADY', message: 'my-tool is loaded already; reload it', modules: {'my-tool': a.tree}};
+    const at = s.requests.length;
+    writeOwnRecord(a.where, {v: 1, modules: {'my-tool': {...b.entry, addedAt: new Date(500).toISOString()}}});
+    await until(() => asksOf(s, at).includes('unload my-tool'));
+    reply = {ok: true};
+    await until(() => run().loaded['my-tool'] === b.tree);
+    assert.deepStrictEqual(asksOf(s, at).slice(0, 3), ['load my-tool', 'unload my-tool', 'load my-tool']);
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
+test('loaded already with no list of what runs: never taken as loaded; the neutral line', async () => {
+  const s = await otherRefusedBy({ok: false, code: 'CONTROL_LOADED_ALREADY', message: 'x'}, {codes: NEW_CODES});
+  try {
+    assert.strictEqual(await addPack({pack: 'other', from: s.r.from}, s.cmd(), s.r.allow), 0);
+    await until(() => s.f.err.includes(UNCONFIRMED));
+    const run = JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8'));
+    assert.deepStrictEqual(run.loaded, TRIAGE_LOADED);
+  } finally {
+    s.end();
+    await s.done;
+  }
 });
