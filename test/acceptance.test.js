@@ -623,9 +623,9 @@ test('shared: (b-latched) with no tested client a latched session is refused as 
   // (the launcher form at the run's own home, as the runtime names it since
   // countinghouse #536; on Windows its backslashes are escaped in the JSON too)
   const LAUNCHER = process.platform === 'win32' ? 'C:\\t\\home\\bin\\ch-local.js' : '/t/home/bin/ch-local.js';
-  const COMMAND = `node "${LAUNCHER}" settings set requestTimeout 60s`;
+  const COMMAND = `node "${LAUNCHER}" settings set requestTimeout 90s`;
   const refusal = (code, text) => ({result: {isError: true, _meta: {'countinghouse/code': code}, content: [{type: 'text', text}]}});
-  const TEXT = 'Changing requestTimeout to 60s loosens a guarding setting, so it needs your own confirmation; nothing was changed. To allow this, run `' + COMMAND + '` in a terminal yourself. That change is kept, not just for this session, and a value above what this runtime started with takes effect when it next starts.';
+  const TEXT = 'Changing requestTimeout to 90s loosens a guarding setting, so it needs your own confirmation; nothing was changed. To allow this, run `' + COMMAND + '` in a terminal yourself. That change is kept, not just for this session, and a value above what this runtime started with takes effect when it next starts.';
   const good = refusal('SETTING_NEEDS_CONFIRMATION', TEXT);
   // (the first session holds its own lower 10 s: its refusal ends with the runtime's own-lower sentence, countinghouse #601)
   const OWN = `This session keeps its own lower value (10s), so that command alone won't change requestTimeout here: after it, run \`node "${LAUNCHER}" restart\`, then restart your client: this session keeps its own lower value across that restart.`;
@@ -636,7 +636,7 @@ test('shared: (b-latched) with no tested client a latched session is refused as 
     const checks = [];
     const check = (name, ok, detail) => { checks.push({name, ok: ok === true, detail}); return ok === true; };
     const session = (loosen, settings, lines) => async (a) => (a.action === 'get' ? {result: {structuredContent: {settings, history: lines}}}
-      : a.value === '60s' ? loosen : {result: {structuredContent: {new: tightened, applies: 'this session'}}});
+      : a.value === '90s' ? loosen : {result: {structuredContent: {new: tightened, applies: 'this session'}}});
     const second = session(loosening, [], mine);
     const first = session(unlatched, [{name: 'requestTimeout', value: firstValue}], theirs);
     await shared.latchedChecks({second, first, why: handed, reason: 'client hook present', launcher: LAUNCHER, check});
@@ -661,8 +661,8 @@ test('shared: (b-latched) with no tested client a latched session is refused as 
   assert.deepStrictEqual(await failed({result: {...good.result, structuredContent: {why}}}), [SAME]);
   // (the bare command is on no PATH, and another home's launcher is not this run's)
   const other = (form) => refusal('SETTING_NEEDS_CONFIRMATION', TEXT.replace(COMMAND, form));
-  assert.deepStrictEqual(await failed(other('ch-local settings set requestTimeout 60s')), [REFUSED, SAME], 'the bare command');
-  assert.deepStrictEqual(await failed(other('node "/elsewhere/bin/ch-local.js" settings set requestTimeout 60s')), [REFUSED, SAME], 'another home\'s launcher');
+  assert.deepStrictEqual(await failed(other('ch-local settings set requestTimeout 90s')), [REFUSED, SAME], 'the bare command');
+  assert.deepStrictEqual(await failed(other('node "/elsewhere/bin/ch-local.js" settings set requestTimeout 90s')), [REFUSED, SAME], 'another home\'s launcher');
   assert.deepStrictEqual(await failed(good, {second: history('not confirmed (not tested yet)')}), ['the second session\'s history says it is locked'], 'a second session that never latched');
   assert.deepStrictEqual(await failed(good, {first: history(LOCKED)}), ['the first session\'s does not'], 'a first session that latched');
   assert.deepStrictEqual(await failed(good, {first: []}), ['the first session\'s does not'], 'a first session that was never asked');
