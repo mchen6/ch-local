@@ -513,7 +513,9 @@ test('the review of P4: an outside loosening the ceiling forbids is not applied 
     const done = start({passThrough: []}, f);
     for (let k = 0; !spawned && k < 300; k++) await new Promise((res) => setTimeout(res, 10));
     await done;
-    assert.match(f.err, /autoUpgrade was changed outside ch-local: off -> on \(this loosens a guarding setting\); not applied: its operator's ceiling forbids it/);
+    // (ch-local's own change to off, the file back at on: the history can't tell a lost write from a hand edit, so it is said
+    // as a change that may not have been made -- and, as P4 asks, not applied for the ceiling, at every start)
+    assert.match(f.err, /autoUpgrade is on; the change to off at [^ ]+ may not have been made \(this loosens a guarding setting\); not applied: its operator's ceiling forbids it/);
     assert.ok(spawned);
   }
   assert.deepStrictEqual(history(home).filter((h) => h.by === 'start').map((h) => h.change), ['changed outside ch-local, refused by the ceiling', 'changed outside ch-local, refused by the ceiling']);
