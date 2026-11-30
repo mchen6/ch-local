@@ -249,6 +249,14 @@ test('the start line: the approved words in their order, always within the cut w
   // only as where the default home would be; nothing is written)
   const def = layout(process.platform === 'win32' ? {LOCALAPPDATA: 'C:\\Users\\u\\AppData\\Local'} : {}, os.homedir);
   assert.strictEqual(defaultOnLine(def), `${SHORT}${off(def)}`, 'the default home: the shortened form, whole');
+  if (process.platform === 'win32') {
+    // (Windows: a command names no home yet -- command-line.js homePrefix -- so a named home's line is the default's
+    // shortened form, whole; an absolute path there, only as where that home would be: nothing is written)
+    const named = layout({COUNTINGHOUSE_HOME: require('node:path').join(os.tmpdir(), '.countinghouse-r1')}, os.homedir);
+    assert.strictEqual(defaultOnLine(named), `${SHORT}${off(named)}`, 'Windows: a named home, the shortened form, whole');
+    assert.ok([...defaultOnLine(named)].length <= NOTICE_MAX);
+    return;
+  }
   const named = layout({COUNTINGHOUSE_HOME: '/home/someone/.countinghouse-r1'}, os.homedir);
   assert.strictEqual(defaultOnLine(named), `${THIRD}${off(named)}`, 'a named home: the third form, whole');
   // (a path long enough that no form fits whole, short enough that the command does: the explanation cut)
