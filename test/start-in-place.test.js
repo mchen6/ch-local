@@ -2809,8 +2809,9 @@ test('a newer countinghouse installed under a running runtime that says no codes
 // speaks the codes says loaded already, with what runs of it: as asked, it is
 // recorded loaded, as an ok load is (its addedAt too, so a later re-add is
 // seen); at another closure, recorded at what runs, and swapped.
-const heldOf = (m) => Object.fromEntries(Object.entries(m.dirs).map(([n, d]) => [n, ownTreeOf(d)]));
-const ownTreeOf = (dir) => path.basename(dir);
+// (as a #627 runtime answers: each module by the directory it runs from, its real path)
+const realDir = (d) => fs.realpathSync.native(d);
+const heldOf = (m) => Object.fromEntries(Object.entries(m.dirs).map(([n, d]) => [n, realDir(d)]));
 test('loaded already as asked, after a load not answered: recorded loaded, said once; a later re-add is seen', {skip: OWN_SKIP}, async () => {
   let reply = null;
   const s = await running({codes: NEW_CODES, timeoutMs: 300, answer: (m) => (m.type === 'load' && named(m) === 'my-tool' ? (typeof reply === 'function' ? reply(m) : reply) : {ok: true})});
@@ -2854,7 +2855,8 @@ test('loaded already at another closure: recorded at what runs, then swapped to 
     writeOwnRecord(a.where, {v: 1, modules: {'my-tool': b.entry}});
     await until(() => run().ownSeen != null && run().ownSeen['my-tool'] != null);
     // (what runs is a's code, a load the runtime took earlier and never answered)
-    reply = {ok: false, code: 'CONTROL_LOADED_ALREADY', message: 'my-tool is loaded already; reload it', modules: {'my-tool': a.tree}};
+    // (as a #627 runtime says it: the directory a's copy runs from)
+    reply = {ok: false, code: 'CONTROL_LOADED_ALREADY', message: 'my-tool is loaded already; reload it', modules: {'my-tool': realDir(require('../lib/own-tree').copyDir(a.where, 'my-tool', a.tree))}};
     const at = s.requests.length;
     writeOwnRecord(a.where, {v: 1, modules: {'my-tool': {...b.entry, addedAt: new Date(500).toISOString()}}});
     await until(() => asksOf(s, at).includes('unload my-tool'));
@@ -2912,6 +2914,42 @@ for (const speaks of [true, false]) {
   });
 }
 
+// (the reviewer's high review of #236, 2: CONTROL_NOT_LOADED is done only for an unload sent again after one that was
+// not answered; a first unload refused so is a refusal: the unit stays recorded)
+test('an unload refused CONTROL_NOT_LOADED with none unanswered before it: a refusal, still recorded', {skip: OWN_SKIP}, async () => {
+  let reply = {ok: true};
+  const s = await running({codes: NEW_CODES, answer: (m) => (m.type === 'unload' && named(m) === 'my-tool' ? reply : {ok: true})});
+  try {
+    const run = () => JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8'));
+    const a = placeOwn(s.home, 'my-tool');
+    writeOwnRecord(a.where, {v: 1, modules: {'my-tool': a.entry}});
+    await until(() => run().ownSeen != null && run().ownSeen['my-tool'] != null && run().ownSeen['my-tool'].state === 'loaded');
+    reply = {ok: false, code: 'CONTROL_NOT_LOADED', message: 'my-tool is not loaded'};
+    writeOwnRecord(a.where, {v: 1, modules: {}});
+    await until(() => ownAsks(s).filter((m) => m.type === 'unload').length === 1);
+    await until(() => s.history().some((h) => h.module === 'my-tool' && /CONTROL_NOT_LOADED/.test(String(h.problem))));
+    assert.strictEqual(run().loaded['my-tool'], a.tree, 'not taken as done');
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
+// (the reviewer's high review of #236, 4: what the runtime names comes back only as directories this ch-local placed;
+// any other is not vouched for)
+test('a load answered ok whose kept names a directory ch-local never placed: unconfirmed, never recorded as loaded', async () => {
+  const s = await otherRefusedBy({ok: true, tools: [], kept: [{name: '@countinghouse/ch-step-redact', dir: path.join(path.parse(process.cwd()).root, 'not-ours', 'ch-step-redact'), heldBy: null}]}, {codes: NEW_CODES});
+  try {
+    assert.strictEqual(await addPack({pack: 'other', from: s.r.from}, s.cmd(), s.r.allow), 0);
+    await until(() => s.f.err.includes(UNCONFIRMED));
+    const run = JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8'));
+    assert.deepStrictEqual(run.loaded, TRIAGE_LOADED);
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
 // M1 (countinghouse #627's kept, {name, version, heldBy}): a swap's load can
 // keep a module another unit holds, at its old code. The path that reaches it
 // is ch-local's own record: a unit whose load was never answered, which the
@@ -2920,13 +2958,15 @@ for (const speaks of [true, false]) {
 // held unit holds, saying the version it runs and who holds it.
 function holdingRuntime({silent = new Set()} = {}) {
   const units = new Map();   // name -> dirs, as loaded
-  const treeOf = (dir) => path.basename(dir);
+  // (as a #627 runtime: a unit it holds is loaded already, with the directories it runs from; a kept module named by
+  // the directory it runs from, its real path)
   const answer = (m) => {
-    if (m.type === 'unload') { units.delete(named(m)); return {ok: true}; }
+    if (m.type === 'unload') { const had = units.delete(named(m)); return had ? {ok: true} : {ok: false, code: 'CONTROL_NOT_LOADED', message: `${named(m)} is not loaded`}; }
     if (m.type !== 'load') return {ok: true};
+    if (units.has(m.name)) return {ok: false, code: 'CONTROL_LOADED_ALREADY', message: `${m.name} is loaded already; reload it`, modules: Object.fromEntries(Object.entries(units.get(m.name)).map(([n, d]) => [n, realDir(d)]))};
     const kept = Object.keys(m.dirs).flatMap((n) => {
       const by = [...units].find(([u, d]) => u !== m.name && d[n] != null);
-      return by == null ? [] : [{name: n, version: treeOf(by[1][n]), heldBy: by[0]}];
+      return by == null ? [] : [{name: n, dir: realDir(by[1][n]), heldBy: by[0]}];
     });
     // (what it kept stays at the holder's code: the unit's closure as it runs)
     units.set(m.name, Object.assign({}, m.dirs, ...kept.map((k) => ({[k.name]: units.get(k.heldBy)[k.name]}))));
@@ -2962,7 +3002,11 @@ test('M1, the real path: a unit whose load was never answered holds a callee who
 
 test('M1, a holder ch-local never asked for: recorded at the code that runs, said once with no added beside it, not swapped again', {skip: OWN_SKIP}, async () => {
   let held = null;
-  const s = await running({codes: NEW_CODES, answer: (m) => (m.type === 'load' && named(m) === 'my-b' && held != null ? {ok: true, kept: [{name: 'my-b', version: held, heldBy: null}]} : {ok: true})});
+  let firstDir = null;
+  const s = await running({codes: NEW_CODES, answer: (m) => {
+    if (m.type === 'load' && named(m) === 'my-b' && firstDir == null) firstDir = m.dirs['my-b'];
+    return m.type === 'load' && named(m) === 'my-b' && held != null ? {ok: true, kept: [{name: 'my-b', dir: realDir(firstDir), heldBy: null}]} : {ok: true};
+  }});
   try {
     const run = () => JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8'));
     const b = placeOwn(s.home, 'my-b');
