@@ -159,3 +159,24 @@ test('a module turned off still shows its stored credential', async () => {
   const {out} = await statusOf(s.io());
   assert.strictEqual(lineOf(out, 'ch-access-github'), 'part; credential GITHUB_TOKEN -> https://api.githubcopilot.com (stored)');
 });
+
+// Optional calls (pack 2's design, business's words, 11-30): a pack whose part it calls only optionally has no
+// credential is on, and its line says what it loses and the command that adds one; the part is still a part.
+test('a pack whose optional part has no credential is on, saying so, with the command that adds one', async () => {
+  const s = await installed();
+  const where = layout({COUNTINGHOUSE_HOME: s.home});
+  const scenario = '@countinghouse/ch-pack-ci-failure-triage';
+  const dir = require('../lib/store-paths').versionDir(where, scenario, record(s.home).modules[scenario].version);
+  const pj = path.join(dir, 'package.json');
+  const mode = fs.statSync(pj).mode;
+  fs.chmodSync(dir, 0o755); fs.chmodSync(pj, 0o644);
+  const pkg = JSON.parse(fs.readFileSync(pj, 'utf8'));
+  const toGithub = pkg.countinghouse.calls.filter((c) => c.startsWith('ch-access-github/'));
+  fs.writeFileSync(pj, JSON.stringify({...pkg, countinghouse: {...pkg.countinghouse, optionalCalls: toGithub, optionalWithout: {'ch-access-github': 'no run is read'}}}));
+  fs.chmodSync(pj, mode);
+  const {out} = await statusOf(s.io({GITHUB_TOKEN: 'secret'}));
+  assert.strictEqual(lineOf(out, 'ch-pack-ci-failure-triage'),
+    `on; tools: ci_failure_triage; no run is read, since its optional part ch-access-github has no credential: \`${said(s.home, 'credentials add ch-access-github')}\` adds one`);
+  assert.strictEqual(lineOf(out, 'ch-access-github'), 'part');
+  assert.ok(!out.includes('secret'));
+});

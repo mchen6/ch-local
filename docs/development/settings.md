@@ -104,9 +104,11 @@ More lines, from countinghouse part 3 (guarding settings by conversation):
   written: that change did not happen.
 - `{"by": "start", "setting", "old", "new", "change": "changed outside
   ch-local"}`: see below.
+- `{"by": "start", "setting", "old", "new", "change": "not made, or changed
+  back outside ch-local"}`: see below.
 
-A line with `new` and a `change` label other than `changed outside ch-local`
-or `all sessions` (such as a change for this start only, a session's own
+A line with `new` and a `change` label other than `changed outside ch-local`,
+`not made, or changed back outside ch-local` or `all sessions` (such as a change for this start only, a session's own
 value, or a change for all sessions until the runtime restarts) does not
 change what the file is expected to hold.
 
@@ -176,7 +178,23 @@ runtime with #195 runs enforce on Windows as everywhere (lib/sandbox-support.js)
 Each `start` replays the history to the last value recorded for each
 setting and compares `settings.json` with it, under the lock. Each
 difference is said on stderr and recorded as `changed outside ch-local`, once.
-The file is the user's: the edit still applies, unless it is a loosening the
+One whose file holds exactly the value from before the setting's last change
+(ch-local's own, or the settings tool's `all sessions`) is said instead as
+`<setting> is <value>; the change to <new> at <time> may not have been made.
+To set it, run \`ch-local settings set ...\`.` and recorded as `not made, or
+changed back outside ch-local`: a change whose write and whose `not made`
+line both failed leaves the file just so, as a hand edit back to that value
+does, and the history cannot tell the two apart. `<time>` is the line's, in
+local time. A removal's line (a leftover `pack.*`, a module value's reset) is
+written before the file too, and is said as `<setting> is still <value>; its
+removal at <time>, with the change to <parent setting>, may not have been
+made. Setting <parent setting> again removes it too.`: a leftover `pack.*` is
+removed with its `enabled.*` turned on, and turning that on again removes it,
+whatever it holds. A module value's reset is said as `<setting> is still
+<value>; its reset at <time> may not have been made. To reset it, run
+\`ch-local settings reset <setting>\`.`: while the file still holds the
+value, that command removes it. The client is told the second
+sentence too when both fit its notice. The file is the user's: the edit still applies, unless it is a loosening the
 ceiling forbids, which is said and recorded at every start and not applied.
 A settings lock held by another writer, or kept fresh on purpose, never
 turns the checks off: a loosening the history has not recorded is not
