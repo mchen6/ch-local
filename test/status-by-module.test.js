@@ -176,7 +176,7 @@ test('a pack whose optional part has no credential is on, saying so, with the co
   fs.chmodSync(pj, mode);
   const {out} = await statusOf(s.io({GITHUB_TOKEN: 'secret'}));
   assert.strictEqual(lineOf(out, 'ch-pack-ci-failure-triage'),
-    `on; tools: ci_failure_triage; its optional part ch-access-github has no credential, so no run is read: \`${said(s.home, 'credentials add ch-access-github')}\` adds one`);
+    `on; tools: ci_failure_triage; no run is read, since its optional part ch-access-github has no credential: \`${said(s.home, 'credentials add ch-access-github')}\` adds one`);
   assert.strictEqual(lineOf(out, 'ch-access-github'), 'part');
   assert.ok(!out.includes('secret'));
 });
