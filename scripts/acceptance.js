@@ -76,27 +76,46 @@ const EXTRA_CANCELLED = '42954667398';
 // nothing more, so the fifth run is never listed.
 // (tied to the pack's recording, newest first: 43082260306, the extra
 // cancelled 42954667398, 42774486556, 42773488341, then 42772162587; and to its
-// four listings at once, so the first four make one batch)
+// four listings at once, so the first four make one batch. They are recorded
+// pull-request runs: they are in the window only because the stand-in serves
+// the recording's runs as pushes, runsOf below)
 const LIMITED_REPO = 'mchen6/countinghouse-limited';
+// A third triage, of a third name: the recording exactly as recorded, its
+// events untouched, so window trust is checked end to end as a user meets it
+// (the triaged run a pull request's, the other runs of its workflow that a
+// fork could start left out, and the summary saying so)
+const AS_RECORDED_REPO = 'mchen6/countinghouse-as-recorded';
+// the pack's own counted events (ch-pack-ci-failure-triage lib/chain.js OWN_EVENTS)
+const OWN_EVENTS = ['push', 'schedule', 'workflow_dispatch', 'merge_group', 'release', 'repository_dispatch'];
 const LIMITED_RUN = '42774486556';
 const NEVER_LISTED = '42772162587';
 function recordedAnswer(fixtures, tool, args) {
   const recorded = (name) => JSON.parse(fs.readFileSync(path.join(fixtures, `${name}.json`), 'utf8')).result;
-  const runsOf = () => JSON.parse(recorded('list_workflow_runs').content[0].text).workflow_runs
+  // (every run as a push: the pack counts only the runs a fork can't start,
+  // and the window's other runs these checks name are recorded pull-request
+  // runs, so as recorded its window would hold none of them; the triaged run
+  // counts whatever started it, and another workflow's runs are dropped by
+  // their workflow either way. The recording as recorded is checked too, by
+  // AS_RECORDED_REPO's triage.) body: the recording's parsed text, read once
+  const runsOf = (body) => body.workflow_runs
+    .map((r) => ({...r, event: 'push'}))
     .map((r) => (String(r.id) === EXTRA_CANCELLED ? {...r, conclusion: 'cancelled'} : r));
   if (tool === 'actions_list' && args.method === 'list_workflow_runs') {
-    // (the recording as it is, unless it holds the run answered as cancelled)
+    // (the recording as it is, unless a run of it is changed: an event made a
+    // push, or the run answered as cancelled; rebuilt, its other fields kept)
     const result = recorded('list_workflow_runs');
+    if (`${args.owner}/${args.repo}` === AS_RECORDED_REPO) return result;
     const body = JSON.parse(result.content[0].text);
-    if (!body.workflow_runs.some((r) => String(r.id) === EXTRA_CANCELLED)) return result;
-    return {content: [{type: 'text', text: JSON.stringify({...body, workflow_runs: runsOf()})}]};
+    const runs = runsOf(body);
+    if (JSON.stringify(runs) === JSON.stringify(body.workflow_runs)) return result;
+    return {...result, content: [{...result.content[0], text: JSON.stringify({...body, workflow_runs: runs})}, ...result.content.slice(1)]};
   }
   if (tool === 'actions_list' && args.method === 'list_workflow_jobs' && `${args.owner}/${args.repo}` === LIMITED_REPO && String(args.resource_id) === LIMITED_RUN) {
     return {isError: true, content: [{type: 'text', text: `failed to list workflow jobs: GET https://api.github.com/repos/${LIMITED_REPO}/actions/runs/${LIMITED_RUN}/jobs: 429 Too Many Requests []`}]};
   }
   if (tool === 'actions_list' && args.method === 'list_workflow_jobs' && String(args.resource_id) === '42775507169') return recorded('list_workflow_jobs');
   if (tool === 'actions_list' && args.method === 'list_workflow_jobs') {
-    const runs = runsOf();
+    const runs = runsOf(JSON.parse(recorded('list_workflow_runs').content[0].text));
     const run = runs.find((r) => String(r.id) === args.resource_id);
     return run != null && run.conclusion !== 'success' && !FAILED.includes(run.conclusion) ? {content: [{type: 'text', text: JSON.stringify({jobs: {total_count: 0, jobs: []}})}]} : null;
   }
@@ -653,6 +672,21 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
       seenOwn.length > 0 && seenOwn.every((r) => r.who === 'own') && seenPack.length > 0 && seenPack.every((r) => r.who === 'pack') &&
       seenOwn.length + seenPack.length === standIn.state.seen.length && standIn.state.refused === 0 && standIn.state.unexpected.length === 0,
       JSON.stringify({calls: standIn.state.calls, by: standIn.state.by, seen: standIn.state.seen, unexpected: standIn.state.unexpected}));
+
+    // window trust end to end, on the recording as recorded: the triaged
+    // pull request's run still triages, the other runs of its workflow that a
+    // fork could start are left out (as many as the recording holds), and the
+    // summary says so
+    const raw = JSON.parse(JSON.parse(fs.readFileSync(path.join(fixtures, 'list_workflow_runs.json'), 'utf8')).result.content[0].text).workflow_runs;
+    const triagedRun = raw.find((r) => String(r.id) === '42775507169');
+    const leftOutWant = raw.filter((r) => String(r.id) !== '42775507169' && r.workflow_id === triagedRun.workflow_id && typeof r.event === 'string' && r.event !== '' && !OWN_EVENTS.includes(r.event)).length;
+    const asRecorded = await mcp.request('tools/call', {name: 'ci_failure_triage', arguments: {repo: AS_RECORDED_REPO}});
+    const ar = asRecorded.result && asRecorded.result.structuredContent ? asRecorded.result.structuredContent : null;
+    check('window trust on the recording as recorded: the triaged pull request\'s run triages, the other runs a fork could start are left out, and the summary says so',
+      asRecorded.result != null && asRecorded.result.isError !== true && ar != null && ar.run != null && ar.run.id === '42775507169' && triagedRun.event === 'pull_request' &&
+      leftOutWant > 0 && ar.coverage != null && ar.coverage.runsLeftOut === leftOutWant &&
+      typeof ar.summary === 'string' && ar.summary.includes('left out, started by a pull request or another event the pack doesn\'t count'),
+      JSON.stringify({want: leftOutWant, run: ar != null ? ar.run : null, coverage: ar != null ? ar.coverage : null, summary: ar != null ? ar.summary : asRecorded}).slice(0, 1500));
 
     // the own module's server calls, like the pack's: the stand-in's, none
     // as a real server call
