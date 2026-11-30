@@ -115,6 +115,11 @@ test('foreignChange and fixHint: a malformed reading means move aside, never rep
       assert.strictEqual(lib.foreignChange(acl), true, `${whose}: rights ${JSON.stringify(rights)}`);
     }
     assert.strictEqual(lib.foreignChange(Object.assign(priv(), {rules: [ace(USER), ace('S-1-1-0', 0x120089)]})), false, `${whose}: a read grant`);
+    // (a rule that can't be read at all, or of another type: a change)
+    for (const odd of [null, {sid: 7, rights: FULL, type: 'Allow'}, {sid: 'S-1-1-0', rights: FULL, type: 3}, {sid: 'S-1-1-0', rights: FULL, type: 'Audit'}]) {
+      assert.strictEqual(lib.foreignChange(Object.assign(priv(), {rules: [ace(USER), odd]})), true, `${whose}: ${JSON.stringify(odd)}`);
+    }
+    assert.strictEqual(lib.foreignChange(Object.assign(priv(), {rules: [ace(USER), ace('S-1-1-0', FULL, {type: 'Deny'})]})), false, `${whose}: a deny is no grant`);
     for (const rules of [undefined, null]) {
       const acl = priv(); acl.rules = rules;
       assert.strictEqual(lib.fixHint('C:\\X', acl, {directory: true}), null, `${whose}: rules ${JSON.stringify(rules)}`);

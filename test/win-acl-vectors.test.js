@@ -66,13 +66,24 @@ test('the shared vectors: every rule case, as both copies of privateProblem judg
 // be (rules missing or null, rights null or not a number, an inherit-only rule of a type other than Allow or Deny): each
 // is refused, never read as private
 test('the shared vectors: every shape case is refused by both copies of privateProblem, never read as private', () => {
-  assert.strictEqual(VECTORS.shape.length, 8);
+  assert.strictEqual(VECTORS.shape.length, 14);
   for (const c of VECTORS.shape) {
     for (const [whose, lib] of LIBS) {
       const expect = expectOf(c);
       assert.notStrictEqual(expect, null, `${c.name}: a shape case is a refusal`);
+      assert.ok(c.acl.reader === 'directory' || c.acl.reader === 'file', `${c.name}: a shape case says its reader, so it tests its corner`);
       assert.strictEqual(lib.privateProblem('X', JSON.parse(JSON.stringify(c.acl)), {directory: c.dir}), expect, `${whose}: ${c.name}`);
     }
+  }
+});
+
+// The advice beside such a refusal fails closed too: a rule that can't be read, or of a type other than Allow or Deny, is
+// taken as one another account could change it by (the move-aside advice, never repair lines)
+test('the shared vectors: foreignChange is true for every shape case of an unreadable or other-typed rule', () => {
+  const unreadable = VECTORS.shape.filter((c) => /inherit-only rule of another type|rights are|SID is not one/.test(c.name));
+  assert.strictEqual(unreadable.length, 9);
+  for (const c of unreadable) {
+    for (const [whose, lib] of LIBS) assert.strictEqual(lib.foreignChange(JSON.parse(JSON.stringify(c.acl))), true, `${whose}: ${c.name}`);
   }
 });
 

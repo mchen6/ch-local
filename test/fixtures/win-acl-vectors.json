@@ -923,6 +923,7 @@
       "name": "rules missing is not read as private",
       "dir": true,
       "acl": {
+        "reader": "directory",
         "user": "S-1-5-21-1-2-3-1001",
         "owner": "S-1-5-21-1-2-3-1001",
         "otherAces": false
@@ -933,6 +934,7 @@
       "name": "rules null is not read as private",
       "dir": false,
       "acl": {
+        "reader": "file",
         "user": "S-1-5-21-1-2-3-1001",
         "owner": "S-1-5-21-1-2-3-1001",
         "otherAces": false,
@@ -944,6 +946,7 @@
       "name": "a grant whose rights are null is not read as no rights",
       "dir": false,
       "acl": {
+        "reader": "file",
         "user": "S-1-5-21-1-2-3-1001",
         "owner": "S-1-5-21-1-2-3-1001",
         "otherAces": false,
@@ -970,6 +973,7 @@
       "name": "a grant whose rights are an empty string is not read as no rights",
       "dir": false,
       "acl": {
+        "reader": "file",
         "user": "S-1-5-21-1-2-3-1001",
         "owner": "S-1-5-21-1-2-3-1001",
         "otherAces": false,
@@ -996,6 +1000,7 @@
       "name": "a folder: an inherit-only rule of another type is not skipped",
       "dir": true,
       "acl": {
+        "reader": "directory",
         "user": "S-1-5-21-1-2-3-1001",
         "owner": "S-1-5-21-1-2-3-1001",
         "otherAces": false,
@@ -1022,6 +1027,7 @@
       "name": "a file: an inherit-only rule of another type that inherits nothing is not skipped",
       "dir": false,
       "acl": {
+        "reader": "file",
         "user": "S-1-5-21-1-2-3-1001",
         "owner": "S-1-5-21-1-2-3-1001",
         "otherAces": false,
@@ -1048,6 +1054,7 @@
       "name": "a deny rule whose rights are null is not read as no rights",
       "dir": false,
       "acl": {
+        "reader": "file",
         "user": "S-1-5-21-1-2-3-1001",
         "owner": "S-1-5-21-1-2-3-1001",
         "otherAces": false,
@@ -1074,6 +1081,7 @@
       "name": "rules given as one rule, not a list, are read as that rule",
       "dir": false,
       "acl": {
+        "reader": "file",
         "user": "S-1-5-21-1-2-3-1001",
         "owner": "S-1-5-21-1-2-3-1001",
         "otherAces": false,
@@ -1086,6 +1094,161 @@
         }
       },
       "expect": "X is accessible by S-1-1-0"
+    },
+    {
+      "name": "a grant whose rights are a fraction is not read as no rights",
+      "dir": false,
+      "acl": {
+        "user": "S-1-5-21-1-2-3-1001",
+        "owner": "S-1-5-21-1-2-3-1001",
+        "otherAces": false,
+        "reader": "file",
+        "rules": [
+          {
+            "sid": "S-1-5-21-1-2-3-1001",
+            "rights": 2032127,
+            "type": "Allow",
+            "inheritOnly": false,
+            "inherits": false
+          },
+          {
+            "sid": "S-1-1-0",
+            "rights": 0.5,
+            "type": "Allow",
+            "inheritOnly": false,
+            "inherits": false
+          }
+        ]
+      },
+      "expect": "X has an access rule that could not be read"
+    },
+    {
+      "name": "a grant whose rights are past 32 bits is not read as no rights",
+      "dir": false,
+      "acl": {
+        "user": "S-1-5-21-1-2-3-1001",
+        "owner": "S-1-5-21-1-2-3-1001",
+        "otherAces": false,
+        "reader": "file",
+        "rules": [
+          {
+            "sid": "S-1-5-21-1-2-3-1001",
+            "rights": 2032127,
+            "type": "Allow",
+            "inheritOnly": false,
+            "inherits": false
+          },
+          {
+            "sid": "S-1-1-0",
+            "rights": 4294967296,
+            "type": "Allow",
+            "inheritOnly": false,
+            "inherits": false
+          }
+        ]
+      },
+      "expect": "X has an access rule that could not be read"
+    },
+    {
+      "name": "a grant whose rights are below -2^31 is not read as no rights",
+      "dir": false,
+      "acl": {
+        "user": "S-1-5-21-1-2-3-1001",
+        "owner": "S-1-5-21-1-2-3-1001",
+        "otherAces": false,
+        "reader": "file",
+        "rules": [
+          {
+            "sid": "S-1-5-21-1-2-3-1001",
+            "rights": 2032127,
+            "type": "Allow",
+            "inheritOnly": false,
+            "inherits": false
+          },
+          {
+            "sid": "S-1-1-0",
+            "rights": -4294967296,
+            "type": "Allow",
+            "inheritOnly": false,
+            "inherits": false
+          }
+        ]
+      },
+      "expect": "X has an access rule that could not be read"
+    },
+    {
+      "name": "a grant of -1 (every right, as the reader gives a NULL DACL's stand-in rule) is a grant",
+      "dir": false,
+      "acl": {
+        "user": "S-1-5-21-1-2-3-1001",
+        "owner": "S-1-5-21-1-2-3-1001",
+        "otherAces": false,
+        "reader": "file",
+        "rules": [
+          {
+            "sid": "S-1-5-21-1-2-3-1001",
+            "rights": 2032127,
+            "type": "Allow",
+            "inheritOnly": false,
+            "inherits": false
+          },
+          {
+            "sid": "S-1-1-0",
+            "rights": -1,
+            "type": "Allow",
+            "inheritOnly": false,
+            "inherits": false
+          }
+        ]
+      },
+      "expect": "X is accessible by S-1-1-0"
+    },
+    {
+      "name": "empty SIDs for the user, the owner and a rule are not read as private",
+      "dir": false,
+      "acl": {
+        "user": "",
+        "owner": "",
+        "otherAces": false,
+        "reader": "file",
+        "rules": [
+          {
+            "sid": "",
+            "rights": 2032127,
+            "type": "Allow",
+            "inheritOnly": false,
+            "inherits": false
+          }
+        ]
+      },
+      "expect": "X's ACL could not be read"
+    },
+    {
+      "name": "a rule whose SID is not one is not read as private",
+      "dir": false,
+      "acl": {
+        "user": "S-1-5-21-1-2-3-1001",
+        "owner": "S-1-5-21-1-2-3-1001",
+        "otherAces": false,
+        "reader": "file",
+        "rules": [
+          {
+            "sid": "S-1-5-21-1-2-3-1001",
+            "rights": 2032127,
+            "type": "Allow",
+            "inheritOnly": false,
+            "inherits": false
+          },
+          {
+            "sid": "Everyone",
+            "rights": 2032127,
+            "type": "Allow",
+            "inheritOnly": false,
+            "inherits": false
+          }
+        ]
+      },
+      "expect": "X has an access rule that could not be read"
     }
   ]
 }
