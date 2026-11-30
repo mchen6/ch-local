@@ -294,6 +294,22 @@ test('the other refusals keep their words (an owner, an inherit-only rule)', () 
   assert.strictEqual(p.consequence, undefined);
 }));
 
+// A home whose access list comes back malformed (no reader said: never from the real reader) is said as the home's, never
+// "it's" (it is): "<home>'s access list could not be read"
+test('a home whose access list could not be read is said as the home\'s, never "it\'s"', () => withHome((h) => {
+  const malformed = () => ({user: USER, owner: USER, otherAces: false, rules: []});
+  const line = openHomeLine(h, {platform: 'win32', fileAcl: malformed, env: ENV, principalNames: namesOf([])});
+  assert.strictEqual(line, `${h}'s access list could not be read, so another user could change what runs from it; make it a folder only you can change`);
+  assert.strictEqual(require('../lib/install').unsafeHomeLine(h, 'win32', {fileAcl: malformed, principalNames: namesOf([])}),
+    "this home's access list could not be read, so another user could change what runs from it; make it a folder only you can change, then install again");
+  // (the check that only says why, after "<home>: ": "its", never "it's")
+  assert.strictEqual(homeOwnershipProblem(h, 'win32', {fileAcl: malformed}), 'its access list could not be read');
+  // (a reader that fails: the same words, with why)
+  const fails = () => { throw Object.assign(new Error('powershell failed'), {code: 'EPOWERSHELL'}); };
+  assert.strictEqual(openHomeLine(h, {platform: 'win32', fileAcl: fails, env: ENV, principalNames: namesOf([])}),
+    `${h}'s access list could not be read (EPOWERSHELL), so another user could change what runs from it`);
+}));
+
 // A home read by the file reader (a folder at the stat, a file at the read: what a swap looks like) is refused as one that may
 // already have been changed: moved aside, never the icacls lines; the home check that only says why passes the line on bare
 test('a home read as a file is refused with the move-aside advice, never the icacls lines', () => withHome((h) => {
