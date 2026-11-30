@@ -973,6 +973,48 @@ test('start in session mode: an aborted signal kills the runtime, and the start 
   assert.deepStrictEqual(f.killed, ['SIGTERM']);
 });
 
+// (one owner of the stop: under the daemon (session.signal), a SIGTERM to the
+// process reaches the daemon's own trap, which drains the runtime over its
+// control channel and then aborts; start forwards nothing, or the runtime
+// would get the signal now, the drain, and the abort's SIGTERM again later
+// -- the review of ch-local #251, F1)
+test('start under the daemon (session.signal) traps no signal: the daemon owns the stop, and a SIGTERM to the process sends the runtime nothing from start', async () => {
+  const home = installedHome();
+  const f = io(home);
+  // (every handler kept, as the real trapSignals adds each with process.on)
+  const handlers = [];
+  f.trapSignals = (handler, signals) => { handlers.push({handler, signals}); return () => {}; };
+  let finish = null;
+  f.spawn = (cmd, args) => { f.spawned.push({cmd, args}); return {kill: (sig) => { f.killed.push(sig); if (sig === 'SIGKILL' || f.ending) finish(143); }, exited: new Promise((r) => { finish = r; })}; };
+  const ac = new AbortController();
+  const done = start({passThrough: [], session: {socket: path.join(home, 'run', 'daemon', 'sessions.sock'), home, signal: ac.signal}}, ghLoggedIn(f));
+  await new Promise((r) => setTimeout(r, 50));
+  // (the process's SIGTERM, as every trapped handler sees it)
+  for (const h of handlers) if (h.signals == null || h.signals.includes('SIGTERM')) h.handler('SIGTERM');
+  assert.deepStrictEqual(f.killed, [], 'nothing forwarded to the runtime by start');
+  // (the daemon's own stop: its abort, once its drain is done)
+  f.ending = true;
+  ac.abort();
+  assert.strictEqual(await done, 143);
+  assert.deepStrictEqual(f.killed, ['SIGTERM'], 'one SIGTERM, the abort\'s');
+});
+
+// (F2: the kill is said, with what it may lose)
+test('start under the daemon: a runtime still there at the kill grace is killed, and that is said with what it may lose', async () => {
+  const home = installedHome();
+  const f = io(home);
+  f.sessionKillMs = 50;
+  let finish = null;
+  f.spawn = (cmd, args) => { f.spawned.push({cmd, args}); return {kill: (sig) => { f.killed.push(sig); if (sig === 'SIGKILL') finish(137); }, exited: new Promise((r) => { finish = r; })}; };
+  const ac = new AbortController();
+  const done = start({passThrough: [], session: {socket: path.join(home, 'run', 'daemon', 'sessions.sock'), home, signal: ac.signal}}, ghLoggedIn(f));
+  await new Promise((r) => setTimeout(r, 50));
+  ac.abort();
+  await done;
+  assert.deepStrictEqual(f.killed, ['SIGTERM', 'SIGKILL']);
+  assert.match(f.err, /the shared runtime did not end within 0\.05 s of its stop; it was killed: a call still running ended unbilled, and a charge not yet written is lost/);
+});
+
 test('start in session mode passes on the runtime\'s listening message', async () => {
   const home = installedHome();
   const f = io(home);
