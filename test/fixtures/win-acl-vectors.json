@@ -928,7 +928,7 @@
         "owner": "S-1-5-21-1-2-3-1001",
         "otherAces": false
       },
-      "expect": "X's ACL could not be read"
+      "expect": "X's access list could not be read"
     },
     {
       "name": "rules null is not read as private",
@@ -940,7 +940,7 @@
         "otherAces": false,
         "rules": null
       },
-      "expect": "X's ACL could not be read"
+      "expect": "X's access list could not be read"
     },
     {
       "name": "a grant whose rights are null is not read as no rights",
@@ -1221,7 +1221,7 @@
           }
         ]
       },
-      "expect": "X's ACL could not be read"
+      "expect": "X's access list could not be read"
     },
     {
       "name": "a rule whose SID is not one is not read as private",

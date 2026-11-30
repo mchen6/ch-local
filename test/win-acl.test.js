@@ -62,7 +62,7 @@ test('privateProblem: the reader that ran must be the one the caller judges by; 
       for (const directory of [true, false]) {
         const acl = Object.assign(priv(), {reader: odd});
         if (odd === undefined) delete acl.reader;
-        assert.strictEqual(lib.privateProblem('X', acl, {directory}), 'X\'s ACL could not be read', `${whose}: ${JSON.stringify(odd)}, directory ${directory}`);
+        assert.strictEqual(lib.privateProblem('X', acl, {directory}), 'X\'s access list could not be read', `${whose}: ${JSON.stringify(odd)}, directory ${directory}`);
         // (and no icacls lines for an ACL it calls unreadable)
         acl.rules.push(ace('S-1-5-32-545'));
         assert.strictEqual(lib.fixHint('C:\\X', acl, {directory}), null, `${whose}: lines for reader ${JSON.stringify(odd)}`);

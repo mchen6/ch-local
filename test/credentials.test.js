@@ -394,7 +394,11 @@ test('Windows (win-acl stubbed): reading the store asks the folder\'s and the fi
   assert.ok(got != null && got.modules != null && got.modules.size === 1, JSON.stringify(got && [...(got.modules || [])]));
   // (a file another user can reach: refused as before, from the prefetched ACL)
   const bad = reading(open);
-  assert.throws(() => store.readStore(h, {platform: 'win32', acl: bad.acl}), /is accessible by S-1-5-32-545/);
+  assert.throws(() => store.readStore(h, {platform: 'win32', acl: bad.acl}), (e) => {
+    // (the path said once)
+    assert.strictEqual(e.message, `${file} is accessible by S-1-5-32-545; remove it and add the credential again`);
+    return true;
+  });
   assert.strictEqual(bad.seen.single, 0);
 });
 
@@ -451,7 +455,7 @@ test('Windows (win-acl stubbed): a credentials file read as a folder is refused 
   const acl = {privateProblem, fileAcl: (p) => readAs(p, mine),
     prefetch: () => (p) => (path.resolve(p) === path.resolve(file) ? asDir(mine) : readAs(p, mine))};
   assert.throws(() => store.readStore(h, {platform: 'win32', acl}), (e) => {
-    assert.strictEqual(e.message, `${file}: ${file} was read as a folder, not as the file it should be; remove it and add the credential again`);
+    assert.strictEqual(e.message, `${file} was read as a folder, not as the file it should be; remove it and add the credential again`);
     return true;
   });
 });

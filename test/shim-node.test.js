@@ -184,11 +184,11 @@ test('on Windows the installed shim is used only when its directory and file pas
     assert.deepStrictEqual(run({dir: mine, file: mine}), {shim: bin, note: null}, 'both private: used');
     let r = run({dir: open, file: mine});
     assert.strictEqual(r.shim, 'C:\\x\\ch-shim.exe');
-    assert.match(r.note, /installed shim is not used: .*shim: .*is accessible by S-1-5-32-545/, 'a directory Users can read and execute (Windows refuses any rule beyond HARMLESS, as private-file does)');
+    assert.match(r.note, /installed shim is not used: [^\n]*[\\/]shim is accessible by S-1-5-32-545/, 'a directory Users can read and execute (Windows refuses any rule beyond HARMLESS, as private-file does)');
     r = run({dir: mine, file: open});
-    assert.match(r.note, /ch-shim\.exe: .*is accessible by S-1-5-32-545/, 'a file Users can read and execute');
+    assert.match(r.note, /ch-shim\.exe is accessible by S-1-5-32-545/, 'a file Users can read and execute');
     r = run({dir: mine, file: Object.assign({}, mine, {owner: 'S-1-5-21-9-9-9-1002'})});
-    assert.match(r.note, /ch-shim\.exe: .*is owned by S-1-5-21-9-9-9-1002/, 'a file another user owns');
+    assert.match(r.note, /ch-shim\.exe is owned by S-1-5-21-9-9-9-1002/, 'a file another user owns');
     r = run({dir: new Error('powershell failed'), file: mine});
     assert.match(r.note, /shim could not be checked \(powershell failed\)/, 'an unreadable DACL fails closed');
     assert.strictEqual(r.shim, 'C:\\x\\ch-shim.exe');

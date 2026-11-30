@@ -103,7 +103,7 @@ test('Windows: a folder another account could change is never repaired; one it c
   const dir = tmp('ch-pf-win-');
   const writes = {owner: me, user: me, otherAces: false, rules: [{sid: me, type: 'Allow', rights: 2032127}, {sid: 'S-1-5-32-545', type: 'Allow', rights: 0x2, inheritOnly: true}]};
   assert.throws(() => checkPathWindows(dir, true, {privateProblem, fileAcl: (p) => readAs(p, writes)}),
-    (e) => e.code === 'NOT_PRIVATE' && e.message.endsWith('; it may already have been changed: install ch-local again (`npx @countinghouse/ch-local@latest install`), which puts back a checked copy') && !e.message.includes('PowerShell') && /inherit-only rule for S-1-5-32-545/.test(e.message));
+    (e) => e.code === 'NOT_PRIVATE' && e.message === `${dir} has an inherit-only rule for S-1-5-32-545, which the files made in it would take; it may already have been changed: install ch-local again (\`npx @countinghouse/ch-local@latest install\`), which puts back a checked copy`);
   // (owned by Administrators, as an elevated process's folders are: its own, so the install ending)
   const admin = {...writes, owner: 'S-1-5-32-544'};
   assert.throws(() => checkPathWindows(dir, true, {privateProblem, fileAcl: (p) => readAs(p, admin)}),
@@ -116,7 +116,7 @@ test('Windows: a folder another account could change is never repaired; one it c
   const hint = fixHint(dir, readAs(dir, reads), {directory: true});
   assert.ok(hint != null && hint.includes('PurgeAccessRules') && hint.includes('S-1-5-32-545'), hint);
   assert.throws(() => checkPathWindows(dir, true, {privateProblem, fileAcl: (p) => readAs(p, reads)}),
-    (e) => e.message.endsWith(`; to make it this user's alone, in Windows PowerShell (powershell.exe):\n  ${hint}`) && /inherit-only rule for S-1-5-32-545/.test(e.message));
+    (e) => e.message === `${dir} has an inherit-only rule for S-1-5-32-545, which the files made in it would take; to make it this user's alone, in Windows PowerShell (powershell.exe):\n  ${hint}`);
 });
 
 // A path read by the other reader (a folder read as a file, a file as a folder: it changed kind since the lstat, what a swap looks
@@ -132,7 +132,7 @@ test('Windows: a folder read as a file, or a file read as a folder, is refused w
   assert.throws(() => checkPathWindows(file, false, {privateProblem, fileAcl: () => ({...open, reader: 'directory'})}),
     (e) => e.code === 'NOT_PRIVATE' && e.message === `${file} was read as a folder, not as the file it should be; ${AGAIN}`);
   // (a reader not said: the ACL could not be read, as before)
-  assert.throws(() => checkPathWindows(dir, true, {privateProblem, fileAcl: () => mine}), (e) => e.message.startsWith(`${dir}: ${dir}'s ACL could not be read`));
+  assert.throws(() => checkPathWindows(dir, true, {privateProblem, fileAcl: () => mine}), (e) => e.message.startsWith(`${dir}'s access list could not be read`));
 });
 
 // On Windows itself: the hinted commands clear a real inherit-only grant on a real folder, and the folder then passes
