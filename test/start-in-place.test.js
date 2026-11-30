@@ -3050,6 +3050,98 @@ test('M1, a holder ch-local never asked for: recorded at the code that runs, sai
   }
 });
 
+// (a load that kept two modules a loaded unit holds that ch-local's record of it doesn't: a holder of code ch-local doesn't
+// know of, so the neutral line, once, and the swap not sent again; it looped before -- the medium on #236, 1)
+test('M1, a load that kept two modules of a loaded unit whose record doesn\'t hold them: the neutral line, once, no loop', {skip: OWN_SKIP}, async () => {
+  const first = {};
+  const s = await running({codes: NEW_CODES, answer: (m) => {
+    if (m.type === 'load' && m.dirs != null) for (const n of ['my-b', 'my-x']) if (m.dirs[n] != null && first[n] == null) first[n] = realDir(m.dirs[n]);
+    // (my-a's load once the two callees changed: both kept, at their first code, which my-h holds)
+    if (m.type === 'load' && named(m) === 'my-a' && first['my-b'] != null && realDir(m.dirs['my-b']) !== first['my-b']) {
+      return {ok: true, kept: ['my-b', 'my-x'].map((n) => ({name: n, dir: first[n], heldBy: 'my-h'}))};
+    }
+    return {ok: true};
+  }});
+  try {
+    const run = () => JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8'));
+    const b = placeOwn(s.home, 'my-b');
+    const x = placeOwn(s.home, 'my-x');
+    const a = placeOwn(s.home, 'my-a', {calls: ['my-b/toolService.run', 'my-x/toolService.run']});
+    const h = placeOwn(s.home, 'my-h');
+    writeOwnRecord(b.where, {v: 1, modules: {'my-b': b.entry, 'my-x': x.entry, 'my-a': a.entry, 'my-h': h.entry}});
+    await until(() => ['my-a', 'my-b', 'my-x', 'my-h'].every((n) => run().loaded[n] != null));
+    const b2 = placeOwn(s.home, 'my-b', {body: '// edited\n'});
+    const x2 = placeOwn(s.home, 'my-x', {body: '// edited\n'});
+    writeOwnRecord(b.where, {v: 1, modules: {'my-b': b2.entry, 'my-x': x2.entry, 'my-a': a.entry, 'my-h': h.entry}});
+    const line = 'my-a keeps its earlier code for now: my-b is still in use in the running runtime, so the change takes effect at the next start; restart your client';
+    await until(() => s.f.err.includes(line));
+    // (no loop: two more applies, each seen by the load it sends of a module added, send no load of my-a again)
+    const loadsOfA = () => s.requests.filter((m) => m.type === 'load' && named(m) === 'my-a').length;
+    const before = loadsOfA();
+    const more = {};
+    for (const extra of ['my-d', 'my-e']) {
+      more[extra] = placeOwn(s.home, extra).entry;
+      writeOwnRecord(b.where, {v: 1, modules: {'my-b': b2.entry, 'my-x': x2.entry, 'my-a': a.entry, 'my-h': h.entry, ...more}});
+      await until(() => s.requests.some((m) => m.type === 'load' && named(m) === extra));
+    }
+    assert.strictEqual(loadsOfA(), before, 'my-a is not swapped again');
+    assert.strictEqual(s.f.err.split(line).length - 1, 1, 'said once');
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
+
+// (a guarded unit changed again: the guard is released, the change applied, and the line said again where it comes back
+// -- the medium on #236, 4 and 5)
+test('M1, a unit kept with no holder known, then changed again: the change is sent, and the line said again when kept again', {skip: OWN_SKIP}, async () => {
+  let firstDir = null;
+  let holding = false;
+  const s = await running({codes: NEW_CODES, answer: (m) => {
+    if (m.type === 'load' && named(m) === 'my-b' && firstDir == null) firstDir = m.dirs['my-b'];
+    return m.type === 'load' && named(m) === 'my-b' && holding ? {ok: true, kept: [{name: 'my-b', dir: realDir(firstDir), heldBy: null}]} : {ok: true};
+  }});
+  try {
+    const run = () => JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8'));
+    const b = placeOwn(s.home, 'my-b');
+    writeOwnRecord(b.where, {v: 1, modules: {'my-b': b.entry}});
+    await until(() => run().loaded['my-b'] === b.tree);
+    holding = true;
+    const line = 'my-b keeps its earlier code for now: my-b is still in use in the running runtime, so the change takes effect at the next start; restart your client';
+    const b2 = placeOwn(s.home, 'my-b', {body: '// edited\n'});
+    writeOwnRecord(b.where, {v: 1, modules: {'my-b': b2.entry}});
+    await until(() => s.f.err.includes(line));
+    // (changed again: sent, and kept again, said again)
+    const at = s.requests.length;
+    const b3 = placeOwn(s.home, 'my-b', {body: '// edited again\n'});
+    writeOwnRecord(b.where, {v: 1, modules: {'my-b': b3.entry}});
+    await until(() => asksOf(s, at).includes('load my-b'));
+    await until(() => s.f.err.split(line).length - 1 === 2);
+    assert.strictEqual(run().loaded['my-b'], b.tree, 'still recorded at the code that runs');
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
+// (an unconfirmed load said once per plan: the unit changed, and unconfirmed again, is said again -- the medium on #236, 6)
+test('an unconfirmed load, then the unit changed and unconfirmed again: said again', {skip: OWN_SKIP}, async () => {
+  const s = await running({codes: NEW_CODES, answer: (m) => (m.type === 'load' && named(m) === 'my-b' ? {ok: false, code: 'CONTROL_OPERATION_UNDER_WAY', message: 'x'} : {ok: true})});
+  try {
+    const line = 'my-b not loaded in place: the running runtime didn\'t confirm the reload; restart to load it (restart your client)';
+    const b = placeOwn(s.home, 'my-b');
+    writeOwnRecord(b.where, {v: 1, modules: {'my-b': b.entry}});
+    await until(() => s.f.err.includes(line));
+    const b2 = placeOwn(s.home, 'my-b', {body: '// edited\n'});
+    writeOwnRecord(b.where, {v: 1, modules: {'my-b': b2.entry}});
+    await until(() => s.f.err.split(line).length - 1 === 2);
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
 // (a load answered ok whose kept this ch-local can't read: not vouched for --
 // unconfirmed, never recorded at what was asked)
 test('a load answered ok with a kept that can\'t be read: the neutral line, never recorded as loaded', async () => {
