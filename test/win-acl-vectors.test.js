@@ -52,10 +52,24 @@ test('a vector without "expect", or with one that is neither words nor null, is 
 });
 
 test('the shared vectors: every rule case, as both copies of privateProblem judge it', () => {
-  assert.strictEqual(VECTORS.rule.length, 26);
+  assert.strictEqual(VECTORS.rule.length, 27);
   for (const c of VECTORS.rule) {
     for (const [whose, lib] of LIBS) {
       assert.strictEqual(lib.privateProblem('X', asRead(c), {directory: c.dir}), expectOf(c), `${whose}: ${c.name}`);
+    }
+  }
+});
+
+// The "shape" cases: the ACL as the two JS copies take it from their reader, malformed in ways the shim's typed reader can't
+// be (rules missing or null, rights null or not a number, an inherit-only rule of a type other than Allow or Deny): each
+// is refused, never read as private
+test('the shared vectors: every shape case is refused by both copies of privateProblem, never read as private', () => {
+  assert.strictEqual(VECTORS.shape.length, 6);
+  for (const c of VECTORS.shape) {
+    for (const [whose, lib] of LIBS) {
+      const expect = expectOf(c);
+      assert.notStrictEqual(expect, null, `${c.name}: a shape case is a refusal`);
+      assert.strictEqual(lib.privateProblem('X', JSON.parse(JSON.stringify(c.acl)), {directory: c.dir}), expect, `${whose}: ${c.name}`);
     }
   }
 });

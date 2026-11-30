@@ -333,20 +333,24 @@ function privateProblem(what, acl, {directory = false} = {}) {
   if (acl.otherAces !== false) return `${what} has an access rule other than a plain allow or deny, or its rules could not all be read`;
   const own = new Set([acl.user, SYSTEM, ADMINISTRATORS]);
   if (!own.has(acl.owner)) return `${what} is owned by ${acl.owner}, not this user, Administrators or SYSTEM`;
-  const rules = Array.isArray(acl.rules) ? acl.rules : (acl.rules != null ? [acl.rules] : []);
+  // (fail closed on a malformed reading, as the shim's typed reader can't give one: rules not given is an ACL not read, a
+  // rule's rights must be a number (null or '' would read as 0), and a rule of a type other than Allow or Deny is refused
+  // whether or not it is inherit-only)
+  if (acl.rules == null) return `${what}'s ACL could not be read`;
+  const rules = Array.isArray(acl.rules) ? acl.rules : [acl.rules];
   for (const r of rules) {
-    if (r == null || typeof(r.sid) !== 'string' || typeof(r.type) !== 'string' || !Number.isFinite(Number(r.rights))) return `${what} has an access rule that could not be read`;
+    if (r == null || typeof(r.sid) !== 'string' || typeof(r.type) !== 'string' || typeof(r.rights) !== 'number' || !Number.isFinite(r.rights)) return `${what} has an access rule that could not be read`;
     if (r.type === 'Deny') continue;
+    if (r.type !== 'Allow') return `${what} has an access rule of type ${r.type}`;
     if (r.inheritOnly === true) {
       // (inheriting into nothing -- IO without OI or CI -- is inert, as the
       // shim reads it; only a reader's plain false says so: inherits missing
       // or anything else is taken as inheriting, fail closed)
       if (r.inherits === false) continue;
       if (!directory || CREATORS.has(r.sid)) continue;
-      if (r.type === 'Allow' && !own.has(r.sid) && ((Number(r.rights) >>> 0) & ~HARMLESS) !== 0) return `${what} has an inherit-only rule for ${r.sid}, which the files made in it would take`;
+      if (!own.has(r.sid) && ((Number(r.rights) >>> 0) & ~HARMLESS) !== 0) return `${what} has an inherit-only rule for ${r.sid}, which the files made in it would take`;
       continue;
     }
-    if (r.type !== 'Allow') return `${what} has an access rule of type ${r.type}`;
     if (!own.has(r.sid) && ((Number(r.rights) >>> 0) & ~HARMLESS) !== 0) return `${what} is accessible by ${r.sid}`;
   }
   return null;
