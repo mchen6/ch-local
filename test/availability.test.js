@@ -318,7 +318,15 @@ test('optional calls: availability waives only no credential; a credential added
   for (const state of ['new', 'removed', 'changed']) {
     const r = availability(where, record, {release: releaseOf({a: PACKS.a}), seams: {...NONE, credential: (m) => (m === X ? {state, reason: 'it changed'} : null)}});
     assert.deepStrictEqual(r.units, [], state);
-  }
+  }  // (new for a part this start loaded without its credential: still run without it, so still waived)
+  const added = {...NONE, credential: (m) => (m === X ? {state: 'new', reason: 'restart your client to load it'} : null)};
+  const kept = availability(where, record, {release: releaseOf({a: PACKS.a}), seams: added, waivedAtStart: new Set([X])});
+  assert.deepStrictEqual(kept.units.map((u) => u.name), [A]);
+  // (but a caller that requires it -- b, turned on since -- sees the restart's reason, never "add a credential")
+  const both = home({calls: {[A]: ['scenario', ['ch-step-x/s.go'], ['ch-step-x/s.go']]}});
+  const r = availability(both.where, both.record, {release: releaseOf(PACKS), seams: added, waivedAtStart: new Set([X])});
+  assert.deepStrictEqual(r.units, []);
+  assert.match(r.unavailable.get(B).reason, /restart your client to load it/);
 });
 
 test('optional calls: a module called both optionally and not is refused, naming the call left out', () => {
@@ -385,7 +393,9 @@ test('optional calls: the phrase a unit says is its own module\'s first; a call 
   const av = {withoutCredential: new Map([[X, {losesBy: {[Y]: 'from the part', [A]: 'from the pack'}}]])};
   assert.strictEqual(losesIn(av, {name: A, modules: {[Y]: '1.0.0', [A]: '1.0.0', [X]: '1.0.0'}}, X), 'from the pack');
   assert.strictEqual(losesIn(av, {name: B, modules: {[B]: '1.0.0', [Y]: '1.0.0', [X]: '1.0.0'}}, X), 'from the part');
+  // (no module of the unit calls x optionally: no phrase, never another pack's)
+  assert.strictEqual(losesIn(av, {name: B, modules: {[B]: '1.0.0', [X]: '1.0.0'}}, X), null);
   const {where, record} = home({packs: {a: PACKS.a}, calls: {[A]: ['scenario', ['ch-step-xs', 'ch-step-x/s.go'], ['ch-step-x/s.go']]}});
   const r = availability(where, record, {release: releaseOf({a: PACKS.a}), seams: NONE});
-  assert.doesNotMatch(r.unavailable.has(A) ? r.unavailable.get(A).reason : '', /but not ch-step-xs/);
+  assert.deepStrictEqual(r.units.map((u) => u.name), [A], 'a slash-less entry is not a call to ch-step-x: no all-or-none refusal');
 });
