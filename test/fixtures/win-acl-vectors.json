@@ -1,5 +1,5 @@
 {
-  "about": "The private check (ch-local lib/win-acl.js privateProblem, its plugin copy, and the shim's trust.rs private_problem), one table for all: \"rule\" cases in raw ACE terms (type A, D or another; flags of OI, CI, IO, and \"?\" for an inheritance the reader did not give), each with the exact problem for what = \"X\", or null; \"windows\" cases made with icacls on a private folder or file of the test's own (this user and SYSTEM, full) and read by each reader, the problem after \"X \" or the path. User S-1-5-21-1-2-3-1001. The shim job (.github/workflows/shim.yml) runs on a change to this file too, so the Rust side reads every change to it. Every case has an \"expect\" (a string or null); one without is a mistake, never read as no problem. \"shape\" cases are the ACL as the two JS copies take it from their reader, malformed in ways the shim's typed reader cannot be; each is refused, never read as private; only the JS copies read them. CREATOR OWNER as an effective rule is a rule case only: Windows keeps no such rule from icacls /grant *S-1-3-0:F.",
+  "about": "The private check (ch-local lib/win-acl.js privateProblem, its plugin copy, and the shim's trust.rs private_problem), one table for all: \"rule\" cases in raw ACE terms (type A, D or another; flags of OI, CI, IO, and \"?\" for an inheritance the reader did not give), each with the exact problem for what = \"X\", or null; \"windows\" cases made with icacls on a private folder or file of the test's own (this user and SYSTEM, full) and read by each reader, the problem after \"X \" or the path. User S-1-5-21-1-2-3-1001. The shim job (.github/workflows/shim.yml) runs on a change to this file too, so the Rust side reads every change to it. Every case has an \"expect\" (a string or null); one without is a mistake, never read as no problem. \"shape\" cases are the ACL as the two JS copies take it from their reader, malformed in ways the shim's typed reader cannot be; each is refused, never read as private; only the JS copies read them. This file is copied, byte for byte, as countinghouse test/fixtures/win-acl-vectors.json, and each repo pins its sha256 (line endings as LF) in a test: update both copies and both pins together. CREATOR OWNER as an effective rule is a rule case only: Windows keeps no such rule from icacls /grant *S-1-3-0:F.",
   "user": "S-1-5-21-1-2-3-1001",
   "rule": [
     {
@@ -928,7 +928,7 @@
         "owner": "S-1-5-21-1-2-3-1001",
         "otherAces": false
       },
-      "expect": "X's ACL could not be read"
+      "expect": "X's access list could not be read"
     },
     {
       "name": "rules null is not read as private",
@@ -940,7 +940,7 @@
         "otherAces": false,
         "rules": null
       },
-      "expect": "X's ACL could not be read"
+      "expect": "X's access list could not be read"
     },
     {
       "name": "a grant whose rights are null is not read as no rights",
@@ -1221,7 +1221,7 @@
           }
         ]
       },
-      "expect": "X's ACL could not be read"
+      "expect": "X's access list could not be read"
     },
     {
       "name": "a rule whose SID is not one is not read as private",

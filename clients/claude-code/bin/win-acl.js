@@ -339,9 +339,11 @@ const rightsRead = (v) => Number.isInteger(v) && v >= -(2 ** 31) && v <= 2 ** 32
 // A rule that can't be read: none, its SID not one, its type not a string, or its rights not read
 const ruleUnread = (r) => r == null || typeof(r.sid) !== 'string' || !SID_TEXT.test(r.sid) || typeof(r.type) !== 'string' || !rightsRead(r.rights);
 
+// what's, or "its" for a caller that names the path "it" (the home's checks: never "it's", it is)
+const possessive = (what) => (what === 'it' ? 'its' : `${what}'s`);
 function privateProblem(what, acl, {directory = false} = {}) {
-  if (acl == null || typeof(acl) !== 'object' || typeof(acl.owner) !== 'string' || typeof(acl.user) !== 'string' || !SID_TEXT.test(acl.user)) return `${what}'s ACL could not be read`;
-  if (acl.reader !== 'directory' && acl.reader !== 'file') return `${what}'s ACL could not be read`;
+  if (acl == null || typeof(acl) !== 'object' || typeof(acl.owner) !== 'string' || typeof(acl.user) !== 'string' || !SID_TEXT.test(acl.user)) return `${possessive(what)} access list could not be read`;
+  if (acl.reader !== 'directory' && acl.reader !== 'file') return `${possessive(what)} access list could not be read`;
   if (readerMismatch(acl, directory)) return directory ? `${what} was read as a file, not as the folder it should be` : `${what} was read as a folder, not as the file it should be`;
   if (acl.otherAces !== false) return `${what} has an access rule other than a plain allow or deny, or its rules could not all be read`;
   const own = new Set([acl.user, SYSTEM, ADMINISTRATORS]);
@@ -349,7 +351,7 @@ function privateProblem(what, acl, {directory = false} = {}) {
   // (fail closed on a malformed reading, as the shim's typed reader can't give one: rules not given is an ACL not read, a
   // rule must be read (its SID one, its rights a 32-bit whole number: null, '' or 0.5 would read as 0), and a rule of a
   // type other than Allow or Deny is refused whether or not it is inherit-only; the user must be a SID)
-  if (acl.rules == null) return `${what}'s ACL could not be read`;
+  if (acl.rules == null) return `${possessive(what)} access list could not be read`;
   const rules = Array.isArray(acl.rules) ? acl.rules : [acl.rules];
   for (const r of rules) {
     if (ruleUnread(r)) return `${what} has an access rule that could not be read`;
