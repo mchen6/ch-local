@@ -259,8 +259,8 @@ test('the yes is a person\'s at a terminal: a piped answer installs nothing; a n
   try {
     const piped = fakeIo({env: {COUNTINGHOUSE_HOME: s.home}, answers: ['yes'], exec: npm(), fetch: realFetch});
     assert.strictEqual(await upgrade({}, piped, w.fromNpm), 2);
-    // (a newer version: no terminal needed, but a yes is; --yes gives it)
-    assert.match(piped.err, /installing 0\.2\.0 needs your yes: run (?:COUNTINGHOUSE_HOME="[^"]+" )?npx @countinghouse\/ch-local upgrade --yes, or (?:COUNTINGHOUSE_HOME="[^"]+" )?npx @countinghouse\/ch-local upgrade in a terminal; nothing changed/);
+    // (a 0.x minor, held back from --yes: at a terminal; a newer version nothing holds back names --yes, below)
+    assert.match(piped.err, /installing 0\.2\.0 is confirmed at a terminal: run (?:COUNTINGHOUSE_HOME="[^"]+" )?npx @countinghouse\/ch-local upgrade in one; nothing changed/);
     assert.deepStrictEqual([piped.asked.length, piped.execs.length], [0, 0]);
     const no = tty({env: {COUNTINGHOUSE_HOME: s.home}, answers: ['no'], fetch: realFetch});
     assert.strictEqual(await upgrade({}, no, w.fromNpm), 0);
@@ -278,19 +278,78 @@ test('the yes is a person\'s at a terminal: a piped answer installs nothing; a n
 
 // --yes (lib/confirm-rule.js): a newer version needs no terminal, the user's --yes its yes; at a terminal it
 // skips the question; it never confirms a version that is not newer
-test('upgrade --yes installs a newer version outside a terminal, and at one without asking', async () => {
+// (the running release's pins are the world's, as test/auto-apply.test.js runs it: so a newer patch of it
+// adds nothing and changes no identity)
+const asRunning = (w, go) => asInstalled(w.pinsDoc.pins, go, w.installed);
+// (a home as an install of this release leaves it, offered its next patch, as test/auto-apply.test.js does)
+const SELF_VERSION = require('../package.json').version;
+const NEXT_PATCH = SELF_VERSION.replace(/\.(\d+)$/, (m, p) => `.${Number(p) + 1}`);
+const installedAt = (version) => {
+  const home = tmp('ch-home-');
+  require('./install-helpers').installedHome(home, ['ci-failure-triage'], {runtime: {'@countinghouse/ch-local': version, countinghouse: '8.0.0'}});
+  return {home, done: () => fs.rmSync(home, {recursive: true, force: true})};
+};
+
+test('upgrade --yes installs a newer version that breaks and adds nothing outside a terminal, and at one without asking', async () => {
   for (const at of [fakeIo, tty]) {
-    const s = setup({'@countinghouse/ch-local': '0.1.0'});
-    const w = await npmWorld(release());
+    const s = installedAt(SELF_VERSION);
+    // (a patch: nothing held back, lib/confirm-rule.js heldBack)
+    const w = await npmWorld(release(), {version: NEXT_PATCH});
     try {
-      const io = at({env: {COUNTINGHOUSE_HOME: s.home}, exec: npm(), fetch: realFetch});
-      assert.strictEqual(await upgrade({yes: true}, io, w.fromNpm), 0, io.err);
-      assert.strictEqual(recordOf(s.home).runtime.versions['@countinghouse/ch-local'], '0.2.0');
+      const io = at({env: {COUNTINGHOUSE_HOME: s.home}, exec: npm(NEXT_PATCH), fetch: realFetch});
+      assert.strictEqual(await asRunning(w, () => upgrade({yes: true}, io, w.fromNpm)), 0, io.err + io.out);
+      assert.strictEqual(recordOf(s.home).runtime.versions['@countinghouse/ch-local'], NEXT_PATCH);
       assert.deepStrictEqual(io.asked, []);
     } finally {
       await w.close();
       s.done();
     }
+  }
+});
+
+test('upgrade --check names --yes for a newer version nothing holds back', async () => {
+  const s = installedAt(SELF_VERSION);
+  const w = await npmWorld(release(), {version: NEXT_PATCH});
+  try {
+    const io = fakeIo({env: {COUNTINGHOUSE_HOME: s.home}, fetch: realFetch});
+    assert.strictEqual(await asRunning(w, () => upgrade({check: true}, io, w.fromNpm)), 0, io.err);
+    assert.match(io.out, new RegExp(`To install it: \`${cmd(s.home, 'upgrade --yes')}\`, or \`${cmd(s.home, 'upgrade')}\` in your own terminal\\n$`));
+  } finally {
+    await w.close();
+    s.done();
+  }
+});
+
+test('upgrade --yes never takes a newer version an automatic upgrade holds back: a 0.x minor, a major', async () => {
+  for (const [installed, offered, why] of [['0.1.0', undefined, /0\.2\.0 may break what works now/], ['0.2.0', '1.0.0', /1\.0\.0 is a major version/]]) {
+    const s = setup({'@countinghouse/ch-local': installed});
+    const w = await npmWorld(release(), offered ? {version: offered} : {});
+    try {
+      const io = fakeIo({env: {COUNTINGHOUSE_HOME: s.home}, exec: npm(), fetch: realFetch});
+      assert.strictEqual(await upgrade({yes: true}, io, w.fromNpm), 2);
+      assert.match(io.err, /--yes confirms only a newer version that breaks nothing and adds nothing; /);
+      assert.match(io.err, why);
+      assert.strictEqual(recordOf(s.home).runtime.versions['@countinghouse/ch-local'], installed);
+      assert.deepStrictEqual([io.asked, io.execs], [[], []]);
+    } finally {
+      await w.close();
+      s.done();
+    }
+  }
+});
+
+test('with confirmAtTerminal off, a newer version outside a terminal needs no --yes either', async () => {
+  const s = setup({'@countinghouse/ch-local': '0.1.0'});
+  const w = await npmWorld(release());
+  try {
+    require('../lib/settings').setSetting(require('../lib/home').layout({COUNTINGHOUSE_HOME: s.home}), 'confirmAtTerminal', 'off', {by: 'cli', mayLoosen: true, confirmed: 'cli'});
+    const io = fakeIo({env: {COUNTINGHOUSE_HOME: s.home}, exec: npm(), fetch: realFetch});
+    assert.strictEqual(await upgrade({}, io, w.fromNpm), 0, io.err);
+    assert.strictEqual(recordOf(s.home).runtime.versions['@countinghouse/ch-local'], '0.2.0');
+    assert.deepStrictEqual(io.asked, []);
+  } finally {
+    await w.close();
+    s.done();
   }
 });
 
@@ -700,6 +759,7 @@ test('upgrade --check: what upgrade shows, then the install line for the user\'s
     const before = fs.readFileSync(path.join(s.home, 'modules.json'), 'utf8');
     assert.strictEqual(await upgrade({check: true}, io, w.fromNpm), 0, io.err);
     assert.match(io.out, /ch-local 0\.1\.0 -> 0\.2\.0, its provenance checked/);
+    // (a 0.x minor, held back from --yes: a terminal; a patch names --yes, below)
     assert.match(io.out, new RegExp(`To install it, run in your own terminal: \`${cmd(s.home, 'upgrade')}\`\\n$`));
     assert.deepStrictEqual(io.asked, []);
     assert.deepStrictEqual(io.execs, []);

@@ -10,7 +10,7 @@
 //   ch-local add <client>                         writes that entry, and records it
 //   ch-local uninstall [--keep-data]              takes back what install and add wrote
 //   ch-local restart                              the shared runtime takes what is stored; its sessions resume
-//   ch-local upgrade [--check | --auto on|off]    installed and available versions; asks once (--check: never)
+//   ch-local upgrade [--yes | --check | --auto on|off]  installed and available versions; asks once (--check: never)
 //   ch-local session [--home <abs>]               what a client runs: the shared runtime through the shim, or its own
 //   ch-local start --stdio [options]              this session's own runtime with the installed packs
 //   ch-local add-pack <name> --from <dir>         another pack beside the installed ones
@@ -18,7 +18,7 @@
 //   ch-local add-module <dir>                     your own module, asked in your own terminal
 //   ch-local remove-module <name>                 one of your own modules; its data and key kept
 //   ch-local status                               the installed packs, their tools and missing credentials
-//   ch-local rollback [--yes]                     back to the release the last install replaced
+//   ch-local rollback                             back to the release the last install replaced
 //
 // The Node floor is checked before anything else is loaded, with plain
 // require names, so a Node far below it still gets a plain answer.
@@ -36,11 +36,11 @@ const USAGE = `usage: ch-local snippet <${CLIENT_LIST}>
        ch-local add-module <directory of your own module>
        ch-local remove-module <name>
        ch-local status
-       ch-local rollback [--yes]
+       ch-local rollback
        ch-local add <cursor|vscode|codex>
        ch-local uninstall [--keep-data]
        ch-local restart
-       ch-local upgrade [--check | --auto on|off]
+       ch-local upgrade [--yes | --check | --auto on|off]
        ch-local settings [get | set <name> <value> | reset]
        ch-local settings modules [<module>]
        ch-local settings set <module>.<setting> [<value>]

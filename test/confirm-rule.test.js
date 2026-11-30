@@ -53,6 +53,11 @@ test('forward is a newer version by semver precedence; a downgrade, the same ver
   assert.strictEqual(isForward(undefined, '1.2.0'), false);
   assert.strictEqual(upgradeOp('1.0.1', '1.1.0'), 'forward-upgrade');
   assert.strictEqual(upgradeOp('1.1.0', '1.0.1'), 'upgrade-other');
+  // (a newer version an automatic upgrade holds back is not forward: the one place, heldBack)
+  for (const facts of [{major: true}, {breaking: true}, {adds: ['the pack x']}, {identity: ['a new publisher']}]) {
+    assert.strictEqual(upgradeOp('1.0.1', '2.0.0', facts), 'upgrade-other', JSON.stringify(facts));
+  }
+  assert.strictEqual(upgradeOp('1.0.1', '1.0.2', {major: false, breaking: false, adds: [], identity: []}), 'forward-upgrade');
 });
 
 // The gates, through the one rule: a loosening setting from the agent's shell is refused unless the
@@ -105,6 +110,22 @@ test('settingsAt: confirmAtTerminal off counts only as the history records it; a
     setSetting(where, 'confirmAtTerminal', 'off', {by: 'cli', mayLoosen: true, confirmed: 'cli'});
     assert.strictEqual(confirmBy('uninstall', {settings: settingsAt(where)}), 'conversation', 'set by ch-local');
     assert.match(statusLine(where), /are confirmed in conversation too \(confirmAtTerminal is off\)$/);
+    // (an operator's ceiling that forbids it, or can't be trusted, read at each gate: a terminal again,
+    // whenever it came; the runtime's reader stubbed as test/ceiling.test.js does)
+    const ceilingModule = require('../lib/ceiling');
+    const reader = (ceiling) => {
+      ceilingModule.resetForTests();
+      const dir = path.join(where.app, 'node_modules', 'countinghouse', 'lib');
+      fs.mkdirSync(dir, {recursive: true});
+      fs.writeFileSync(path.join(dir, 'settings-ceiling.js'), `module.exports = {readCeiling: () => (${JSON.stringify(ceiling)})};\n`);
+    };
+    reader({state: 'trusted', file: '/etc/countinghouse/ceiling.json', ceiling: {forbid: ['confirmAtTerminal'], conversation: true}});
+    assert.strictEqual(confirmBy('uninstall', {settings: settingsAt(where)}), 'terminal', 'forbidden by the ceiling');
+    reader({state: 'untrusted', file: '/etc/countinghouse/ceiling.json', problem: 'it is writable by others'});
+    assert.strictEqual(confirmBy('uninstall', {settings: settingsAt(where)}), 'terminal', 'a ceiling that can\'t be trusted');
+    reader({state: 'trusted', file: '/etc/countinghouse/ceiling.json', ceiling: {forbid: [], conversation: true}});
+    assert.strictEqual(confirmBy('uninstall', {settings: settingsAt(where)}), 'conversation', 'a ceiling that allows it');
+    ceilingModule.resetForTests();
     fs.writeFileSync(path.join(home, 'settings.json'), '{not json');
     assert.strictEqual(confirmBy('uninstall', {settings: settingsAt(where)}), 'terminal', 'unreadable');
   } finally {

@@ -547,7 +547,10 @@ test('uninstall outside a terminal removes nothing, unless confirmAtTerminal is 
     // (and said: under the refusal, pointing at status)
     assert.match(edited.out + edited.err, /settings\.json says confirmAtTerminal is off, but that wasn't set through ch-local, so it doesn't count; see .*status/);
     assert.ok(!/settings\.json says/.test(piped.out + piped.err), 'not said while the file says on');
-    // (as ch-local sets it, recorded in the history: the client's approval of the command is the yes)
+    // (as ch-local sets it, recorded in the history: the client's approval of the command is the yes;
+    // in a home only this user can change, as install makes it -- an open one is a ceiling that can't be
+    // trusted, so a terminal: lib/confirm-rule.js settingsAt)
+    fs.chmodSync(s.home, 0o700);
     require('../lib/settings').setSetting(require('../lib/home').layout({COUNTINGHOUSE_HOME: s.home}), 'confirmAtTerminal', 'off', {by: 'cli', mayLoosen: true, confirmed: 'cli'});
     const agreed = Object.assign(fakeIo({env: {GITHUB_TOKEN: 'secret-value-123'}, homedir: s.user}), {release: RELEASE});
     assert.strictEqual(await uninstall({}, agreed), 0, agreed.err);

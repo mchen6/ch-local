@@ -150,22 +150,29 @@ says where each gate's change is confirmed: `terminal` or `conversation`.
 
 | Change | `confirmAtTerminal` on (default) | off |
 |---|---|---|
-| upgrade to a newer version (semver precedence, after provenance) | conversation: `upgrade --yes`, or the question at a terminal | the same |
+| upgrade to a newer version (semver precedence, after provenance) that nothing holds back (`heldBack`: not a major, not a 0.x minor or 0.0.x patch, adds nothing, no identity change) | conversation: `upgrade --yes`, or the question at a terminal | the same |
+| upgrade to a newer version held back | terminal | conversation |
 | upgrade to any other version | terminal | conversation |
 | a loosening setting, a loosening reset | terminal | conversation |
 | rollback past a security fix | terminal | conversation |
 | uninstall | terminal | conversation |
 
 - `--yes` is taken by `upgrade` only for a newer version; it never covers
-  another change in the same run. `rollback --yes` still covers a rollback
-  that crosses no security fix, and no longer one that does.
+  another change in the same run. `rollback --yes` is still accepted and no
+  longer does anything: it only ever answered the security-fix question.
+- With `confirmAtTerminal` off, a newer version outside a terminal needs no
+  `--yes` either: the client's approval of the command is the yes, as for
+  every other change the setting moves.
 - Turning `confirmAtTerminal` off is a loosening judged before it applies:
   always at a terminal, and bound by the ceiling. Turning it on is a
   tightening, refused nowhere.
 - `off` counts only as the history records it (`settingsAt`): a
   `settings.json` edited by hand to off, which start only reports, leaves
-  every gate at a terminal. An unknown change or settings that can't be
-  read: a terminal.
+  every gate at a terminal, as does an operator's ceiling that forbids it (or
+  can't be trusted), read at each gate. An unknown change or settings that
+  can't be read: a terminal. This stops accidents, and an edited file
+  passing as the user's choice; it is no barrier to a shell that can write
+  any file in the home.
 
 ## The operator's ceiling
 
