@@ -70,14 +70,13 @@ say so; each release checks them again for what it changes.
 
 ## Upgrades
 
-8. **Automatic upgrades are off by default.**
+8. **Automatic upgrades are on, once told.**
    - How: a clean install with no terminal (stdin not a TTY), then
      `ch-local settings`.
-   - Check: install says "automatic upgrades are off (no terminal to ask)",
-     and `autoUpgrade` is off. At a terminal, install asks once, and a no is
-     kept.
-   - Evidence: `test/upgrade.test.js` (offerAuto), and the hand install's
-     output.
+   - Check: install says "automatic upgrades are on: ..." and how to
+     turn them off, asks nothing, and `autoUpgrade` is on. A stored off is
+     kept, and nothing is said.
+   - Evidence: `test/auto-default.test.js`, and the hand install's output.
 9. **An automatic upgrade waits 72 hours.**
    - How: the tests that pin the wait. Optionally, a hand run against a
      version published inside the window.
