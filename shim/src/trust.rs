@@ -373,7 +373,7 @@ mod windows {
 }
 
 #[cfg(test)]
-mod rule_tests {
+pub(crate) mod rule_tests {
     use super::*;
 
     const ME: &[u8] = &[1, 5, 0, 0, 0, 0, 0, 5, 21, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 0xe9, 3, 0, 0];
@@ -536,9 +536,10 @@ mod rule_tests {
         let user = sid_of(v["user"].as_str().unwrap());
         assert_eq!(user, ME);
         let cases = v["rule"].as_array().unwrap();
-        assert!(cases.len() >= 20);
+        assert_eq!(cases.len(), 26);
         for c in cases {
             let name = c["name"].as_str().unwrap();
+            let expect = expect_of(c);
             let owner = sid_of(c["owner"].as_str().unwrap());
             let given = c["aces"].as_array().unwrap();
             let sids: Vec<Vec<u8>> = given.iter().map(|a| sid_of(a["sid"].as_str().unwrap())).collect();
@@ -564,7 +565,34 @@ mod rule_tests {
                 });
             }
             let got = private_problem("X", &user, &owner, &aces, other, c["dir"].as_bool().unwrap());
-            assert_eq!(got.as_deref(), c["expect"].as_str(), "{name}");
+            assert_eq!(got.as_deref(), expect, "{name}");
+        }
+    }
+
+    // A vector's "expect" is required, a problem's words or null (private): a
+    // case without it, or with anything else there, is a mistake in the table,
+    // never "no problem"
+    pub(crate) fn expect_of(c: &serde_json::Value) -> Option<&str> {
+        match c.get("expect") {
+            Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::String(s)) => Some(s.as_str()),
+            _ => panic!("a vector without \"expect\" (a string or null): {c}"),
+        }
+    }
+
+    #[test]
+    fn a_vector_without_expect_is_refused() {
+        assert_eq!(expect_of(&serde_json::json!({"expect": null})), None);
+        assert_eq!(
+            expect_of(&serde_json::json!({"expect": "is accessible by S-1-1-0"})),
+            Some("is accessible by S-1-1-0")
+        );
+        for bad in [
+            serde_json::json!({"name": "x"}),
+            serde_json::json!({"expected": null}),
+            serde_json::json!({"expect": false}),
+        ] {
+            assert!(std::panic::catch_unwind(|| expect_of(&bad)).is_err(), "{bad}");
         }
     }
 }

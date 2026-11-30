@@ -42,6 +42,19 @@ test('privateProblem: a directory\'s inherit-only allow rule for anyone else fai
   assert.match(String(winAcl.privateProblem('a directory', Object.assign(priv(), {rules: [ace(USER), ace('S-1-1-0', 1179817)]}), {directory: true})), /accessible by S-1-1-0/);
 });
 
+// noDacl (no DACL at all) only chooses a refusal's advice (lib/home.js, the plugin's launch.js): the refusal itself is
+// privateProblem's, from otherAces, whatever noDacl says, missing or odd included
+test('privateProblem: noDacl never decides; a NULL DACL is refused by otherAces whatever noDacl says', () => {
+  const COPIES = [['ch-local', winAcl], ['the plugin', require('../clients/claude-code/bin/win-acl')]];
+  const nullDacl = (noDacl) => ({user: USER, owner: USER, otherAces: true, noDacl, rules: [ace('S-1-1-0', -1, {inherits: true})]});
+  for (const [whose, lib] of COPIES) {
+    for (const noDacl of [true, false, undefined, null, 'yes', 0]) {
+      assert.strictEqual(lib.privateProblem('X', nullDacl(noDacl), {directory: true}), 'X has an access rule other than a plain allow or deny, or its rules could not all be read', `${whose}: ${JSON.stringify(noDacl)}`);
+      assert.strictEqual(lib.privateProblem('X', Object.assign(priv(), {noDacl}), {directory: true}), null, `${whose}: a private ACL, noDacl ${JSON.stringify(noDacl)}`);
+    }
+  }
+});
+
 test('makePrivateDirs and fileAcls take one or more paths, none with a line break', () => {
   assert.throws(() => winAcl.fileAcls([]), /one or more paths/);
   assert.throws(() => winAcl.makePrivateDirs(['C:\\a\nb'], ['C:\\a']), /line break/);

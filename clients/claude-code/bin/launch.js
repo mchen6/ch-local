@@ -169,12 +169,14 @@ function homeProblem(home, launcher, {platform = process.platform, fileAcls = nu
       const change = said && open.some((p) => p.change);
       const who = said ? open.filter((p) => p.change === change).map((p) => p.sid) : [];
       const list = who.length <= 1 ? who.join('') : `${who.slice(0, -1).join(', ')} and ${who[who.length - 1]}`;
-      const lead = !said ? `${why}, ${OPEN}`
+      // (no access list at all, as on a FAT32 or exFAT drive: said plainly, as lib/home.js says it)
+      const lead = a != null && a.noDacl === true ? `${reals[i]} has no access list (as on a FAT32 or exFAT drive), so anyone could change what runs from it`
+        : !said ? `${why}, ${OPEN}`
         : change ? `${reals[i]} can be changed by ${list}, so another account could change what runs from it`
           : `${reals[i]} is readable by ${list}, ${i === 0 ? 'so another account could read what is stored in it, its credentials included' : 'so it is not yours alone'}`;
       // (anyone else able to change it, or what was made in it: it may already have been changed, so the home is moved aside, never
       // repaired, as lib/home.js has it)
-      if (winAcl.foreignChange(a)) return {problem: `${lead}; it may already have been changed: move the home aside and install again`};
+      if (winAcl.foreignChange(a) || (a != null && a.noDacl === true)) return {problem: `${lead}; it may already have been changed: move the home aside and install again`};
       const hint = plain(reals[i], 'win32') ? winAcl.fixHint(reals[i], acls[i], {directory}) : null;
       return {problem: `${lead}; make it a ${directory ? 'folder' : 'file'} only you can ${said ? 'read' : 'change'}${hint != null ? `, in Windows PowerShell (powershell.exe): ${hint.split('\n').map((l) => l.trim()).join(', then ')}` : ''}`};
     }

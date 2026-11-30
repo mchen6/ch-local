@@ -369,6 +369,12 @@ test('launch.js\'s home check on Windows (its ACL check, with ACLs given): a pri
   const [rh, rb, rl] = [h, path.join(h, 'bin'), path.join(h, 'bin', 'ch-local.js')].map((p) => fs.realpathSync.native(p));
   const lines = (p, directory) => fixHint(p, READABLE, {directory}).split('\n').map((l) => l.trim()).join(', then ');
   const said = (acls) => homeProblem(h, path.join(h, 'bin', 'ch-local.js'), {platform: 'win32', fileAcls: () => acls}).problem;
+  // (no access list at all, as on a FAT32 or exFAT drive: said plainly, moved aside, never the lines; with .NET's stand-in
+  // Everyone rule or without it)
+  const NODACL = {user: ME, owner: ME, otherAces: true, noDacl: true, rules: [{sid: 'S-1-1-0', rights: -1, type: 'Allow', inheritOnly: false, inherits: true}]};
+  for (const none of [NODACL, Object.assign({}, NODACL, {rules: []})]) {
+    assert.strictEqual(said([none, PRIVATE, PRIVATE]), `${rh} has no access list (as on a FAT32 or exFAT drive), so anyone could change what runs from it; it may already have been changed: move the home aside and install again`);
+  }
   assert.strictEqual(said([OPEN, PRIVATE, PRIVATE]), `${rh} can be changed by S-1-1-0, so another account could change what runs from it; it may already have been changed: move the home aside and install again`);
   assert.strictEqual(said([READABLE, PRIVATE, PRIVATE]), `${rh} is readable by S-1-1-0, so another account could read what is stored in it, its credentials included; make it a folder only you can read, in Windows PowerShell (powershell.exe): ${lines(rh, true)}`);
   assert.strictEqual(said([PRIVATE, READABLE, PRIVATE]), `${rb} is readable by S-1-1-0, so it is not yours alone; make it a folder only you can read, in Windows PowerShell (powershell.exe): ${lines(rb, true)}`);
