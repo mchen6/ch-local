@@ -205,42 +205,48 @@ test('the smoke test: a no-remote pack installed with --unreleased-pins, started
       assert.strictEqual(await said(), 'MINE', stderr2.slice(-4000));
       assert.strictEqual(JSON.parse(fs.readFileSync(runFile(), 'utf8')).childPid, runtimePid, 'in the same runtime');
 
-      // An own module calling another, then the callee's code changed and added again, with a real runtime (#627's
-      // answers name each module by the directory it runs from): the change is made in place, the caller reaching the
-      // callee's new code in the same runtime, and the swap is not sent again and again.
+      // Two own modules calling a third, then the callee's code changed and added again, with a real runtime (#627's
+      // answers name each module by the directory it runs from): ch-local swaps both callers with it, so its swap
+      // order never meets a kept answer -- both callers reach the callee's new code in the same runtime, no kept line
+      // is said, and the swap is not sent again and again.
       const fixtures = path.join(ROOT, 'test', 'fixtures', 'smoke');
       const callee = path.join(fs.realpathSync.native(work), 'own-callee');
       const caller = path.join(fs.realpathSync.native(work), 'own-caller');
+      const callerTwo = path.join(fs.realpathSync.native(work), 'own-caller-two');
       fs.cpSync(path.join(fixtures, 'own-callee'), callee, {recursive: true});
       fs.cpSync(path.join(fixtures, 'own-caller'), caller, {recursive: true});
-      for (const dir of [callee, caller]) {
+      fs.cpSync(path.join(fixtures, 'own-caller-two'), callerTwo, {recursive: true});
+      for (const dir of [callee, caller, callerTwo]) {
         const r = await addAtTerminal(home, launcher, dir, plain);
         assert.strictEqual(r.status, 0, `${r.stdout}\n${r.stderr}`);
       }
-      const reached = async () => {
-        const r = (await mcp2.request('tools/call', {name: 'caller_which', arguments: {}}, 60000)).result;
+      const reached = async (tool = 'caller_which') => {
+        const r = (await mcp2.request('tools/call', {name: tool, arguments: {}}, 60000)).result;
         return r != null && r.structuredContent != null ? r.structuredContent.reached : JSON.stringify(r).slice(0, 300);
       };
-      const reachesWithin = async (want, ms) => {
+      const reachesWithin = async (want, ms, tool = 'caller_which') => {
         let last = null;
         for (const until = Date.now() + ms; Date.now() < until;) {
-          last = await reached().catch((err) => err.message);
+          last = await reached(tool).catch((err) => err.message);
           if (last === want) return;
           await new Promise((resolve) => setTimeout(resolve, 500));
         }
-        assert.fail(`caller_which says ${last}, not ${want}\n--- stderr ---\n${stderr2.slice(-3000)}`);
+        assert.fail(`${tool} says ${last}, not ${want}\n--- stderr ---\n${stderr2.slice(-3000)}`);
       };
       await reachesWithin('first', 90000);
+      await reachesWithin('first', 90000, 'caller_two_which');
       const handler = path.join(callee, 'handlers', 'calleeService', 'callee_which.js');
       fs.writeFileSync(handler, fs.readFileSync(handler, 'utf8').replace("which: 'first'", "which: 'second'"));
       const calleeAgain = await addAtTerminal(home, launcher, callee, plain);
       assert.strictEqual(calleeAgain.status, 0, `${calleeAgain.stdout}\n${calleeAgain.stderr}`);
       await reachesWithin('second', 90000);
+      await reachesWithin('second', 90000, 'caller_two_which');
       assert.strictEqual(JSON.parse(fs.readFileSync(runFile(), 'utf8')).childPid, runtimePid, 'the callee swapped in the same runtime');
       // (no loop: its unload said a bounded number of times, never once an apply)
       const unloads = stderr2.split('\n').filter((l) => /own-callee unloaded/.test(l)).length;
       assert.ok(unloads <= 2, `own-callee unloaded ${unloads} times\n${stderr2.slice(-3000)}`);
-      assert.ok(!/is also used by own-callee/.test(stderr2), stderr2.slice(-3000));
+      // (no kept line of either form: ch-local's own swap order never meets a kept answer)
+      assert.ok(!/keeps its earlier code/.test(stderr2), stderr2.slice(-3000));
       child.stdin.end();
       const code2 = await Promise.race([exited2, new Promise((resolve) => setTimeout(() => resolve('timeout'), 30000))]);
       assert.notStrictEqual(code2, 'timeout', 'the runtime exits when the client closes stdin');
