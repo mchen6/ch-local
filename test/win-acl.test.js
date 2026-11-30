@@ -13,7 +13,8 @@ const winAcl = require('../lib/win-acl');
 const USER = 'S-1-5-21-1000000000-1000000000-1000000000-1001';
 const FULL = 2032127;
 const ace = (sid, rights = FULL, extra = {}) => Object.assign({sid, rights, type: 'Allow', inheritOnly: false}, extra);
-const priv = () => ({user: USER, owner: USER, otherAces: false, rules: [ace(USER), ace(winAcl.SYSTEM)]});
+// (read by the directory reader, as most cases here are; a file's case says so)
+const priv = () => ({user: USER, owner: USER, otherAces: false, reader: 'directory', rules: [ace(USER), ace(winAcl.SYSTEM)]});
 
 test('the PowerShell it runs names no cmdlet (a lookup rebuilds the module cache, and would load module code)', () => {
   for (const name of ['FILE_ACL_SCRIPT', 'FILE_ACLS_SCRIPT', 'PRIVATE_DIRS_SCRIPT', 'CREATE_SCRIPT', 'NAMES_SCRIPT', 'FILE_ACLS_EACH_SCRIPT']) {
@@ -25,7 +26,7 @@ test('the PowerShell it runs names no cmdlet (a lookup rebuilds the module cache
 test('privateProblem: a directory\'s inherit-only allow rule for anyone else fails; a file\'s is skipped (countinghouse #275)', () => {
   const flows = priv();
   flows.rules.push(ace('S-1-1-0', FULL, {inheritOnly: true}));
-  assert.strictEqual(winAcl.privateProblem('a file', flows), null);
+  assert.strictEqual(winAcl.privateProblem('a file', Object.assign({}, flows, {reader: 'file'})), null);
   assert.match(String(winAcl.privateProblem('a directory', flows, {directory: true})), /inherit-only rule for S-1-1-0/);
   const own = priv();
   own.rules.push(ace(USER, FULL, {inheritOnly: true}), ace('S-1-1-0', 0x100000 | 0x20000 | 0x80, {inheritOnly: true}));
@@ -40,6 +41,47 @@ test('privateProblem: a directory\'s inherit-only allow rule for anyone else fai
   creatorOn.rules.push(ace('S-1-3-0', FULL));
   assert.match(String(winAcl.privateProblem('a directory', creatorOn, {directory: true})), /accessible by S-1-3-0/, 'not as a rule on the directory itself');
   assert.match(String(winAcl.privateProblem('a directory', Object.assign(priv(), {rules: [ace(USER), ace('S-1-1-0', 1179817)]}), {directory: true})), /accessible by S-1-1-0/);
+});
+
+// The reader picks the directory or the file reader by Directory.Exists, apart from the caller's directory: it says which ran,
+// and a reader other than the one the caller judges by is refused, as is a reader not given (fail closed).
+const COPIES = [['ch-local', winAcl], ['the plugin', require('../clients/claude-code/bin/win-acl')]];
+test('privateProblem: the reader that ran must be the one the caller judges by; none given fails closed', () => {
+  for (const [whose, lib] of COPIES) {
+    assert.strictEqual(lib.privateProblem('X', Object.assign(priv(), {reader: 'directory'}), {directory: true}), null, whose);
+    assert.strictEqual(lib.privateProblem('X', Object.assign(priv(), {reader: 'file'})), null, whose);
+    assert.strictEqual(lib.privateProblem('X', Object.assign(priv(), {reader: 'file'}), {directory: true}), 'X was read as a file, not as the folder it should be', whose);
+    assert.strictEqual(lib.privateProblem('X', Object.assign(priv(), {reader: 'directory'})), 'X was read as a folder, not as the file it should be', whose);
+    for (const odd of [undefined, null, '', 'Directory', true]) {
+      for (const directory of [true, false]) {
+        const acl = Object.assign(priv(), {reader: odd});
+        if (odd === undefined) delete acl.reader;
+        assert.strictEqual(lib.privateProblem('X', acl, {directory}), 'X\'s ACL could not be read', `${whose}: ${JSON.stringify(odd)}, directory ${directory}`);
+      }
+    }
+  }
+});
+
+test('on Windows: the reader says which ran, and a folder judged as a file (or a file as a folder) is refused', {skip: process.platform !== 'win32' && 'Windows only'}, () => {
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-wa-')));
+  try {
+    const dir = path.join(home, 'd');
+    const file = path.join(home, 'f');
+    winAcl.makePrivateDirs([dir], [dir]);
+    winAcl.createPrivate(file, 'x');
+    for (const [whose, lib] of COPIES) {
+      const [d, f] = lib.fileAcls([dir, file]);
+      assert.strictEqual(d.reader, 'directory', whose);
+      assert.strictEqual(f.reader, 'file', whose);
+      assert.strictEqual(lib.fileAcl(dir).reader, 'directory', whose);
+      assert.strictEqual(lib.privateProblem(dir, d, {directory: true}), null, `${whose}: ${JSON.stringify(d)}`);
+      assert.strictEqual(lib.privateProblem(file, f), null, `${whose}: ${JSON.stringify(f)}`);
+      assert.strictEqual(lib.privateProblem(dir, d), `${dir} was read as a folder, not as the file it should be`, whose);
+      assert.strictEqual(lib.privateProblem(file, f, {directory: true}), `${file} was read as a file, not as the folder it should be`, whose);
+    }
+  } finally {
+    fs.rmSync(home, {recursive: true, force: true});
+  }
 });
 
 test('makePrivateDirs and fileAcls take one or more paths, none with a line break', () => {

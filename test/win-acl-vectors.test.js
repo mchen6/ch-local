@@ -25,6 +25,8 @@ function asRead(c) {
     user: VECTORS.user,
     owner: c.owner,
     otherAces: c.otherAces || plain.length !== c.aces.length,
+    // (the reader the case's own kind takes: lib/win-acl.js refuses the other one, a check the shim has no need of)
+    reader: c.dir ? 'directory' : 'file',
     rules: plain.map((a) => {
       const f = flags(a.flags);
       return {sid: a.sid, rights: a.mask, type: a.type === 'A' ? 'Allow' : 'Deny', inheritOnly: f.has('IO'),
