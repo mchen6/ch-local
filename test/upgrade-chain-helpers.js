@@ -104,7 +104,7 @@ async function publishRelease({reg, root, code, work, runtimeTgz, io, at, edit =
 
 // A fresh install from the registry, as `npx @countinghouse/ch-local@<v> install --pack smoke` runs it: the published tarball
 // unpacked into a directory of its own, its own install() required from there, then its own offerAuto() as bin/ch-local.js
-// runs it after an install --pack (with no terminal it asks nothing and says so).
+// runs it after an install --pack (a 1.0 release asks at a terminal; this tree gives its notice).
 async function installFromRegistry({selfTgz, work, io, fromNpm}) {
   const dir = path.join(work, `npx-${path.basename(selfTgz, '.tgz')}`);
   fs.mkdirSync(dir, {recursive: true});
@@ -122,8 +122,8 @@ async function installFromRegistry({selfTgz, work, io, fromNpm}) {
 // release document).
 const homeCode = (home) => path.join(home, 'app', 'node_modules', '@countinghouse', 'ch-local');
 // A home's own code, loaded fresh at each call: an upgrade swaps <home>/app in place, so the same paths name another
-// release's code, and Node's require cache would hand back the release loaded before the swap (it did: a leg checked
-// with 1.0.0's code after the upgrade to this tree).
+// release's code, and Node's require cache would hand back the release loaded before the swap (it did: the default-on
+// leg's first run checked with 1.0.0's code after the upgrade to this tree).
 function homeRequire(home, rel) {
   const under = [home, fs.realpathSync.native(home)].map((d) => d + path.sep);
   for (const k of Object.keys(require.cache)) if (under.some((d) => k.startsWith(d))) delete require.cache[k];
@@ -137,6 +137,17 @@ function upgradeFromHome(home, io, fromNpm, opts = {}) {
 // argument by design: the registry and the root reach it here only, in this process)
 function autoApplyFromHome(home, io, fromNpm, now) {
   return homeRequire(home, 'lib/auto-apply').autoApply({io, now, fromNpm});
+}
+
+// start's automatic check, by the home's own installed ch-local, at the clock `now`; the child it would run
+// (`upgrade --apply-auto`) recorded, never run. -> {r, said, runs}
+async function autoCheckFromHome(home, env, now) {
+  const said = [];
+  const runs = [];
+  const io = Object.assign(chainIo(env), {pid: process.pid, exec: async (cmd, args) => { runs.push(args); return {status: 0, stdout: ''}; }});
+  const where = homeRequire(home, 'lib/home').layout(env);
+  const r = await require(path.join(homeCode(home), 'lib', 'auto-upgrade')).autoCheck({where, io, say: (x) => said.push(x), host: 'chain', now});
+  return {r, said, runs};
 }
 
 // The shared path, as scripts/shared-acceptance.js runs it: the shim built from this checkout and put in the home, run by
@@ -185,4 +196,20 @@ function addCredential(tree, {variable = 'SMOKE_EXTRA_TOKEN', url = 'https://api
   return tree;
 }
 
-module.exports = {SELF, chainIo, publishRelease, installFromRegistry, upgradeFromHome, autoApplyFromHome, sharedSession, shim, fromNpmOf, tmpWork, identityFor, addCredential};
+// The runtime's tarball at another version, its package.json's only (npm pack, offline): for a leg that needs a runtime
+// a release gates by its version (lib/auto-default.js AUTO_FLAG_RUNTIME, the first whose settings tool shows
+// --autoUpgrade), from countinghouse master, which has the feature but keeps its last released number until its release
+// bump. -> the new tarball's path
+function runtimeAt(runtimeTgz, version, work) {
+  const dir = path.join(work, `runtime-${version}`);
+  fs.mkdirSync(dir, {recursive: true});
+  const x = spawnSync(h.TAR, ['-x', '-z', '-f', runtimeTgz, '-C', dir], {encoding: 'utf8'});
+  if (x.status !== 0) throw new Error(`the runtime tarball could not be unpacked: ${x.stderr}`);
+  h.setVersion(path.join(dir, 'package'), version);
+  const p = spawnSync(process.execPath, [require('../lib/npm').npmCli(), 'pack', '--pack-destination', dir], {cwd: path.join(dir, 'package'), encoding: 'utf8'});
+  const out = path.join(dir, `countinghouse-${version}.tgz`);
+  if (p.status !== 0 || !fs.existsSync(out)) throw new Error(`the runtime could not be packed at ${version}: ${p.stderr}`);
+  return out;
+}
+
+module.exports = {SELF, chainIo, publishRelease, installFromRegistry, upgradeFromHome, autoApplyFromHome, autoCheckFromHome, sharedSession, shim, fromNpmOf, tmpWork, identityFor, addCredential, runtimeAt};
