@@ -75,11 +75,17 @@ test('the child\'s open sessions\' line after its upgrade line: both said and re
   assert.deepStrictEqual(both.said, [up, OPEN_SESSIONS]);
   const notices = fs.readFileSync(path.join(where.home, 'history.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l))
     .filter((e) => e.by === 'auto-upgrade' && e.change === 'upgrade check').map((e) => e.notice);
-  assert.deepStrictEqual(notices.slice(-2), [up, OPEN_SESSIONS]);
+  // (only the upgrade line is recorded: status replays the last record to a session opened later, which needs the way
+  // back, not advice for sessions open at the upgrade -- the code review's finding 1)
+  assert.strictEqual(notices[notices.length - 1], up);
+  assert.ok(!notices.includes(OPEN_SESSIONS), 'the restart line is said, never recorded');
   const other = await run(where, {status: 0, stdout: `noise\n${up}\n`}, now + 25 * 60 * 60 * 1000);
   assert.deepStrictEqual(other.said, [up], 'one line, as before');
   const alone = await run(where, {status: 0, stdout: `${OPEN_SESSIONS}\n`}, now + 50 * 60 * 60 * 1000);
   assert.deepStrictEqual(alone.said, [OPEN_SESSIONS], 'the last line is said as before');
+  // (the pair only after an upgrade line: a stray line before it is never said -- the code review's finding 2)
+  const stray = await run(where, {status: 0, stdout: `a diagnostic\n${OPEN_SESSIONS}\n`}, now + 75 * 60 * 60 * 1000);
+  assert.deepStrictEqual(stray.said, [OPEN_SESSIONS]);
 });
 
 test('the stamp keeps what the child wrote: lastCheck is merged in, never written over', async () => {

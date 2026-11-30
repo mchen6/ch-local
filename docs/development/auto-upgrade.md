@@ -305,7 +305,10 @@ A pin without all five is refused.
 
 ## Announcements: every outcome
 
-Each outcome is one line, and one `history.jsonl` record. The line is a
+Each outcome is one line, and one `history.jsonl` record. An upgrade that moves the shim is said with a second line after
+it, for the client sessions open then: "client sessions already open may not be able to use countinghouse until they
+restart: restart them, or reconnect countinghouse in each (in Claude Code, /mcp)". That second line is never recorded:
+status replays the last record to a session that opened later, which needs the upgrade line's way back. The line is a
 notice to the client (a session's own runtime, or each session of the
 shared runtime), and is in start's stderr: a session's own runtime's
 reaches the client's log, the shared runtime's the daemon's
@@ -375,8 +378,10 @@ included (as the acceptance run's security review showed). So:
   child, so it trusts nothing its parent decided. It re-reads `autoUpgrade`
   and the operator's ceiling, the overrides above, and the 72-hour wait, and
   stops if any says no.
-- **It prints one line**, the outcome's announcement. The install it runs
-  says nothing of its own: its lines name paths and credentials.
+- **It prints one line**, the outcome's announcement, and after an upgrade
+  line that moved the shim, the open sessions' line. Start's check says that
+  pair only when the second follows an `upgraded ch-local` line. The install
+  it runs says nothing of its own: its lines name paths and credentials.
 - **It never writes `shim.json`.** Its environment is the session's (a
   client config's `PATH`, `HOME`, `TMPDIR`), which the shared daemon would
   give every client. Only an install from the command writes `shim.json`.
