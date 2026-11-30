@@ -129,13 +129,14 @@ One install page per client is in [docs/install](docs/install/README.md).
 
 Some changes weaken what protects you: loosening a guarding setting,
 resetting settings to looser defaults, rolling back past a security fix,
-and uninstalling. ch-local asks for these at a terminal, so an agent can't
-make them for you by itself. If you'd rather confirm them in your
-conversation with the agent (which lets an agent make them for you),
-`ch-local settings set confirmAtTerminal off` (asked at a terminal);
-`ch-local settings set confirmAtTerminal on` turns it back from anywhere. An
-upgrade to a newer version that breaks nothing and adds nothing needs no
-terminal: `ch-local upgrade --yes` confirms it.
+and uninstalling. ch-local asks for these at a terminal rather than in your
+conversation with the agent, so an agent doesn't make them by accident. If
+you'd rather confirm them in your conversation with the agent (which lets
+an agent make them for you), `ch-local settings set confirmAtTerminal off`
+(asked at a terminal); `ch-local settings set confirmAtTerminal on` turns
+it back from anywhere. An upgrade to a newer version that isn't marked as
+breaking and adds no modules needs no terminal: `ch-local upgrade --yes`
+confirms it.
 
 A module that calls a module of another pack needs that pack installed
 first. `install` and `add-pack` check each module against this release's

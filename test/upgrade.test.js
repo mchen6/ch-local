@@ -357,7 +357,7 @@ test('upgrade --yes never takes a newer patch that adds modules, or whose packag
     const io = fakeIo({env: {COUNTINGHOUSE_HOME: s2.home}, exec: npm(NEXT_PATCH), fetch: realFetch});
     assert.strictEqual(await upgrade({yes: true}, io, w2.fromNpm), 2);
     assert.match(io.out, /its identity changes/);
-    assert.match(io.err, /--yes confirms only a newer version that breaks nothing and adds nothing; /);
+    assert.match(io.err, /--yes confirms only a newer version that isn't marked as breaking and adds no modules; /);
     assert.strictEqual(recordOf(s2.home).runtime.versions['@countinghouse/ch-local'], SELF_VERSION);
   } finally {
     await w2.close();
@@ -389,7 +389,7 @@ test('upgrade --yes never takes a newer version an automatic upgrade holds back:
     try {
       const io = fakeIo({env: {COUNTINGHOUSE_HOME: s.home}, exec: npm(), fetch: realFetch});
       assert.strictEqual(await upgrade({yes: true}, io, w.fromNpm), 2);
-      assert.match(io.err, /--yes confirms only a newer version that breaks nothing and adds nothing; /);
+      assert.match(io.err, /--yes confirms only a newer version that isn't marked as breaking and adds no modules; /);
       assert.match(io.err, why);
       assert.strictEqual(recordOf(s.home).runtime.versions['@countinghouse/ch-local'], installed);
       assert.deepStrictEqual([io.asked, io.execs], [[], []]);
