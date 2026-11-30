@@ -232,3 +232,23 @@ test('settings reset: with confirmAtTerminal off, a loosening reset passes from 
     }
   }
 });
+
+// The history scan, from the table shared with countinghouse (the same file there, read for its settings tool, which
+// shows what ch-local applies): each case's lines and whether the off counts
+test('historyCountsOff: the shared table, case by case', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const os = require('node:os');
+  const {historyCountsOff} = require('../lib/confirm-rule');
+  const table = require('./fixtures/confirm-at-terminal-history.json');
+  assert.ok(table.cases.length >= 15);
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-confirm-'));
+  try {
+    for (const c of table.cases) {
+      fs.writeFileSync(path.join(home, 'history.jsonl'), c.lines.map((l) => (typeof l === 'string' ? l : JSON.stringify(l))).join('\n') + (c.lines.length > 0 ? '\n' : ''));
+      assert.strictEqual(historyCountsOff({home}), c.countsOff, c.name);
+    }
+  } finally {
+    fs.rmSync(home, {recursive: true, force: true});
+  }
+});
