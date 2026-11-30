@@ -205,11 +205,21 @@ test('the automatic-upgrade sentences name a home that is not the default, on Wi
 test('the automatic-upgrade setting is on by default, stored on request, and asks the network nothing', async () => {
   const s = setup();
   try {
-    // on by default: storing on from unset loosens nothing, so nothing is asked (from a stored off it is asked:
-    // test/ceiling.test.js, test/auto-default.test.js)
+    // on from unset where automatic upgrades aren't on yet (the person not told, or a runtime that can't show it):
+    // a loosening from off, asked at a terminal, though on is the default (the Fable high review of #241, F3; a stored
+    // off is asked too: test/ceiling.test.js, test/auto-default.test.js)
     const on = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: s.home}, answers: ['y']}), {interactive: true});
     assert.strictEqual(await upgrade({auto: 'on'}, on), 0);
-    assert.deepStrictEqual(on.asked, []);
+    assert.deepStrictEqual(on.asked, ['Loosen autoUpgrade from off to on? This is kept until you change it back. [y/N] ']);
+    // (not at a terminal: refused, nothing stored)
+    const other = setup();
+    try {
+      const no = fakeIo({env: {COUNTINGHOUSE_HOME: other.home}});
+      assert.strictEqual(await upgrade({auto: 'on'}, no), 2);
+      assert.ok(!fs.existsSync(path.join(other.home, 'settings.json')) || JSON.parse(fs.readFileSync(path.join(other.home, 'settings.json'), 'utf8')).values.autoUpgrade === undefined, 'nothing stored');
+    } finally {
+      other.done();
+    }
     assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(s.home, 'settings.json'), 'utf8')), {version: 1, values: {autoUpgrade: true}});
     const where = require('../lib/home').layout({COUNTINGHOUSE_HOME: s.home});
     const command = (args, platform) => require('../lib/command-line').hintCommand(where, args, platform);

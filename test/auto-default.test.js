@@ -25,12 +25,25 @@ const SELF = require('../package.json').version;
 const [MAJ, MIN, PAT] = SELF.split('.').map(Number);
 const TO = `${MAJ}.${MIN}.${PAT + 1}`;
 
+// the home's installed runtime at a version: AUTO_FLAG_RUNTIME's, one whose settings tool shows what start gives it (the
+// default here), or an older one
+function runtimeAt(where, version) {
+  const pj = path.join(where.app, 'node_modules', 'countinghouse', 'package.json');
+  // (the test installs place no runtime package.json: made where there is none)
+  if (!fs.existsSync(pj)) { fs.mkdirSync(path.dirname(pj), {recursive: true}); fs.writeFileSync(pj, JSON.stringify({name: 'countinghouse', version})); return; }
+  const mode = fs.statSync(pj).mode;
+  fs.chmodSync(pj, 0o644);
+  fs.writeFileSync(pj, JSON.stringify({...JSON.parse(fs.readFileSync(pj, 'utf8')), version}));
+  fs.chmodSync(pj, mode);
+}
+
 // a home as an install leaves it, autoUpgrade unset, and the notice not yet given (as a 1.0 home that was never asked)
-async function home() {
+async function home({runtime = require('../lib/auto-default').AUTO_FLAG_RUNTIME} = {}) {
   const h = tmp('ch-home-');
   const r = release();
   assert.strictEqual(await install({pack: 'ci-failure-triage', from: r.from}, fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm()}), r.allow), 0);
   const where = layout({COUNTINGHOUSE_HOME: h});
+  runtimeAt(where, runtime);
   fs.rmSync(path.join(h, 'upgrade-check.json'), {force: true});
   assert.strictEqual(readSettings(where).values.autoUpgrade, undefined, 'unset');
   return {h, where};
@@ -114,7 +127,9 @@ test('the child (upgrade --apply-auto): unset and not told is off; unset and tol
   const w = await npmWorld(release(), {version: TO});
   try {
     const h = tmp('ch-auto-');
-    require('./install-helpers').installedHome(h, ['ci-failure-triage'], {runtime: {'@countinghouse/ch-local': SELF, countinghouse: '8.0.0'}});
+    // (a runtime whose settings tool shows what start gives it: F2's gate open)
+    require('./install-helpers').installedHome(h, ['ci-failure-triage'], {runtime: {'@countinghouse/ch-local': SELF, countinghouse: require('../lib/auto-default').AUTO_FLAG_RUNTIME}});
+    runtimeAt(layout({COUNTINGHOUSE_HOME: h}), require('../lib/auto-default').AUTO_FLAG_RUNTIME);
     fs.writeFileSync(path.join(h, 'settings.json'), JSON.stringify({version: 1, values: {}}));
     const run = () => autoApply({io: fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm(TO)}), now: Date.now(), fromNpm: w.fromNpm});
     assert.strictEqual((await run()).outcome, 'off', 'never told: off, the child never tells');
@@ -241,4 +256,23 @@ test('the start line: the approved words in their order, always within the cut w
   assert.ok(cut.endsWith(`\`${chLocal(far, 'upgrade --auto off')}\``), 'the command whole');
   assert.match(cut, /^automatic upgrades .*…\. To turn them off: /, 'the third form, its explanation cut before the command');
   for (const w of [def, named]) assert.ok([...defaultOnLine(w)].length <= NOTICE_MAX);
+});
+
+// The Fable high review of #241, F2: a runtime older than AUTO_FLAG_RUNTIME shows the file's value, else off, and takes
+// an off with nothing stored as no change; so a home never set stays off there, told nothing, nothing run, until the
+// runtime can show it. A stored on is the person's own, and goes on as before.
+test('a runtime that can\'t show it: a home never set is off, told nothing, nothing run; a stored on still on', async () => {
+  const {autoState, runtimeShowsAuto} = require('../lib/auto-default');
+  const {h, where} = await home({runtime: '8.0.0'});
+  assert.strictEqual(runtimeShowsAuto(where), false);
+  const told = JSON.stringify({defaultOnTold: Date.now() - 60e3});
+  assert.strictEqual(autoState(readSettings(where), JSON.parse(told), {runtimeShows: false}), 'off', 'told, but the runtime can\'t show it: off');
+  const {r, said, runs} = await check(where, Date.now());
+  assert.deepStrictEqual([said, runs.length, r.checked], [[], 0, false], JSON.stringify(said));
+  assert.ok(!fs.existsSync(path.join(h, 'upgrade-check.json')) || JSON.parse(fs.readFileSync(path.join(h, 'upgrade-check.json'), 'utf8')).defaultOnTold === undefined, 'not recorded as told');
+  setSetting(where, 'autoUpgrade', 'on', {by: 'cli', mayLoosen: true});
+  assert.strictEqual(autoState(readSettings(where), null, {runtimeShows: false}), 'on', 'a stored on is the person\'s own');
+  // (the runtime upgraded to one that shows it: a home never set goes as before)
+  runtimeAt(where, require('../lib/auto-default').AUTO_FLAG_RUNTIME);
+  assert.strictEqual(runtimeShowsAuto(where), true);
 });

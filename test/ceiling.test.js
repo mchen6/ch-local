@@ -298,7 +298,7 @@ test('start: says an outside edit and the ceiling\'s clamps, passes the clamped 
 // The runtime shows autoUpgrade as ch-local runs it (countinghouse --autoUpgrade): start passes on only once the
 // person has been told, as lib/auto-default.js autoState decides; never under a development override; and off where the
 // operator's ceiling forbids it, or can't be trusted. One source of truth: ch-local's.
-test('start: passes --autoUpgrade as ch-local runs it -- off until told, on once told or stored on, off under a forbidding ceiling', async () => {
+test('start: passes --autoUpgrade as ch-local runs it -- off until told, on once told or stored on, off under an older runtime, a dev override, a forbidding or untrusted ceiling', async () => {
   const home = tmp('ch-home-');
   const r = release();
   const cmd = () => fakeIo({env: {COUNTINGHOUSE_HOME: home}, exec: npm()});
@@ -318,17 +318,38 @@ test('start: passes --autoUpgrade as ch-local runs it -- off until told, on once
   };
   const told = () => fs.writeFileSync(path.join(home, 'upgrade-check.json'), JSON.stringify({defaultOnTold: Date.now() - 60e3}), {mode: 0o600});
   assert.strictEqual(require('../lib/auto-default').overridden(where, {COUNTINGHOUSE_HOME: home}), null, 'premise: no development override');
+  // (the installed runtime at a version whose settings tool shows what start gives it, then an older one)
+  const runtimeAt = (version) => {
+    const pj = path.join(where.app, 'node_modules', 'countinghouse', 'package.json');
+    // (the test installs place no runtime package.json: made where there is none)
+    if (!fs.existsSync(pj)) { fs.mkdirSync(path.dirname(pj), {recursive: true}); fs.writeFileSync(pj, JSON.stringify({name: 'countinghouse', version})); return; }
+    const mode = fs.statSync(pj).mode;
+    fs.chmodSync(pj, 0o644);
+    fs.writeFileSync(pj, JSON.stringify({...JSON.parse(fs.readFileSync(pj, 'utf8')), version}));
+    fs.chmodSync(pj, mode);
+  };
+  runtimeAt(require('../lib/auto-default').AUTO_FLAG_RUNTIME);
   reader(home, {state: 'none'});
   fs.rmSync(path.join(home, 'upgrade-check.json'), {force: true});
   assert.deepStrictEqual(await go(), ['off'], 'not told yet: off');
   told();
   assert.deepStrictEqual(await go(), ['on'], 'told: on');
   assert.deepStrictEqual(await go({CH_LOCAL_DEV: '1'}), ['off'], 'a development override: off');
+  // (a runtime that can't show it: a home never set stays off, told or not -- F2)
+  runtimeAt('8.0.0');
+  assert.deepStrictEqual(await go(), ['off'], 'an older runtime: off');
+  runtimeAt(require('../lib/auto-default').AUTO_FLAG_RUNTIME);
+  // (an untrusted ceiling: off)
+  reader(home, {state: 'untrusted', file: '/etc/countinghouse/ceiling.json', problem: 'the file is not owned by root'});
+  assert.deepStrictEqual(await go(), ['off'], 'an untrusted ceiling: off');
   reader(home, trusted({forbid: ['autoUpgrade']}));
   assert.deepStrictEqual(await go(), ['off'], 'forbidden by the ceiling: off');
   reader(home, {state: 'none'});
   assert.strictEqual((await run(home, ['settings', 'set', 'autoUpgrade', 'off'], {interactive: false})).code, 0);
   assert.deepStrictEqual(await go(), ['off'], 'stored off: off');
+  // (stored on: on)
+  assert.strictEqual((await run(home, ['settings', 'set', 'autoUpgrade', 'on'], {interactive: true, answers: ['y']})).code, 0);
+  assert.deepStrictEqual(await go(), ['on'], 'stored on: on');
 });
 
 // The runtime's own default never governs under ch-local: start passes the

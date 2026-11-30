@@ -453,12 +453,18 @@ check, the child and install:
 - Settings that can't be read are off, and nothing is said.
 - The operator's ceiling is checked first: forbidden, nothing is said, and
   they are off.
-- The countinghouse runtime's settings tool has its own `autoUpgrade` entry,
-  default off: its default moves with this one, in a countinghouse change of
-  its own, before this ships.
+- The countinghouse runtime's settings tool shows `autoUpgrade` as start
+  passes it (`--autoUpgrade on|off`, from countinghouse 8.1.0): on only where
+  ch-local runs them, never under a development override or a ceiling that
+  forbids them or can't be trusted. A home never set stays off, told
+  nothing, while the installed runtime is older than that
+  (lib/auto-default.js AUTO_FLAG_RUNTIME), since an older one shows the
+  file's value, else off.
 - A bare `install` and `add-pack` say nothing.
-- `ch-local upgrade --auto on|off` stays as it is: on is asked at a terminal
-  as a loosening, off is a tightening.
+- `ch-local upgrade --auto on|off`: on is asked at a terminal as a
+  loosening (from never set too, while automatic upgrades aren't on yet:
+  the person not told, or a runtime that can't show it), off is a
+  tightening.
 
 ## Rollback
 
