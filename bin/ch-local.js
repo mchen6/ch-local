@@ -209,8 +209,8 @@ async function main(argv, io) {
     if (command === 'snippet') return snippetCommand(p.client, io);
     if (command === 'install') {
       const code = await require('../lib/install').install({pack: p.pack, from: p.from, unreleasedPins: p.unreleasedPins}, io);
-      // asked once whether to turn automatic upgrades on (off with no
-      // terminal), and the last line, what to do next (A-firstrun d1): a
+      // the notice, once, that automatic upgrades are on by default
+      // (lib/auto-default.js), and the last line, what to do next (A-firstrun d1): a
       // first install's, never a reinstall's (the medium on the install
       // hints, 10). A reinstall at a terminal still asks for a credential
       // a module is missing, as every install does; with none, it names
