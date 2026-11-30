@@ -1,0 +1,13 @@
+{
+  "name": "own-caller",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Test fixture for ch-local's smoke test: an own module that calls another own module, own-callee.",
+  "license": "Apache-2.0",
+  "countinghouse": {
+    "role": "scenario",
+    "calls": [
+      "own-callee/calleeService.callee_which"
+    ]
+  }
+}

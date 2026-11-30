@@ -16,7 +16,8 @@ const {tarballName} = require('../lib/install');
 const SELF = '@countinghouse/ch-local';
 const hex = (b) => crypto.createHash('sha512').update(b).digest('hex');
 const sri = (b) => `sha512-${crypto.createHash('sha512').update(b).digest('base64')}`;
-const shipped = () => JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'lib', 'release-pins.json'), 'utf8'));
+// (a test release ch-local carries: built on the release base, test/release-base.js)
+const shipped = () => require('./release-base').releaseBase();
 
 // r: install-helpers' release(). version: ch-local's. -> {reg, pinsDoc,
 // fromNpm, close}. edit(doc): changes the release-pins document ch-local

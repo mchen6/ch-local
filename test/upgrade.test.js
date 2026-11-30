@@ -879,7 +879,8 @@ test('upgrade and upgrade --check show the release\'s security marking and its c
 
 test('a release\'s notes: null, or 1 to 8 plain strings of at most 200 characters; release is {security} or {security, notes}', () => {
   const {parseReleasePins} = require('../lib/release-pins');
-  const base = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'lib', 'release-pins.json'), 'utf8'));
+  // (the release base: notes not set, so "may be omitted" tests omission on main and in a release commit alike)
+  const base = require('./release-base').releaseBase();
   const withNotes = (notes) => ({...base, release: {...base.release, notes}});
   for (const ok of [null, ['one'], Array.from({length: 8}, (_, i) => `note ${i}`), ['x'.repeat(200)]]) {
     assert.strictEqual(parseReleasePins(withNotes(ok)).problem, undefined, JSON.stringify(ok));
