@@ -49,10 +49,10 @@ Add it? [y/N]
 
 - `code` is the short hash of the module's files: what you confirm is
   exactly what is copied and loaded.
-- When you add a module again, the next two lines compare it with the copy
-  you added before: which files changed, were added or were removed, and
-  what it can reach that it couldn't before (or no longer can): the modules
-  it calls, its origin, and what it asks for.
+- When you add a module again, two more lines compare it with the copy you
+  added before: which files changed, were added or were removed, and what it
+  can reach that it couldn't before, or no longer can (the modules it calls,
+  its origin and what it asks for).
 - "It calls <module>." names each installed module your tool calls.
   add-module lists the modules your tool calls; it does not list which of
   your keys those modules use. A module your tool calls acts with its own

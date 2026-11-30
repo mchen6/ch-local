@@ -148,6 +148,8 @@ test('an earlier add whose stored copy is no longer whole: the code can\'t be co
   assert.strictEqual(await addModule({dir}, ioWith(home, ['y']), {where}), 0);
   const old = readOwnRecord(where).modules['my-tool'];
   removeCopy(path.join(where.own, 'my-tool', old.tree));
+  // (a new version, the same calls; the same tree would be the same code, copy or not)
+  writeModule(dir, {calls: ['ch-access-github/s.ch_access_github'], version: '1.0.1'});
   const io = ioWith(home, ['y']);
   assert.strictEqual(await addModule({dir}, io, {where}), 0, io.err);
   const lines = linesOf(io.out);
@@ -159,3 +161,44 @@ test('an earlier add whose stored copy is no longer whole: the code can\'t be co
   assert.strictEqual(await addModule({dir}, io2, {where}), 0, io2.err);
   assert.strictEqual(linesOf(io2.out)[2], 'What it calls changed: it now also calls ch-step-redact; it no longer calls ch-access-github. Its origin and permissions can\'t be compared without that copy.');
 });
+
+test('the same tree with its copy gone is still the same code (the hash says so)', async () => {
+  const {base, home, where} = setup();
+  const dir = writeModule(path.join(base, 'work', 'mine'));
+  assert.strictEqual(await addModule({dir}, ioWith(home, ['y']), {where}), 0);
+  removeCopy(path.join(where.own, 'my-tool', readOwnRecord(where).modules['my-tool'].tree));
+  const io = ioWith(home, ['y']);
+  assert.strictEqual(await addModule({dir}, io, {where}), 0, io.err);
+  assert.deepStrictEqual(linesOf(io.out).slice(1, 3), ['The code is the same as the copy you added before.', 'What it can reach is the same as before.']);
+});
+
+test('a remote with no credential is compared too: never "the same" while it reaches somewhere new', async () => {
+  const {base, home, where} = setup();
+  const dir = writeModule(path.join(base, 'work', 'mine'));
+  assert.strictEqual(await addModule({dir}, ioWith(home, ['y']), {where}), 0);
+  writeModule(dir, {remotes: [{name: 'x', url: 'https://plain.invalid/mcp'}]});
+  const io = ioWith(home, ['y']);
+  assert.strictEqual(await addModule({dir}, io, {where}), 0, io.err);
+  assert.strictEqual(linesOf(io.out)[2], 'What it can reach changed: it now reaches https://plain.invalid');
+});
+
+test('a tree that differs only in a folder says so, never "the same code"', async () => {
+  const {base, home, where} = setup();
+  const dir = writeModule(path.join(base, 'work', 'mine'));
+  assert.strictEqual(await addModule({dir}, ioWith(home, ['y']), {where}), 0);
+  fs.mkdirSync(path.join(dir, 'extra'));
+  const io = ioWith(home, ['y']);
+  assert.strictEqual(await addModule({dir}, io, {where}), 0, io.err);
+  assert.match(linesOf(io.out)[1], /: 0 files changed, 1 added, 0 removed: extra\/$/);
+});
+
+test('what it can reach is listed 8 at a time, then how many more', async () => {
+  const {base, home, where} = setup();
+  const dir = writeModule(path.join(base, 'work', 'mine'));
+  assert.strictEqual(await addModule({dir}, ioWith(home, ['y']), {where}), 0);
+  writeModule(dir, {permissions: {env: Array.from({length: 11}, (_, i) => `VAR_${String(i).padStart(2, '0')}`)}});
+  const io = ioWith(home, ['y']);
+  assert.strictEqual(await addModule({dir}, io, {where}), 0, io.err);
+  assert.match(linesOf(io.out)[2], /^What it can reach changed: it now asks for the environment variable VAR_00, .*the environment variable VAR_07, and 3 more$/);
+});
+
