@@ -93,15 +93,24 @@ test('Windows: readPrivateIn refuses a folder whose prefetched ACL has another a
   assert.strictEqual(r.seen.single, 0);
 });
 
-// The folder's refusal says how to make it this user's alone, as the credential store's does (win-acl's fixHint for a directory)
-test('Windows: a folder refused for another account\'s inherit-only rule says how to make it this user\'s alone', () => {
+// A folder another account could change (write for Users, inherit-only too) may already have been changed: never a repair, a
+// reinstall; one refused only for a grant that changes nothing (Users reading) says how to make it this user's alone, as the
+// credential store's does (win-acl's fixHint for a directory)
+test('Windows: a folder another account could change is never repaired; one it can only read says how to make it this user\'s alone', () => {
   const {checkPathWindows} = require('../lib/private-file');
   const {fixHint} = require('../lib/win-acl');
   const dir = tmp('ch-pf-win-');
-  const inheritOnly = {owner: me, user: me, otherAces: false, rules: [{sid: me, type: 'Allow', rights: 2032127}, {sid: 'S-1-5-32-545', type: 'Allow', rights: 0x2, inheritOnly: true}]};
-  const hint = fixHint(dir, inheritOnly, {directory: true});
+  const writes = {owner: me, user: me, otherAces: false, rules: [{sid: me, type: 'Allow', rights: 2032127}, {sid: 'S-1-5-32-545', type: 'Allow', rights: 0x2, inheritOnly: true}]};
+  assert.throws(() => checkPathWindows(dir, true, {privateProblem, fileAcl: () => writes}),
+    (e) => e.code === 'NOT_PRIVATE' && e.message.endsWith('; it may already have been changed: install ch-local again (`npx @countinghouse/ch-local@latest install`), which puts back a checked copy') && !e.message.includes('PowerShell') && /inherit-only rule for S-1-5-32-545/.test(e.message));
+  // (another owner: the same, whatever its rules)
+  const owned = {...writes, owner: 'S-1-5-21-1-2-3-999', rules: [{sid: me, type: 'Allow', rights: 2032127}]};
+  assert.throws(() => checkPathWindows(dir, true, {privateProblem, fileAcl: () => owned}),
+    (e) => e.message.endsWith('; it may already have been changed: move it aside, then install ch-local again (`npx @countinghouse/ch-local@latest install`)') && !e.message.includes('PowerShell'));
+  const reads = {owner: me, user: me, otherAces: false, rules: [{sid: me, type: 'Allow', rights: 2032127}, {sid: 'S-1-5-32-545', type: 'Allow', rights: 0x120089, inheritOnly: true}]};
+  const hint = fixHint(dir, reads, {directory: true});
   assert.ok(hint != null && hint.includes('PurgeAccessRules') && hint.includes('S-1-5-32-545'), hint);
-  assert.throws(() => checkPathWindows(dir, true, {privateProblem, fileAcl: () => inheritOnly}),
+  assert.throws(() => checkPathWindows(dir, true, {privateProblem, fileAcl: () => reads}),
     (e) => e.message.endsWith(`; to make it this user's alone, in Windows PowerShell (powershell.exe):\n  ${hint}`) && /inherit-only rule for S-1-5-32-545/.test(e.message));
 });
 
@@ -112,10 +121,11 @@ test('Windows, for real: the hint clears an inherit-only grant for Users on a fo
   const {execFileSync} = require('node:child_process');
   const dir = tmp('ch-pf-win-real-');
   const icacls = path.win32.join(winAcl.windowsDir(), 'System32', 'icacls.exe');
-  execFileSync(icacls, [dir, '/grant', '*S-1-5-32-545:(OI)(CI)(IO)(W)'], {windowsHide: true});
+  // (a read grant: one that changes nothing, so the folder is repaired, never one another could have changed)
+  execFileSync(icacls, [dir, '/grant', '*S-1-5-32-545:(OI)(CI)(IO)(R)'], {windowsHide: true});
   const before = winAcl.fileAcl(dir);
   assert.ok((before.rules || []).some((r) => r.sid === 'S-1-5-32-545' && r.inheritOnly === true && r.type === 'Allow'), JSON.stringify(before));
-  assert.throws(() => checkPathWindows(dir, true), /not|inherit-only|accessible/);
+  assert.throws(() => checkPathWindows(dir, true), (e) => e.code === 'NOT_PRIVATE' && /inherit-only rule for S-1-5-32-545/.test(e.message));
   const hint = winAcl.fixHint(dir, before, {directory: true});
   assert.ok(hint != null, 'a hint');
   // (run as a person runs it, in Windows PowerShell, with no library timeout: a cold PowerShell on a CI runner takes longer than
@@ -124,4 +134,21 @@ test('Windows, for real: the hint clears an inherit-only grant for Users on a fo
   const after = winAcl.fileAcl(dir);
   assert.strictEqual(winAcl.privateProblem(dir, after, {directory: true}), null, JSON.stringify(after));
   assert.doesNotThrow(() => checkPathWindows(dir, true));
+});
+
+// On Windows itself: a real folder whose rules give Users write (inherit-only) is refused with the install step, never a
+// repair; and the step an install takes for it (win-acl makePrivateDirs, lib/shim-install.js) puts it right
+test('Windows, for real: a folder Users could change says to install again, and what an install does then passes it', {skip: process.platform !== 'win32' && 'Windows only'}, () => {
+  const {checkPathWindows} = require('../lib/private-file');
+  const winAcl = require('../lib/win-acl');
+  const {execFileSync} = require('node:child_process');
+  const dir = tmp('ch-pf-win-changed-');
+  const icacls = path.win32.join(winAcl.windowsDir(), 'System32', 'icacls.exe');
+  execFileSync(icacls, [dir, '/grant', '*S-1-5-32-545:(OI)(CI)(IO)(W)'], {windowsHide: true});
+  assert.throws(() => checkPathWindows(dir, true), (e) => e.code === 'NOT_PRIVATE'
+    && e.message.endsWith('; it may already have been changed: install ch-local again (`npx @countinghouse/ch-local@latest install`), which puts back a checked copy')
+    && !e.message.includes('PowerShell'));
+  const [made] = winAcl.makePrivateDirs([dir], [dir]);
+  assert.strictEqual(winAcl.privateProblem(dir, made, {directory: true}), null, JSON.stringify(made));
+  checkPathWindows(dir, true);
 });
