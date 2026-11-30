@@ -34,9 +34,10 @@ const CLOSING_GRACE: Duration = Duration::from_secs(10);
 /// What a session that lost a record is refused with when the runtime can't
 /// resume it (a daemon death, or a resume refused): a new session can't be
 /// given back a tightening that wasn't kept.
-// (business's words: what happened, then the next step, as
-// SESSION_CANT_FALL_BACK says "restart the session"; "replay" is the shim's)
-const RECORD_LOST: &str = "ch-shim: the runtime couldn't resume this session, and a setting this session tightened couldn't be kept, so the session stops: restart it";
+// (what happened, then the next step, as the runtime's answer for the same
+// cause says it: the vectors' sessionTighteningsLostAnswer.stderr)
+const RECORD_LOST: &str =
+    "ch-shim: a setting this session tightened can no longer be kept, so its requests are refused: start a new session";
 /// What a session holding tightenings is refused with when the runtime tells
 /// it to run its own (`reason`, the op's, cleaned): a runtime of its own
 /// starts at the file's values, so never looser, it stops.
@@ -2243,7 +2244,7 @@ mod tests {
     fn a_session_holding_tightenings_is_refused_in_these_words() {
         assert_eq!(
             RECORD_LOST,
-            "ch-shim: the runtime couldn't resume this session, and a setting this session tightened couldn't be kept, so the session stops: restart it"
+            "ch-shim: a setting this session tightened can no longer be kept, so its requests are refused: start a new session"
         );
         // (and the wire vector's stderr for it, as the vectors are the contract)
         let v: Value = serde_json::from_str(include_str!("../tests/vectors/contract-2.json")).unwrap();
