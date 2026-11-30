@@ -128,7 +128,9 @@ test('foreignChange and fixHint: a malformed reading means move aside, never rep
 });
 
 // The NULL DACL match is anchored to the DACL itself: NO_ACCESS_CONTROL as text inside a conditional ACE's expression
-// is no NULL DACL (the pattern taken from the script and run as PowerShell's -match runs it: case-insensitive)
+// is no NULL DACL (the pattern taken from the script and run as PowerShell's -match runs it: case-insensitive). The
+// pattern must keep to syntax JavaScript and .NET read alike (no inline options, named groups or \p classes), and no '
+// inside it, for this to stand for the Windows reader.
 test('noDacl: NO_ACCESS_CONTROL counts only as the DACL itself, never inside a conditional ACE', () => {
   for (const [whose, lib] of [['ch-local', winAcl], ['the plugin', require('../clients/claude-code/bin/win-acl')]]) {
     const line = lib.ACL_FN.find((l) => l.includes('$nodacl = '));
