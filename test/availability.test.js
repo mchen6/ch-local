@@ -271,8 +271,8 @@ test('optional calls: a part without its credential, reached only optionally, lo
   assert.deepStrictEqual(av.units.map((u) => u.name), [A]);
   assert.deepStrictEqual(av.units[0].modules, {[A]: '1.0.0', [X]: '1.0.0'}, 'the part stays in the closure: loaded, its remote disabled by the runtime');
   assert.deepStrictEqual([...av.withoutCredential.keys()], [X]);
-  assert.deepStrictEqual(Object.keys(av.withoutCredential.get(X)).sort(), ['command', 'loses', 'reason']);
-  assert.strictEqual(av.withoutCredential.get(X).loses, 'some answers are less complete');
+  assert.deepStrictEqual(Object.keys(av.withoutCredential.get(X)).sort(), ['command', 'losesBy', 'reason']);
+  assert.deepStrictEqual(av.withoutCredential.get(X).losesBy, {[A]: 'some answers are less complete'});
   assert.match(av.withoutCredential.get(X).command, /credentials add ch-step-x/);
   assert.strictEqual(av.unavailable.size, 0);
   // (set up but refused -- the ceiling -- fails the caller, as a declared callee does)
@@ -308,4 +308,62 @@ test('optional calls: what the pack loses is said for each optional call; one no
     assert.deepStrictEqual(r.units, [], JSON.stringify(without));
     assert.match(r.unavailable.get(A).reason, problem, JSON.stringify(without));
   }
+});
+
+// /code-review medium on the optional-calls change, findings 1 to 4 and three nits
+test('optional calls: a credential added while running (state new) keeps the part waived until a restart, never unloading its pack', () => {
+  const {where, record} = home({packs: {a: PACKS.a}, calls: {[A]: ['scenario', ['ch-step-x/s.go'], ['ch-step-x/s.go']]}});
+  const added = {...NONE, credential: (m) => (m === X ? {state: 'new', reason: 'restart your client to load it'} : null)};
+  const av = availability(where, record, {release: releaseOf({a: PACKS.a}), seams: added});
+  assert.deepStrictEqual(av.units.map((u) => u.name), [A]);
+  assert.ok(av.withoutCredential.has(X));
+  // (removed or changed while running still fails the caller: only no credential, or one not yet loaded, is waived)
+  for (const state of ['removed', 'changed']) {
+    const r = availability(where, record, {release: releaseOf({a: PACKS.a}), seams: {...NONE, credential: (m) => (m === X ? {state, reason: 'it changed'} : null)}});
+    assert.deepStrictEqual(r.units, [], state);
+  }
+});
+
+test('optional calls: a module called both optionally and not is refused, naming the call left out', () => {
+  const {where, record} = home({packs: {a: PACKS.a}, calls: {[A]: ['scenario', ['ch-step-x/s.go', 'ch-step-x/t.go'], ['ch-step-x/s.go']]}});
+  const noCred = {...NONE, credential: (m) => (m === X ? {state: 'none', reason: 'it needs a credential'} : null)};
+  const r = availability(where, record, {release: releaseOf({a: PACKS.a}), seams: noCred});
+  assert.deepStrictEqual(r.units, []);
+  assert.match(r.unavailable.get(A).reason, /countinghouse\.optionalCalls lists ch-step-x\/s\.go but not ch-step-x\/t\.go/);
+  assert.strictEqual(r.withoutCredential.size, 0);
+});
+
+test('optional calls: each pack says its own phrase for a part two packs call optionally', () => {
+  const {optionalLines} = require('../lib/packs-command');
+  const {where, record} = home({calls: {[A]: ['scenario', ['ch-step-x/s.go'], ['ch-step-x/s.go'], {'ch-step-x': 'no run is read'}],
+    [B]: ['scenario', ['ch-step-x/s.go', 'ch-step-y/s.go'], ['ch-step-x/s.go'], {'ch-step-x': 'commits are not checked'}]}});
+  const noCred = {...NONE, credential: (m) => (m === X ? {state: 'none', reason: 'it needs a credential'} : null)};
+  const av = availability(where, record, {release: releaseOf(PACKS), seams: noCred});
+  assert.deepStrictEqual(av.units.map((u) => u.name).sort(), [A, B].sort());
+  assert.match(optionalLines(av, A).join('\n'), /so no run is read/);
+  assert.match(optionalLines(av, B).join('\n'), /so commits are not checked/);
+  assert.doesNotMatch(optionalLines(av, B).join('\n'), /no run is read/);
+});
+
+test('optional calls: a caller that will not load (turned off) does not take the waiver from another pack', () => {
+  const {where, record} = home({calls: {[A]: ['scenario', ['ch-step-x/s.go'], ['ch-step-x/s.go']]}});
+  const seams = {...NONE, off: (m) => (m === B ? 'it is turned off' : null), credential: (m) => (m === X ? {state: 'none', reason: 'it needs a credential'} : null)};
+  const av = availability(where, record, {release: releaseOf(PACKS), seams});
+  assert.deepStrictEqual(av.units.map((u) => u.name), [A], 'b is off, so only a calls x: optionally');
+  assert.ok(av.withoutCredential.has(X));
+});
+
+test('optional calls: a phrase with a format or separator character is refused; an empty list asks for no phrase', () => {
+  for (const ch of ['\u202e', '\u2028', '\u200b']) {
+    const {where, record} = home({packs: {a: PACKS.a}, calls: {[A]: ['scenario', ['ch-step-x/s.go'], ['ch-step-x/s.go'], {'ch-step-x': `less ${ch}x`}]}});
+    const r = availability(where, record, {release: releaseOf({a: PACKS.a}), seams: NONE});
+    assert.deepStrictEqual(r.units, [], JSON.stringify(ch));
+  }
+  const dir = tmp('ch-avail-');
+  const where = layout({COUNTINGHOUSE_HOME: dir});
+  storeModule(dir, A, '1.0.0', {countinghouse: {role: 'scenario', calls: ['ch-step-x/s.go'], optionalCalls: []}});
+  storeModule(dir, X, '1.0.0', {countinghouse: {role: 'part', calls: []}});
+  const record = writeHome(dir, {a: PACKS.a}, {});
+  const r = availability(where, record, {release: releaseOf({a: PACKS.a}), seams: NONE});
+  assert.deepStrictEqual(r.units.map((u) => u.name), [A], 'an empty optionalCalls marks nothing optional, and needs no optionalWithout');
 });

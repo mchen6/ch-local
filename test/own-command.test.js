@@ -381,7 +381,12 @@ test('an own module that marks calls optional is refused, before the question', 
   fs.writeFileSync(pj, JSON.stringify({...pkg, countinghouse: {...pkg.countinghouse, calls: ['ch-access-github/githubService.listRuns'], optionalCalls: ['ch-access-github/githubService.listRuns'], optionalWithout: {'ch-access-github': 'x'}}}));
   const io = ioWith(home, ['y']);
   assert.strictEqual(await addModule({dir}, io, {where}), 2);
-  assert.match(io.err, /my-tool marks calls optional \(countinghouse\.optionalCalls\), which your own modules can't do yet: remove that list, then add it again\./);
+  assert.match(io.err, /my-tool marks calls optional \(countinghouse\.optionalCalls and countinghouse\.optionalWithout\), which your own modules can't do yet: remove both, then add it again\./);
   assert.deepStrictEqual(io.asked || [], [], 'nothing asked');
   assert.ok(!fs.existsSync(where.own) || fs.readdirSync(where.own).length === 0, 'nothing copied');
+  // (only the phrases, no list: the refusal names that key, never one the module doesn't have -- the medium's nit)
+  fs.writeFileSync(pj, JSON.stringify({...pkg, countinghouse: {...pkg.countinghouse, optionalWithout: {}}}));
+  const io2 = ioWith(home, ['y']);
+  assert.strictEqual(await addModule({dir}, io2, {where}), 2);
+  assert.match(io2.err, /my-tool marks calls optional \(countinghouse\.optionalWithout\), which your own modules can't do yet: remove it, then add it again\./);
 });
