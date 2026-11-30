@@ -321,6 +321,8 @@ async function main(argv, io) {
       if (p.applyAuto) {
         const r = await require('../lib/auto-apply').autoApply({io});
         if (r.line != null) io.stdout.write(`${r.line}\n`);
+        // (the open sessions' line, after it: start's check says it too -- lib/auto-upgrade.js)
+        for (const l of r.after || []) io.stdout.write(`${l}\n`);
         return 0;
       }
       return await require('../lib/upgrade').upgrade({auto: p.auto, check: p.check, yes: p.yes}, io);

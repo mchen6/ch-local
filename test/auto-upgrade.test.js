@@ -63,6 +63,25 @@ test('on: the child runs as `ch-local upgrade --apply-auto`, with the allowliste
   assert.strictEqual((await run(where, undefined, now + 25 * 60 * 60 * 1000)).r.checked, true);
 });
 
+// the child's second line, only the open sessions' line after an upgrade line (Matt's (a), 11-30): both said, in order,
+// each recorded; any other second-to-last line stays unsaid, as before
+test('the child\'s open sessions\' line after its upgrade line: both said and recorded, in order; nothing else extra', async () => {
+  const {OPEN_SESSIONS} = require('../lib/shim-install');
+  const {where} = await home();
+  setSetting(where, 'autoUpgrade', 'on', {by: 'cli', mayLoosen: true});
+  const now = Date.now();
+  const up = 'upgraded ch-local 0.2.0 -> 0.3.0; ch-local rollback undoes it';
+  const both = await run(where, {status: 0, stdout: `${up}\n${OPEN_SESSIONS}\n`}, now);
+  assert.deepStrictEqual(both.said, [up, OPEN_SESSIONS]);
+  const notices = fs.readFileSync(path.join(where.home, 'history.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+    .filter((e) => e.by === 'auto-upgrade' && e.change === 'upgrade check').map((e) => e.notice);
+  assert.deepStrictEqual(notices.slice(-2), [up, OPEN_SESSIONS]);
+  const other = await run(where, {status: 0, stdout: `noise\n${up}\n`}, now + 25 * 60 * 60 * 1000);
+  assert.deepStrictEqual(other.said, [up], 'one line, as before');
+  const alone = await run(where, {status: 0, stdout: `${OPEN_SESSIONS}\n`}, now + 50 * 60 * 60 * 1000);
+  assert.deepStrictEqual(alone.said, [OPEN_SESSIONS], 'the last line is said as before');
+});
+
 test('the stamp keeps what the child wrote: lastCheck is merged in, never written over', async () => {
   const {where} = await home();
   setSetting(where, 'autoUpgrade', 'on', {by: 'cli', mayLoosen: true});
