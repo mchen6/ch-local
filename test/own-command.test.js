@@ -370,3 +370,18 @@ test('an own name that is an installed module\'s short name is refused', async (
   assert.match(io.err, /ch-step-redact is the short name of @countinghouse\/ch-step-redact here: give your module another name in its package\.json\./);
   assert.deepStrictEqual(io.asked, []);
 });
+
+// Optional calls are for packs only for now (the Reviewer's ruling 3): add-module refuses an own module that marks calls
+// optional, in business's words, before anything is asked or copied.
+test('an own module that marks calls optional is refused, before the question', async () => {
+  const {base, home, where} = setup();
+  const dir = writeModule(path.join(base, 'work', 'mine'));
+  const pj = path.join(dir, 'package.json');
+  const pkg = JSON.parse(fs.readFileSync(pj, 'utf8'));
+  fs.writeFileSync(pj, JSON.stringify({...pkg, countinghouse: {...pkg.countinghouse, calls: ['ch-access-github/githubService.listRuns'], optionalCalls: ['ch-access-github/githubService.listRuns'], optionalWithout: {'ch-access-github': 'x'}}}));
+  const io = ioWith(home, ['y']);
+  assert.strictEqual(await addModule({dir}, io, {where}), 2);
+  assert.match(io.err, /my-tool marks calls optional \(countinghouse\.optionalCalls\), which your own modules can't do yet: remove that list, then add it again\./);
+  assert.deepStrictEqual(io.asked || [], [], 'nothing asked');
+  assert.ok(!fs.existsSync(where.own) || fs.readdirSync(where.own).length === 0, 'nothing copied');
+});
