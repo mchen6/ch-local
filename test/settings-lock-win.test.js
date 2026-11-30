@@ -16,7 +16,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const {tmp} = require('./fake-io');
-const {withSettingsLock} = require('../lib/settings');
+const {withSettingsLock, settingsLockBusy} = require('../lib/settings');
 
 const refused = (code, p, dest = undefined) => Object.assign(new Error(`${code}: operation not permitted, '${p}'${dest != null ? ` -> '${dest}'` : ''}`), dest != null ? {code, path: p, dest} : {code, path: p});
 const clock = () => {
@@ -115,6 +115,38 @@ test('a stale lock that cannot be removed: the wait ends at its deadline, SETTIN
   assert.throws(() => withSettingsLock(where, () => 0, {platform: 'linux', now: c.now, sleep: c.sleep}), {code: 'SETTINGS_BUSY'});
   assert.ok(removes > 0, 'the stale lock was tried');
   assert.ok(c.t >= 5000 && c.t < 6000, `${c.t}`);
+});
+
+// start's recheck (lib/in-place.js, 250 ms): a wait of 0 meeting a name being deleted is the lock busy, not an error, as
+// SETTINGS_BUSY is: settingsLockBusy says so (its code and words as before); a link refused elsewhere, an error at once, is not
+test('settingsLockBusy: win32 with a wait of 0 meeting a name being deleted is busy, as a held lock is; EPERM elsewhere is not', (t) => {
+  const {where, lock} = setup();
+  const real = fs.linkSync;
+  t.mock.method(fs, 'linkSync', (a, b) => { if (b === lock) throw refused('EPERM', a, b); return real(a, b); });
+  const thrown = (platform, waitMs) => { const c = clock(); try { withSettingsLock(where, () => 0, {platform, waitMs, now: c.now, sleep: c.sleep}); } catch (e) { return e; } return null; };
+  const pending = thrown('win32', 0);
+  assert.ok(pending != null && pending.code === 'EPERM' && pending.message === `EPERM: the settings lock ${lock} could not be taken`, pending && pending.message);
+  assert.strictEqual(settingsLockBusy(pending), true, 'the pending name: busy, start rechecks');
+  const linux = thrown('linux', 5000);
+  assert.ok(linux != null && linux.code === 'EPERM');
+  assert.strictEqual(settingsLockBusy(linux), false, 'elsewhere: an error at once, never a busy lock');
+  t.mock.restoreAll();
+  fs.writeFileSync(lock, JSON.stringify({pid: process.pid, at: 'held'}));
+  assert.strictEqual(settingsLockBusy(thrown('linux', 0)), true, 'SETTINGS_BUSY');
+  assert.strictEqual(settingsLockBusy(null), false);
+});
+
+test('settingsLockBusy: win32 with a wait of 0, a stat refused on a name being deleted is busy too (the same marker)', (t) => {
+  const {where, lock} = setup();
+  const real = fs.linkSync;
+  t.mock.method(fs, 'linkSync', (x, y) => { if (y === lock) throw Object.assign(new Error('EEXIST'), {code: 'EEXIST'}); return real(x, y); });
+  const realStat = fs.statSync;
+  t.mock.method(fs, 'statSync', (p, o) => { if (p === lock) throw refused('EPERM', p); return realStat(p, o); });
+  const c = clock();
+  let e = null;
+  try { withSettingsLock(where, () => 0, {platform: 'win32', waitMs: 0, now: c.now, sleep: c.sleep}); } catch (err) { e = err; }
+  assert.ok(e != null && e.code === 'EPERM' && e.lockPending === true, e && e.message);
+  assert.strictEqual(settingsLockBusy(e), true);
 });
 
 test('a stat that fails otherwise (not a release, not a pending name) is that error at once', (t) => {
