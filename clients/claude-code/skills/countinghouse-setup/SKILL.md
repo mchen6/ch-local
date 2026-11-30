@@ -52,7 +52,7 @@ Call `countinghouse_overview` and answer from it alone, in at most ten lines: wh
 
 ## 7. "How do I design a composite scenario?"
 
-Answer only from what this release has: a composite scenario is a module whose tool calls other modules' tools through `ctx.call`; https://github.com/mchen6/countinghouse/blob/master/docs/module-development.md and https://github.com/mchen6/countinghouse/blob/master/docs/composite-tools.md describe how to write one. Leave out metering and billing, even where composite-tools.md describes them. Do not promise anything these docs do not describe.
+Answer only from what this release has: a composite scenario is a module whose tool calls other modules' tools through `ctx.call`; https://github.com/mchen6/countinghouse/blob/v8.0.0/docs/module-development.md and https://github.com/mchen6/countinghouse/blob/v8.0.0/docs/composite-tools.md describe how to write one. Leave out metering and billing, even where composite-tools.md describes them. Do not promise anything these docs do not describe.
 
 ## 8. "Is there an update?"
 
