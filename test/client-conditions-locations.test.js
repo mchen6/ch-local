@@ -191,7 +191,9 @@ test('#22 re-check 2: front matter as broadly as any parser takes it: an opening
 test('front matter: an escape that spells no letter is read; one that can spell or join a word is unreadable', () => {
   const at = (w) => path.join(w.project, '.claude', 'skills', 's', 'SKILL.md');
   for (const text of ['---\nname: s\ndescription: "Use it when the user says \\"open the file\\""\n---\nbody\n',
-    '---\ndescription: "a tab\\there, a slash \\/, a backslash \\\\, a newline\\n, NEL \\N, NBSP \\_, nul \\0"\n---\n']) {
+    '---\ndescription: "a tab\\there, a slash \\/, a backslash \\\\, a newline\\n, NEL \\N, NBSP \\_, nul \\0"\n---\n',
+    // (pairs taken left to right: an escaped backslash, then a letter, is read)
+    '---\ndescription: "a \\\\d and a \\\\x45"\n---\n']) {
     const w = makeWorld();
     w.write(at(w), text);
     assert.strictEqual(clientConditions(w.args()).mayElicit, true, JSON.stringify(text));
@@ -203,8 +205,10 @@ test('front matter: an escape that spells no letter is read; one that can spell 
     '---\nhooks:\n  "Elic\\\u0085itation": []\n---\n', '---\nhooks:\n  "Elic\\\u2028itation": []\n---\n', '---\nhooks:\n  "Elic\\\u2029itation": []\n---\n',
     // (known refusals of a backslash that means nothing: read on the raw text, it can only refuse more)
     '---\ndescription: Files under C:\\Users\\me\n---\n',
-    // (an escaped backslash before x is refused too: read on the raw text, so it can only refuse more)
-    '---\nhooks:\n  "a\\\\x45": []\n---\n']) {
+    // (one YAML does not know: whatever a client's parser makes of it, unreadable -- "E\licitation" may read as the event)
+    '---\nhooks:\n  "E\\licitation": []\n---\n', '---\ndescription: "a \\d"\n---\n',
+    // (a backslash at the very end)
+    '---\ndescription: "a\\']) {
     const w = makeWorld();
     w.write(at(w), text);
     no(w);
