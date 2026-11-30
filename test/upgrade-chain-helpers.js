@@ -206,7 +206,7 @@ function runtimeAt(runtimeTgz, version, work) {
   const x = spawnSync(h.TAR, ['-x', '-z', '-f', runtimeTgz, '-C', dir], {encoding: 'utf8'});
   if (x.status !== 0) throw new Error(`the runtime tarball could not be unpacked: ${x.stderr}`);
   h.setVersion(path.join(dir, 'package'), version);
-  const p = spawnSync(process.execPath, [require('../lib/npm').npmCli(), 'pack', '--pack-destination', dir], {cwd: path.join(dir, 'package'), encoding: 'utf8'});
+  const p = spawnSync(process.execPath, [require('../lib/npm').npmCli(), 'pack', '--ignore-scripts', '--offline', '--pack-destination', dir], {cwd: path.join(dir, 'package'), encoding: 'utf8'});
   const out = path.join(dir, `countinghouse-${version}.tgz`);
   if (p.status !== 0 || !fs.existsSync(out)) throw new Error(`the runtime could not be packed at ${version}: ${p.stderr}`);
   return out;
