@@ -1,5 +1,6 @@
 'use strict';
 require('./tmp-dirs');
+const {readAs} = require('./win-acl-reader');
 // C4, the shim's Node side (countinghouse's shared-runtime design, #236,
 // sections 5, 6 and 10): shim.json as install writes it, each client's entry
 // naming the native shim with --home (or the per-session mode where there is
@@ -178,7 +179,7 @@ test('on Windows the installed shim is used only when its directory and file pas
     const run = (acls) => shimFor({home, platform: 'win32', locate: () => ({status: 'found', path: 'C:\\x\\ch-shim.exe'}), acl: {privateProblem, fileAcl: (p) => {
       const a = p === realHome ? (acls.home !== undefined ? acls.home : mine) : acls[p === bin ? 'file' : 'dir'];
       if (a instanceof Error) throw a;
-      return a;
+      return readAs(p, a);
     }}});
     assert.deepStrictEqual(run({dir: mine, file: mine}), {shim: bin, note: null}, 'both private: used');
     let r = run({dir: open, file: mine});

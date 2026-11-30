@@ -10,7 +10,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const {home, defaultHome, homeOpenProblem, openHomeLine} = require('../lib/home');
+const {home, defaultHome, homeOpenProblem, openHomeLine, homeOwnershipProblem} = require('../lib/home');
 
 const homedir = () => 'C:\\Users\\dev';
 
@@ -44,7 +44,7 @@ test('"is this the default home" follows the default, on Windows too', () => {
 
 // an ACL as lib/win-acl.js fileAcl reads it: the current user owns it; more allow rules, named as Windows resolves them
 const USER = 'S-1-5-21-1-2-3-1001';
-const aclWith = (...more) => ({user: USER, owner: USER, otherAces: false, rules: [{sid: USER, name: 'MACHINE\\dev', rights: 0x1f01ff, type: 'Allow', inheritOnly: false}, ...more]});
+const aclWith = (...more) => ({user: USER, owner: USER, otherAces: false, reader: 'directory', rules: [{sid: USER, name: 'MACHINE\\dev', rights: 0x1f01ff, type: 'Allow', inheritOnly: false}, ...more]});
 const READ = 0x1200a9;     // ReadAndExecute, (RX)
 const MODIFY = 0x1301bf;   // Modify, (M)
 const rule = (sid, name, rights) => ({sid, name, rights, type: 'Allow', inheritOnly: false});
@@ -288,10 +288,28 @@ test('a principal Windows cannot name is said by its SID', () => withHome((h) =>
 }));
 
 test('the other refusals keep their words (an owner, an inherit-only rule)', () => withHome((h) => {
-  const acl = {user: USER, owner: 'S-1-5-21-1-2-3-1002', otherAces: false, rules: []};
+  const acl = {user: USER, owner: 'S-1-5-21-1-2-3-1002', otherAces: false, reader: 'directory', rules: []};
   const p = homeOpenProblem(h, {platform: 'win32', fileAcl: () => acl, env: ENV});
   assert.match(p.why, /^it is owned by S-1-5-21-1-2-3-1002/);
   assert.strictEqual(p.consequence, undefined);
+}));
+
+// A home read by the file reader (a folder at the stat, a file at the read: what a swap looks like) is refused as one that may
+// already have been changed: moved aside, never the icacls lines; the home check that only says why passes the line on bare
+test('a home read as a file is refused with the move-aside advice, never the icacls lines', () => withHome((h) => {
+  const asFile = () => Object.assign(aclWith(rule('S-1-5-32-545', 'BUILTIN\\Users', READ)), {reader: 'file'});
+  const p = homeOpenProblem(h, {platform: 'win32', fileAcl: asFile, env: ENV, principalNames: namesOf([])});
+  assert.strictEqual(p.why, 'it was read as a file, not as the folder it should be', JSON.stringify(p));
+  assert.strictEqual(p.fix, MOVE);
+  assert.strictEqual(p.final, true);
+  assert.ok(!/icacls|powershell/i.test(JSON.stringify(p)), JSON.stringify(p));
+  assert.strictEqual(openHomeLine(h, {platform: 'win32', fileAcl: asFile, env: ENV, principalNames: namesOf([])}), `${h} was read as a file, not as the folder it should be; ${MOVE}`);
+  assert.strictEqual(homeOwnershipProblem(h, 'win32', {fileAcl: asFile}), 'it was read as a file, not as the folder it should be');
+  // (read as a file with no access list as well: the kind change is said, before the no-access-list line)
+  const both = () => Object.assign(asFile(), {otherAces: true, noDacl: true});
+  assert.strictEqual(openHomeLine(h, {platform: 'win32', fileAcl: both, env: ENV, principalNames: namesOf([])}), `${h} was read as a file, not as the folder it should be; ${MOVE}`);
+  // (install's own form of the line: no consequence, the move-aside advice final)
+  assert.strictEqual(require('../lib/install').unsafeHomeLine(h, 'win32', {fileAcl: asFile, principalNames: namesOf([])}), `this home was read as a file, not as the folder it should be; ${MOVE}`);
 }));
 
 // A NULL DACL (no DACL: everyone has every right; what FAT32 and exFAT report), as win-acl.js's reader reads a folder's
@@ -300,7 +318,7 @@ test('the other refusals keep their words (an owner, an inherit-only rule)', () 
 // inheriting. Said plainly (business's words), and the refusal is the move-aside one: a folder anyone could write may
 // already have been changed, and icacls can't put ACLs on a volume that has none
 test('a home with a NULL DACL is refused with the move-aside advice, never the icacls lines', () => withHome((h) => {
-  const nullDacl = () => ({user: USER, owner: USER, otherAces: true, noDacl: true, rules: [{sid: 'S-1-1-0', rights: -1, type: 'Allow', inheritOnly: false, inherits: true}]});
+  const nullDacl = () => ({user: USER, owner: USER, otherAces: true, noDacl: true, reader: 'directory', rules: [{sid: 'S-1-1-0', rights: -1, type: 'Allow', inheritOnly: false, inherits: true}]});
   const p = homeOpenProblem(h, {platform: 'win32', fileAcl: nullDacl, env: ENV, principalNames: namesOf([])});
   assert.ok(p != null);
   assert.strictEqual(p.why, 'it has no access list (as on a FAT32 or exFAT drive)', JSON.stringify(p));
