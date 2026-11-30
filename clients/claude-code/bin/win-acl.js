@@ -1,9 +1,15 @@
 'use strict';
 // Copied from countinghouse lib/win-acl.js at master c274f2f3 (2026-11-15),
-// with countinghouse #275's fileAcls and privateProblem's directory option,
-// unchanged but for powershellPath, which is exported here, and
-// makePrivateDirs, prefetch, FILE_ACLS_EACH_SCRIPT and runCount, which are
-// ch-local's own (cold-start part 3); keep the two copies in step.
+// with countinghouse #275's fileAcls and privateProblem's directory option.
+// ch-local's own since: powershellPath, which is exported here;
+// makePrivateDirs, prefetch, FILE_ACLS_EACH_SCRIPT and runCount (cold-start
+// part 3); and the rule as the shim's trust.rs reads it, pinned by the
+// shared vectors (test/fixtures/win-acl-vectors.json): the reader says
+// whether a rule inherits and reads a NULL DACL as a rule other than allow
+// or deny, and privateProblem skips an inherit-only rule that inherits
+// nothing. countinghouse's copy has none of the rule's changes yet. This
+// file and the plugin's copy (clients/claude-code/bin/win-acl.js) stay the
+// same.
 // (Apache-2.0, the same author.) For the private-file checks the native shim
 // makes (lib/private-file.js): the
 // owner and DACL of a file by well-known SID, read with the PowerShell in the
@@ -96,17 +102,21 @@ function runPowershellAsync(script, extraEnv = {}, input = '') {
 const PRELUDE = [
   "$ErrorActionPreference = 'Stop'",
   '$sid = [System.Security.Principal.SecurityIdentifier]',
-  '$inheritOnly = [System.Security.AccessControl.PropagationFlags]::InheritOnly'
+  '$inheritOnly = [System.Security.AccessControl.PropagationFlags]::InheritOnly',
+  '$inheritNone = [System.Security.AccessControl.InheritanceFlags]::None'
 ];
-// A $p's ACL as JSON: {"owner", "rules": [{sid, rights, type, inheritOnly}]}
-// (inherited rules included: they are evaluated like any other).
+// A $p's ACL as JSON: {"owner", "otherAces", "noDacl", "rules": [{sid, rights, type, inheritOnly, inherits}]}:
+// noDacl, no DACL at all (a NULL DACL, as FAT32 and exFAT report); inherits, OI or CI set (the rule flows into
+// what is made in a folder), as the shim reads an ACE (trust.rs) (inherited rules included: they are evaluated
+// like any other).
 const ACL_FN = [
   'function A($p) {',
   '  if ([System.IO.Directory]::Exists($p)) { $a = [System.IO.Directory]::GetAccessControl($p) } else { $a = [System.IO.File]::GetAccessControl($p) }',
   '  $r = @()',
   '  foreach ($x in $a.GetAccessRules($true, $true, $sid)) {',
   '    $io = (($x.PropagationFlags -band $inheritOnly) -ne 0)',
-  "    $r += ('{\"sid\":\"' + $x.IdentityReference.Value + '\",\"rights\":' + [int64]$x.FileSystemRights + ',\"type\":\"' + [string]$x.AccessControlType + '\",\"inheritOnly\":' + ([string]$io).ToLower() + '}')",
+  '    $inh = ($x.InheritanceFlags -ne $inheritNone)',
+  "    $r += ('{\"sid\":\"' + $x.IdentityReference.Value + '\",\"rights\":' + [int64]$x.FileSystemRights + ',\"type\":\"' + [string]$x.AccessControlType + '\",\"inheritOnly\":' + ([string]$io).ToLower() + ',\"inherits\":' + ([string]$inh).ToLower() + '}')",
   '  }',
   '  $o = $a.GetOwner($sid)',
   "  $ov = ''",
@@ -118,7 +128,17 @@ const ACL_FN = [
   "  $sddl = $a.GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)",
   '  $other = $false',
   "  foreach ($t in [regex]::Matches($sddl, '\\(([A-Z]+);')) { if ($t.Groups[1].Value -ne 'A' -and $t.Groups[1].Value -ne 'D') { $other = $true } }",
-  "  '{\"owner\":\"' + $ov + '\",\"otherAces\":' + ([string]$other).ToLower() + ',\"rules\":[' + ($r -join ',') + ']}'",
+  // (a NULL DACL -- no DACL at all, everyone every right -- is no plain
+  // allow or deny either: said so, as the shim says it, never left to the
+  // rule .NET synthesizes for one. Windows PowerShell's .NET gives a NULL
+  // DACL's Access SDDL as empty, with no D: section, seen on the Windows
+  // runner: an Access SDDL without one is not understood; NO_ACCESS_CONTROL
+  // for a .NET that writes it out)
+  // (said apart as noDacl too, for a refusal's words: a home with none is
+  // said plainly to have no access list)
+  "  $nodacl = ($sddl -notmatch '^D:' -or $sddl -match 'NO_ACCESS_CONTROL')",
+  '  if ($nodacl) { $other = $true }',
+  "  '{\"owner\":\"' + $ov + '\",\"otherAces\":' + ([string]$other).ToLower() + ',\"noDacl\":' + ([string]$nodacl).ToLower() + ',\"rules\":[' + ($r -join ',') + ']}'",
   '}'
 ];
 
@@ -318,6 +338,10 @@ function privateProblem(what, acl, {directory = false} = {}) {
     if (r == null || typeof(r.sid) !== 'string' || typeof(r.type) !== 'string' || !Number.isFinite(Number(r.rights))) return `${what} has an access rule that could not be read`;
     if (r.type === 'Deny') continue;
     if (r.inheritOnly === true) {
+      // (inheriting into nothing -- IO without OI or CI -- is inert, as the
+      // shim reads it; only a reader's plain false says so: inherits missing
+      // or anything else is taken as inheriting, fail closed)
+      if (r.inherits === false) continue;
       if (!directory || CREATORS.has(r.sid)) continue;
       if (r.type === 'Allow' && !own.has(r.sid) && ((Number(r.rights) >>> 0) & ~HARMLESS) !== 0) return `${what} has an inherit-only rule for ${r.sid}, which the files made in it would take`;
       continue;
