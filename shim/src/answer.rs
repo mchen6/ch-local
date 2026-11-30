@@ -26,7 +26,7 @@ fn one(id: &[u8], may_have_run: bool) -> Vec<u8> {
 /// A session refused because this shim lost one of its tightenings (the
 /// vectors' sessionTighteningsLostAnswer, exact apart from the id).
 pub fn tightenings_lost(id: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(256);
+    let mut out = Vec::with_capacity(400 + id.len());
     out.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":");
     out.extend_from_slice(id);
     out.extend_from_slice(b",\"error\":{\"code\":-32603,\"message\":\"this session's own limits (a lower output cap or timeout it set) can no longer be kept, so its requests are refused rather than run with looser limits; start a new session (restart your client, or open a new conversation)\",\"data\":{\"countinghouse/code\":\"SESSION_TIGHTENINGS_LOST\",\"countinghouse/kind\":\"runtime\"}}}");
