@@ -3358,7 +3358,7 @@ test('an optional part\'s credential added while running keeps its pack loaded (
     fs.writeFileSync(pj, JSON.stringify({...pkg, countinghouse: {...pkg.countinghouse, optionalCalls: toGithub, optionalWithout: {'ch-access-github': 'no run is read'}}}));
     fs.chmodSync(pj, mode);
   };
-  const s = await running({bound: null, beforeStart: optional});
+  const s = await running({bound: null, beforeStart: optional, deep: true});
   try {
     await until(() => s.args() != null);
     assert.ok(s.args().some((a, i) => s.args()[i - 1] === '--partDir' && a.includes('ch-access-github')), 'started with the part, without its credential');
@@ -3367,6 +3367,12 @@ test('an optional part\'s credential added while running keeps its pack loaded (
     fs.writeFileSync(path.join(s.home, 'settings.json'), JSON.stringify({version: 1, values: {requestTimeout: 20000}}));
     await until(() => s.requests.some((m) => m.type === 'set' && m.name === 'requestTimeout'));
     assert.deepStrictEqual(s.requests.filter((m) => m.type === 'unload').map(named), [], 'nothing unloaded');
+    // (and told once, the pack's own phrase, the restart whole)
+    const line = 'ch-pack-ci-failure-triage: on; ch-access-github\'s credential was added after this start, so no run is read until the next start: restart your client';
+    await until(() => notices(s).some(([, t]) => t === line));
+    fs.writeFileSync(path.join(s.home, 'settings.json'), JSON.stringify({version: 1, values: {requestTimeout: 25000}}));
+    await until(() => s.requests.some((m) => m.type === 'set' && m.name === 'requestTimeout' && m.value === 25));
+    assert.strictEqual(notices(s).filter(([, t]) => t === line).length, 1, 'told once');
   } finally {
     s.end();
     await s.done;
