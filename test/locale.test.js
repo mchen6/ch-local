@@ -102,7 +102,7 @@ test('the language chosen for a stream: the setting, a terminal, and no --englis
     ['zh-CN', 'en', 'en', 'en', 'en', 'en']);
 });
 
-test('ch-local ships its language data: zh-CN, empty until its words are written and passed', () => {
+test('ch-local ships its language data: zh-CN, every entry an id of the table that passes its checks', () => {
   const pkg = require('../package.json');
   assert.ok(pkg.files.includes('locales/'), JSON.stringify(pkg.files));
   const got = locale.load('zh-CN');
@@ -227,4 +227,16 @@ test('uninstall asks in the language set, at a terminal; in English with CH_LOCA
   assert.strictEqual(await ask({stdoutTTY: true, stderrTTY: true}), pseudo(EN['ask.uninstall']).replace('{home}', home));
   assert.strictEqual(await ask({stdoutTTY: true, stderrTTY: true, env: {COUNTINGHOUSE_HOME: home, CH_LOCAL_ENGLISH: '1'}}), english);
   assert.strictEqual(await ask({stdoutTTY: true}), english, 'stderr, where the question goes, is a pipe');
+});
+
+// The shipped zh-CN data, end to end (its words read from the data file, so this file holds no other language's text).
+test('with the shipped data, uninstall asks in zh-CN at a terminal, and in English with CH_LOCAL_ENGLISH', async () => {
+  const home = tmp('ch-locale-home-');
+  await cli(home, ['settings', 'set', 'language', 'zh-CN']);
+  const data = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'locales', 'zh-CN.json'), 'utf8'));
+  const ask = async (extra) => (await cli(home, ['uninstall'], {stdoutTTY: true, stderrTTY: true, ...extra})).io.asked[0];
+  assert.strictEqual(await ask({}), data['ask.uninstall'].text.replace('{home}', home));
+  assert.strictEqual(await ask({env: {COUNTINGHOUSE_HOME: home, CH_LOCAL_ENGLISH: '1'}}), `Remove the client entries and ch-local's files in ${home}? (yes/no) `);
+  // (every question the table has is in the data)
+  assert.deepStrictEqual(Object.keys(data), Object.keys(require('../lib/messages/en')));
 });
