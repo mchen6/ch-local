@@ -566,4 +566,9 @@ test('the 60 s default request time limit: never refused or called a loosening; 
   for (const at of [60000, 120000]) assert.deepStrictEqual(startUnderCeiling(s({}), trusted({requestTimeout: at}), {}), {values: {}, notes: []});
   // (a stored 30 s, below the default, is a tightening: no ceiling that can't be trusted refuses it)
   assert.deepStrictEqual(startUnderCeiling(s({requestTimeout: 30000}), UNTRUSTED, {}), {values: {requestTimeout: 30000}, notes: []});
+  // (and one between the old 30 s and the new 60 s: below ch-local's default, so a tightening, started as it is; the
+  // runtime refuses no start for it, and under that ceiling refuses only a raise above what it started with)
+  assert.deepStrictEqual(startUnderCeiling(s({requestTimeout: 45000}), UNTRUSTED, {}), {values: {requestTimeout: 45000}, notes: []});
+  // (a stored value above the 60 s default is still a loosening that ceiling refuses)
+  assert.match(startUnderCeiling(s({requestTimeout: 90000}), UNTRUSTED, {}).problem, /would loosen requestTimeout: not starting/);
 });
