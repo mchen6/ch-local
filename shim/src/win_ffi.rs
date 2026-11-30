@@ -38,6 +38,8 @@ use windows_sys::Win32::System::Threading::{
 
 const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
 const ACCESS_DENIED_ACE_TYPE: u8 = 1;
+const OBJECT_INHERIT_ACE: u8 = 0x01;
+const CONTAINER_INHERIT_ACE: u8 = 0x02;
 const INHERIT_ONLY_ACE: u8 = 0x08;
 
 /// One ACE of a DACL, as privateProblem reads it.
@@ -46,6 +48,8 @@ pub struct Rule {
     pub sid: Vec<u8>,
     pub allow: bool,
     pub inherit_only: bool,
+    /// OI or CI: whether it flows into anything made in the folder at all
+    pub inherits: bool,
     pub mask: u32,
 }
 
@@ -263,6 +267,7 @@ fn acl_of(handle: HANDLE) -> io::Result<Acl> {
                     sid,
                     allow: header.AceType == ACCESS_ALLOWED_ACE_TYPE,
                     inherit_only: header.AceFlags & INHERIT_ONLY_ACE != 0,
+                    inherits: header.AceFlags & (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE) != 0,
                     mask,
                 }),
                 None => acl.other_aces = true,
@@ -726,6 +731,27 @@ mod tests {
         assert!(e.why.contains("inherit-only rule for S-1-5-32-545"), "{}", e.why);
         let e = trust::read_private_in(&d, "secret", 64).unwrap_err();
         assert!(e.why.contains("inherit-only rule for S-1-5-32-545"), "{}", e.why);
+    }
+
+    // (an inherit-only rule that inherits into nothing -- IO with neither OI nor
+    // CI -- is inert: .NET drops it and win-acl.js accepts the folder, so the shim
+    // does too)
+    #[test]
+    fn a_private_folder_with_an_inert_inherit_only_rule_passes() {
+        let me = sid_string(&current_user_sid().unwrap());
+        struct Gone(std::path::PathBuf);
+        impl Drop for Gone {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let d = temp_file("acl-dir-io");
+        std::fs::remove_file(&d).unwrap();
+        std::fs::create_dir(&d).unwrap();
+        let _gone = Gone(d.clone());
+        icacls(&d, &["/inheritance:r", "/grant:r", &format!("*{me}:(OI)(CI)F"), "*S-1-5-18:(OI)(CI)F"]);
+        icacls(&d, &["/grant", "*S-1-5-32-545:(IO)(W)"]);
+        assert!(trust::check_dir(&d).is_ok(), "{:?}", trust::check_dir(&d).err());
     }
 
     #[test]

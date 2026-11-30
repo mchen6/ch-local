@@ -236,6 +236,9 @@ pub struct Ace<'a> {
     pub sid: &'a [u8],
     pub allow: bool,
     pub inherit_only: bool,
+    /// OI or CI set: it flows into what is made in the folder; an
+    /// inherit-only rule with neither is inert (.NET drops it)
+    pub inherits: bool,
     pub mask: u32,
 }
 
@@ -269,6 +272,10 @@ pub fn private_problem(
             continue;
         }
         if a.inherit_only {
+            // (inherit-only and inheriting into nothing: inert, skipped, as .NET and win-acl.js read it)
+            if !a.inherits {
+                continue;
+            }
             if dir && a.sid != CREATOR_OWNER && !own(a.sid) && a.mask & !HARMLESS != 0 {
                 return Some(format!(
                     "{what} has an inherit-only rule for {}, which the files made in it would take",
@@ -316,7 +323,7 @@ mod windows {
         let aces: Vec<Ace<'_>> = acl
             .rules
             .iter()
-            .map(|r| Ace { sid: &r.sid, allow: r.allow, inherit_only: r.inherit_only, mask: r.mask })
+            .map(|r| Ace { sid: &r.sid, allow: r.allow, inherit_only: r.inherit_only, inherits: r.inherits, mask: r.mask })
             .collect();
         match private_problem("it", &user, &acl.owner, &aces, acl.other_aces, dir) {
             Some(p) => Err(refuse(path, p.trim_start_matches("it ").to_string())),
@@ -365,7 +372,7 @@ mod rule_tests {
     const EVERYONE: &[u8] = &[1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0];
 
     fn allow(sid: &[u8], mask: u32) -> Ace<'_> {
-        Ace { sid, allow: true, inherit_only: false, mask }
+        Ace { sid, allow: true, inherit_only: false, inherits: false, mask }
     }
 
     #[test]
@@ -410,7 +417,7 @@ mod rule_tests {
                 "f",
                 ME,
                 ME,
-                &[Ace { sid: EVERYONE, allow: false, inherit_only: false, mask: full }],
+                &[Ace { sid: EVERYONE, allow: false, inherit_only: false, inherits: false, mask: full }],
                 false,
                 false
             ),
@@ -422,7 +429,7 @@ mod rule_tests {
                 "f",
                 ME,
                 ME,
-                &[Ace { sid: EVERYONE, allow: true, inherit_only: true, mask: full }],
+                &[Ace { sid: EVERYONE, allow: true, inherit_only: true, inherits: true, mask: full }],
                 false,
                 false
             ),
@@ -436,7 +443,14 @@ mod rule_tests {
     const USERS: &[u8] = &[1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 0x21, 2, 0, 0];
 
     fn inherit_only(sid: &[u8], mask: u32) -> Ace<'_> {
-        Ace { sid, allow: true, inherit_only: true, mask }
+        Ace { sid, allow: true, inherit_only: true, inherits: true, mask }
+    }
+
+    #[test]
+    fn an_inherit_only_rule_that_inherits_into_nothing_is_inert() {
+        let full = 0x1f01ff;
+        let inert = Ace { sid: USERS, allow: true, inherit_only: true, inherits: false, mask: full };
+        assert_eq!(private_problem("d", ME, ME, &[allow(ME, full), allow(SYSTEM, full), inert], false, true), None);
     }
 
     #[test]
@@ -477,7 +491,7 @@ mod rule_tests {
                 "d",
                 ME,
                 ME,
-                &with(Ace { sid: USERS, allow: false, inherit_only: true, mask: full }),
+                &with(Ace { sid: USERS, allow: false, inherit_only: true, inherits: true, mask: full }),
                 false,
                 true
             ),
