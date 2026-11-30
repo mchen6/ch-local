@@ -80,6 +80,8 @@ function setup() {
   io.daemonPackage = self;
   io.daemonPollMs = 30;
   io.daemonDrainMs = 60;
+  // (a test's own final stop: drained briefly, on a real clock, whatever the restart's timers)
+  io.daemonStopDrainMs = 2000;
   io.daemonBackoffMs = [0, 20, 40, 60];
   io.daemonIdleMs = 60000;
   const set = (file, version) => { const p = JSON.parse(fs.readFileSync(file, 'utf8')); p.version = version; fs.writeFileSync(file, JSON.stringify(p)); };
@@ -1561,4 +1563,73 @@ test('a second stop signal during the drain stops the runtime at once', async() 
   } finally {
     fs.rmSync(home, {recursive: true, force: true});
   }
+});
+
+// (the medium on the stop's drain)
+test('a stop signal during a restart\'s own drain starts no second drain, and the daemon stops promptly', async() => {
+  const {home, io} = setup();
+  io.daemonDrainMs = 20000;
+  try {
+    const s = scripted(home);
+    s.hangDrain = true;
+    const done = daemon({home}, io, {run: s.run});
+    const one = await s.nth(0);
+    await adopted(home);
+    await requestRestart(home);
+    const until = Date.now() + ADOPT_MS;
+    while (!one.requests.some((m) => m.type === 'drain') && Date.now() < until) await tick();
+    assert.ok(one.requests.some((m) => m.type === 'drain'), 'the restart drains');
+    io.signal('SIGTERM');
+    const ended = await Promise.race([done.then(() => true), tick(5000).then(() => false)]);
+    assert.strictEqual(one.requests.filter((m) => m.type === 'drain').length, 1, 'no second drain on the same runtime');
+    assert.ok(ended, 'stopped at once, never after the drain bound');
+  } finally {
+    fs.rmSync(home, {recursive: true, force: true});
+  }
+});
+
+test('a stop signal before the runtime is adopted stops it at once, with no drain asked', async() => {
+  const {home, io} = setup();
+  io.daemonDrainMs = 20000;
+  try {
+    const s = scripted(home);
+    s.delay = () => 60000;   // (it never listens within the test: not adopted)
+    const done = daemon({home}, io, {run: s.run});
+    const one = await s.nth(0);
+    io.signal('SIGTERM');
+    const ended = await Promise.race([done.then(() => true), tick(5000).then(() => false)]);
+    assert.ok(ended, 'stopped while starting, at once');
+    assert.ok(!one.requests.some((m) => m.type === 'drain'), 'no drain asked of a runtime not adopted');
+  } finally {
+    fs.rmSync(home, {recursive: true, force: true});
+  }
+});
+
+test('a stop signal during the backoff after the runtime ended sends no drain to it', async() => {
+  const {home, io} = setup();
+  io.daemonDrainMs = 20000;
+  // (a long backoff: the signal comes while the supervisor waits to restart)
+  io.daemonBackoffMs = [3000, 3000, 3000, 3000];
+  try {
+    const s = scripted(home);
+    const done = daemon({home}, io, {run: s.run});
+    const one = await s.nth(0);
+    await adopted(home);
+    await one.exit(1);
+    // (its end seen by the daemon before the signal)
+    await tick(200);
+    io.signal('SIGTERM');
+    const ended = await Promise.race([done.then(() => true), tick(5000).then(() => false)]);
+    assert.ok(!one.requests.some((m) => m.type === 'drain'), 'no drain to the runtime that ended');
+    assert.ok(ended);
+  } finally {
+    fs.rmSync(home, {recursive: true, force: true});
+  }
+});
+
+test('a final stop\'s drain waits as long as a call may run (the requestTimeout setting\'s largest value), not the restart\'s session-window cap', () => {
+  const d = require('../lib/daemon');
+  const max = require('../lib/settings').entryOf('requestTimeout').max;
+  assert.ok(d.stopDrainBoundMs() >= max, `${d.stopDrainBoundMs()} < ${max}`);
+  assert.ok(d.stopDrainBoundMs() > d.drainBoundMs(), 'longer than a restart\'s');
 });
