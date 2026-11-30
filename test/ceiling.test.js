@@ -98,7 +98,8 @@ test('the operator\'s ceiling, from the installed runtime\'s reader: above it, f
   const within = await run(home, ['settings', 'set', 'maxOutputBytes', '8MiB'], {answers: ['y']});
   assert.strictEqual(within.code, 0, within.io.err);
   reader(home, UNTRUSTED);
-  const untrusted = await run(home, ['settings', 'set', 'requestTimeout', '60s']);
+  // (90 s: a loosening of the 60 s default)
+  const untrusted = await run(home, ['settings', 'set', 'requestTimeout', '90s']);
   assert.match(untrusted.io.err, /the operator's ceiling file \/etc\/countinghouse\/ceiling\.json cannot be trusted \(\/etc\/countinghouse is not owned by root\), so no setting is loosened/);
   // tightening is never refused by it
   assert.strictEqual((await run(home, ['settings', 'set', 'maxOutputBytes', '4MiB'], {interactive: false})).code, 0);
@@ -132,15 +133,17 @@ test('start, under the ceiling: values clamped and said; a forbidden audit runs 
     'automatic upgrades are forbidden by the operator\'s ceiling: they stay off'
   ]);
   assert.match(startUnderCeiling(s({}), c, {passedAudit: true}).problem, /--moduleSandbox audit is forbidden by this machine's operator ceiling: not starting/);
-  assert.deepStrictEqual(startUnderCeiling(s({maxOutputBytes: 4 * MiB}), c, {}), {values: {maxOutputBytes: 4 * MiB}, notes: []});
+  // (nothing stored for requestTimeout: its 60 s default is above this
+  // ceiling's 30 s, so it is capped and said, as a stored value is)
+  assert.deepStrictEqual(startUnderCeiling(s({maxOutputBytes: 4 * MiB}), c, {}), {values: {maxOutputBytes: 4 * MiB, requestTimeout: 30000}, notes: ['requestTimeout 60s is above the operator\'s ceiling: the runtime gets 30s']});
   // untrusted: defaults or tighter start; anything looser does not
   assert.deepStrictEqual(startUnderCeiling(s({maxOutputBytes: 4 * MiB, upgradeCheck: 'weekly'}), UNTRUSTED, {}).notes, []);
   assert.match(startUnderCeiling(s({maxOutputBytes: 32 * MiB}), UNTRUSTED, {}).problem, /cannot be trusted .*, and this start would loosen maxOutputBytes: not starting/);
   assert.match(startUnderCeiling(s({}), UNTRUSTED, {passedAudit: true}).problem, /would loosen --moduleSandbox audit/);
   // audit forced by an older runtime (Windows before countinghouse#195): not a loosening made
   assert.strictEqual(startUnderCeiling(s({}), UNTRUSTED, {forcedAudit: true, passedAudit: true}).problem, undefined);
-  assert.deepStrictEqual(startUnderCeiling(s({moduleSandbox: 'audit'}), c, {forcedAudit: true}).values, {moduleSandbox: 'audit', maxOutputBytes: 8 * MiB},
-    'a default above the ceiling is clamped too');
+  assert.deepStrictEqual(startUnderCeiling(s({moduleSandbox: 'audit'}), c, {forcedAudit: true}).values, {moduleSandbox: 'audit', maxOutputBytes: 8 * MiB, requestTimeout: 30000},
+    'a default above the ceiling is clamped too (both caps\' defaults are above this one)');
   assert.deepStrictEqual(startUnderCeiling(s({maxOutputBytes: 32 * MiB}), {state: 'none'}, {}), {values: {maxOutputBytes: 32 * MiB}, notes: []});
   // no value in the file: the runtime would start on its own default (16 MiB,
   // countinghouse's lib/cli-options.js), so a ceiling below that must reach
@@ -315,7 +318,7 @@ test('start: always passes --maxOutputBytes and --requestTimeout, stored or not,
   reader(home, {state: 'none'});
   const plain = await go();
   assert.deepStrictEqual(after(plain.args, '--maxOutputBytes'), [String(16 * MiB)], plain.err);
-  assert.deepStrictEqual(after(plain.args, '--requestTimeout'), ['30']);
+  assert.deepStrictEqual(after(plain.args, '--requestTimeout'), ['60']);
   // a ceiling under the default, nothing stored: the runtime runs at the ceiling
   reader(home, trusted({maxOutputBytes: 12 * MiB, requestTimeout: 20000}));
   const bounded = await go();
@@ -546,4 +549,26 @@ test('a ceiling the reader gives packs: null is trusted; only a list of packs ma
   assert.strictEqual(require('../lib/ceiling').ceilingFor(where, {env: {}}).state, 'trusted');
   reader(home, trusted({packs: []}));
   assert.strictEqual(require('../lib/ceiling').ceilingFor(where, {env: {}}).state, 'untrusted');
+});
+
+// 1.0.1: the 60 s default under the operator's ceiling. It is ch-local's own
+// default, never a loosening: no ceiling, or one that can't be trusted, takes
+// it as it is; a trusted one under it caps it and says so; one at or above it
+// says nothing.
+test('the 60 s default request time limit: never refused or called a loosening; a ceiling under it still caps it', () => {
+  const s = (values) => ({values});
+  assert.deepStrictEqual(startUnderCeiling(s({}), {state: 'none'}, {}), {values: {}, notes: []});
+  const untrusted = startUnderCeiling(s({}), UNTRUSTED, {});
+  assert.strictEqual(untrusted.problem, undefined, 'not refused');
+  assert.deepStrictEqual(untrusted, {values: {}, notes: []});
+  assert.deepStrictEqual(startUnderCeiling(s({}), trusted({requestTimeout: 45000}), {}),
+    {values: {requestTimeout: 45000}, notes: ['requestTimeout 60s is above the operator\'s ceiling: the runtime gets 45s']});
+  for (const at of [60000, 120000]) assert.deepStrictEqual(startUnderCeiling(s({}), trusted({requestTimeout: at}), {}), {values: {}, notes: []});
+  // (a stored 30 s, below the default, is a tightening: no ceiling that can't be trusted refuses it)
+  assert.deepStrictEqual(startUnderCeiling(s({requestTimeout: 30000}), UNTRUSTED, {}), {values: {requestTimeout: 30000}, notes: []});
+  // (and one between the old 30 s and the new 60 s: below ch-local's default, so a tightening, started as it is; the
+  // runtime refuses no start for it, and under that ceiling refuses only a raise above what it started with)
+  assert.deepStrictEqual(startUnderCeiling(s({requestTimeout: 45000}), UNTRUSTED, {}), {values: {requestTimeout: 45000}, notes: []});
+  // (a stored value above the 60 s default is still a loosening that ceiling refuses)
+  assert.match(startUnderCeiling(s({requestTimeout: 90000}), UNTRUSTED, {}).problem, /would loosen requestTimeout: not starting/);
 });
