@@ -124,7 +124,8 @@ test('snippet, add and uninstall run with the network stubbed to throw', async (
     fs.mkdirSync(path.join(home, 'bin'), {recursive: true, mode: 0o700});
     fs.chmodSync(home, 0o700);
     fs.writeFileSync(path.join(home, 'bin', 'ch-local.js'), '');
-    const run = async (argv, answers) => { const io = fakeIo({env: {}, homedir: user, answers}); const code = await main(argv, io); return {code, io}; };
+    // (at a terminal: uninstall is confirmed at one)
+    const run = async (argv, answers) => { const io = Object.assign(fakeIo({env: {}, homedir: user, answers}), {interactive: true}); const code = await main(argv, io); return {code, io}; };
     for (const [argv, answers] of [[['snippet', 'cursor']], [['add', 'cursor']], [['uninstall'], ['yes']]]) {
       const {code, io} = await run(argv, answers);
       assert.strictEqual(code, 0, `${argv.join(' ')}: ${io.err}`);
