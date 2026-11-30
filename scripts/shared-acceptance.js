@@ -354,22 +354,22 @@ const terminalInJson = (launcher, args) => JSON.stringify(`node "${launcher}" ${
 // the fixture's own expected reason. -> nothing; each finding via check().
 const LOCKED = 'not confirmed (locked in this session)';
 // the sentence a refusal gains for a session holding its own lower value of
-// 10 s, asking 60 s (above what the runtime started with) with no form: the
+// 10 s, asking 90 s (above what the runtime started with) with no form: the
 // runtime's words (countinghouse lib/settings-tool.js OWN_LOWER: its lead,
 // and the short restart form SETTING_NEEDS_CONFIRMATION takes), the restart
 // command in this run's launcher form. It rests on (b)'s 10 s and the
-// runtime's start of 30 s (the default): a start of 60 s or more would give
-// the "ask again here" step instead
+// runtime's start of 60 s (the default since 1.0.1), asking 90 s: a start of
+// 90 s or more would give the "ask again here" step instead
 const ownLower = (launcher) => `This session keeps its own lower value (10s), so that command alone won't change requestTimeout here: after it, run \`node "${launcher}" restart\`, then restart your client: this session keeps its own lower value across that restart.`;
 const OWN_LOWER_LEAD = 'This session keeps its own lower value';
 async function latchedChecks({second, first, why, reason, launcher, check}) {
   check('(b-latched) the conditions handed over for the second client say no, with the fixture\'s reason', why != null && why.reason === reason, JSON.stringify(why));
-  const ask = {action: 'set', name: 'requestTimeout', value: '60s'};
+  const ask = {action: 'set', name: 'requestTimeout', value: '90s'};
   const loosen = await second(ask);
   const answer = (r) => (r.result == null ? null : {isError: r.result.isError, code: r.result._meta != null ? r.result._meta['countinghouse/code'] : null, content: r.result.content, structuredContent: r.result.structuredContent});
   const a = answer(loosen);
   check('(b-latched) a loosening is refused with the terminal command; never as a decline',
-    a != null && a.isError === true && a.code === 'SETTING_NEEDS_CONFIRMATION' && JSON.stringify(a.content).includes(terminalInJson(launcher, 'settings set requestTimeout 60s')),
+    a != null && a.isError === true && a.code === 'SETTING_NEEDS_CONFIRMATION' && JSON.stringify(a.content).includes(terminalInJson(launcher, 'settings set requestTimeout 90s')),
     JSON.stringify(loosen).slice(0, 1000));
   const unlatched = await first(ask);
   const f = answer(unlatched);
@@ -774,7 +774,7 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
     // tightening needs no form and applies to this session. The form round
     // trip itself joins once a tested range is listed (a todo).
     const call = (a, extra = {}) => mcp.request('tools/call', Object.assign({_meta: META, name: 'countinghouse_settings', arguments: a}, extra));
-    const loosen = await call({action: 'set', name: 'requestTimeout', value: '60s'});
+    const loosen = await call({action: 'set', name: 'requestTimeout', value: '90s'});
     const loosenCode = loosen.result != null && loosen.result._meta != null ? loosen.result._meta['countinghouse/code'] : null;
     // refused SETTING_NEEDS_CONFIRMATION, naming the terminal command. Never
     // SETTING_DECLINED_THIS_SESSION: no form was declined, and a session the
@@ -784,7 +784,7 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
     // client a latched session is refused in the same words: (b-latched) reads
     // in this session's history that it is not one.
     check('(b) a loosening, with no tested client yet, is refused with the terminal command', loosen.result != null && loosen.result.isError === true &&
-      loosenCode === 'SETTING_NEEDS_CONFIRMATION' && JSON.stringify(loosen.result.content).includes(terminalInJson(launcher, 'settings set requestTimeout 60s')),
+      loosenCode === 'SETTING_NEEDS_CONFIRMATION' && JSON.stringify(loosen.result.content).includes(terminalInJson(launcher, 'settings set requestTimeout 90s')),
       JSON.stringify(loosen).slice(0, 1000));
     const tighten = await call({action: 'set', name: 'requestTimeout', value: '10s'});
     const t = tighten.result != null ? tighten.result.structuredContent : null;
