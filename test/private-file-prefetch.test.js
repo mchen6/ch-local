@@ -103,6 +103,10 @@ test('Windows: a folder another account could change is never repaired; one it c
   const writes = {owner: me, user: me, otherAces: false, rules: [{sid: me, type: 'Allow', rights: 2032127}, {sid: 'S-1-5-32-545', type: 'Allow', rights: 0x2, inheritOnly: true}]};
   assert.throws(() => checkPathWindows(dir, true, {privateProblem, fileAcl: () => writes}),
     (e) => e.code === 'NOT_PRIVATE' && e.message.endsWith('; it may already have been changed: install ch-local again (`npx @countinghouse/ch-local@latest install`), which puts back a checked copy') && !e.message.includes('PowerShell') && /inherit-only rule for S-1-5-32-545/.test(e.message));
+  // (owned by Administrators, as an elevated process's folders are: its own, so the install ending)
+  const admin = {...writes, owner: 'S-1-5-32-544'};
+  assert.throws(() => checkPathWindows(dir, true, {privateProblem, fileAcl: () => admin}),
+    (e) => e.message.endsWith('; it may already have been changed: install ch-local again (`npx @countinghouse/ch-local@latest install`), which puts back a checked copy'));
   // (another owner: the same, whatever its rules)
   const owned = {...writes, owner: 'S-1-5-21-1-2-3-999', rules: [{sid: me, type: 'Allow', rights: 2032127}]};
   assert.throws(() => checkPathWindows(dir, true, {privateProblem, fileAcl: () => owned}),
