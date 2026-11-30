@@ -315,6 +315,10 @@ test('a home with a NULL DACL is refused with the move-aside advice, never the i
     assert.strictEqual(q.why, 'it has an access rule other than a plain allow or deny, or its rules could not all be read', JSON.stringify(odd));
     assert.strictEqual(q.fix, MOVE);
   }
+  // (and owned by Everyone, as a FAT32 or exFAT volume may report it: the same line)
+  const everyone = () => Object.assign(nullDacl(), {owner: 'S-1-1-0'});
+  assert.strictEqual(openHomeLine(h, {platform: 'win32', fileAcl: everyone, env: ENV, principalNames: namesOf([])}),
+    `${h} has no access list (as on a FAT32 or exFAT drive), so anyone could change what runs from it; ${MOVE}`);
   // (said so even were .NET to give no stand-in rule for it)
   const bare = () => Object.assign(nullDacl(), {rules: []});
   assert.strictEqual(openHomeLine(h, {platform: 'win32', fileAcl: bare, env: ENV, principalNames: namesOf([])}),

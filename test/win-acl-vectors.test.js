@@ -100,7 +100,8 @@ test('the shared vectors: every windows case, made with icacls and read by fileA
         const acl = lib.fileAcl(p);
         const got = lib.privateProblem('X', acl, {directory: c.dir});
         if (got !== (expect == null ? null : `X ${expect}`)) wrong.push(`${whose}: ${c.name}: ${JSON.stringify(got)} for ${JSON.stringify(acl)}`);
-        // (a NULL DACL home gets the move-aside advice through foreignChange, which reads .NET's synthesized rule)
+        // (noDacl gives a NULL DACL home its own words and the move-aside advice; foreignChange, through .NET's stand-in rule,
+        // is the fallback were noDacl missing)
         if (acl.noDacl !== (c.nullDacl === true)) wrong.push(`${whose}: ${c.name}: noDacl is ${JSON.stringify(acl.noDacl)}`);
         if (c.nullDacl && lib.foreignChange(acl) !== true) wrong.push(`${whose}: ${c.name}: foreignChange is not true for ${JSON.stringify(acl)}`);
       }

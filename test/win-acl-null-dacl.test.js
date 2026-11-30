@@ -5,7 +5,8 @@ require('./tmp-dirs');
 // ACL_FN runs) gives its Access SDDL as empty, with no D: section, and GetAccessRules a single synthesized rule,
 // Everyone (S-1-1-0), allow, all rights. The reader takes an Access SDDL without a D: section as not understood
 // (otherAces), as the shim reads a NULL DACL, so privateProblem refuses it as a rule other than a plain allow or deny,
-// never through the synthesized rule; and foreignChange still sees that rule, so a home with one is moved aside. The
+// never through the synthesized rule. It also says noDacl, which gives a home with one its own words and the move-aside
+// advice; foreignChange still sees the synthesized rule, the fallback were noDacl missing. The
 // Windows legs only: a folder and a file of this test's own, each given a NULL DACL by .NET's
 // SetSecurityDescriptorSddlForm('D:NO_ACCESS_CONTROL', 'Access') (the SACL left alone) and SetAccessControl.
 const test = require('node:test');
@@ -47,7 +48,7 @@ test('a NULL DACL on a folder or a file is never private', {skip: !WIN && 'the W
         assert.strictEqual(acl.noDacl, true, `${whose}: ${what}: said to have no DACL: ${JSON.stringify(acl)}`);
         assert.strictEqual(acl.otherAces, true, `${whose}: ${what}: a NULL DACL is read as a rule other than allow or deny: ${JSON.stringify(acl)}`);
         assert.strictEqual(lib.privateProblem(what, acl, {directory}), `${what} has an access rule other than a plain allow or deny, or its rules could not all be read`, `${whose}: ${JSON.stringify(acl)}`);
-        // (the move-aside advice for a home with one rests on the synthesized rule: foreignChange sees it)
+        // (the fallback for the move-aside advice, were noDacl missing: foreignChange sees the synthesized rule)
         assert.strictEqual(lib.foreignChange(acl), true, `${whose}: ${what}: ${JSON.stringify(acl)}`);
       }
     }
