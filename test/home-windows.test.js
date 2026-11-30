@@ -305,6 +305,9 @@ test('a home read as a file is refused with the move-aside advice, never the ica
   assert.ok(!/icacls|powershell/i.test(JSON.stringify(p)), JSON.stringify(p));
   assert.strictEqual(openHomeLine(h, {platform: 'win32', fileAcl: asFile, env: ENV, principalNames: namesOf([])}), `${h} was read as a file, not as the folder it should be; ${MOVE}`);
   assert.strictEqual(homeOwnershipProblem(h, 'win32', {fileAcl: asFile}), 'it was read as a file, not as the folder it should be');
+  // (read as a file with no access list as well: the kind change is said, before the no-access-list line)
+  const both = () => Object.assign(asFile(), {otherAces: true, noDacl: true});
+  assert.strictEqual(openHomeLine(h, {platform: 'win32', fileAcl: both, env: ENV, principalNames: namesOf([])}), `${h} was read as a file, not as the folder it should be; ${MOVE}`);
   // (install's own form of the line: no consequence, the move-aside advice final)
   assert.strictEqual(require('../lib/install').unsafeHomeLine(h, 'win32', {fileAcl: asFile, principalNames: namesOf([])}), `this home was read as a file, not as the folder it should be; ${MOVE}`);
 }));

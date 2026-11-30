@@ -52,6 +52,12 @@ test('privateProblem: the reader that ran must be the one the caller judges by; 
     assert.strictEqual(lib.privateProblem('X', Object.assign(priv(), {reader: 'file'})), null, whose);
     assert.strictEqual(lib.privateProblem('X', Object.assign(priv(), {reader: 'file'}), {directory: true}), 'X was read as a file, not as the folder it should be', whose);
     assert.strictEqual(lib.privateProblem('X', Object.assign(priv(), {reader: 'directory'})), 'X was read as a folder, not as the file it should be', whose);
+    // (no icacls lines for an ACL the other reader read, either way round; lines for the reader the caller names)
+    const open = (reader) => { const a = Object.assign(priv(), {reader}); a.rules.push(ace('S-1-5-32-545')); return a; };
+    assert.strictEqual(lib.fixHint('C:\\X', open('file'), {directory: true}), null, `${whose}: a folder read as a file`);
+    assert.strictEqual(lib.fixHint('C:\\X', open('directory'), {directory: false}), null, `${whose}: a file read as a folder`);
+    assert.notStrictEqual(lib.fixHint('C:\\X', open('directory'), {directory: true}), null, `${whose}: a folder read as one`);
+    assert.notStrictEqual(lib.fixHint('C:\\X', open('file'), {directory: false}), null, `${whose}: a file read as one`);
     for (const odd of [undefined, null, '', 'Directory', true]) {
       for (const directory of [true, false]) {
         const acl = Object.assign(priv(), {reader: odd});

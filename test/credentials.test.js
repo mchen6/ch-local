@@ -1,6 +1,6 @@
 'use strict';
 require('./tmp-dirs');
-const {readAs, asDir} = require('./win-acl-reader');
+const {readAs, asDir, asFile} = require('./win-acl-reader');
 // Credentials bound to one module (#413 sections 6.2, 6.3, 6.8 and 10; L5a:
 // lib/credential-store.js, lib/credentials-command.js,
 // lib/module-credentials.js): kept this user's alone and never repaired;
@@ -432,6 +432,28 @@ test('Windows (win-acl stubbed): a directory or file whose DACL fails is refused
     return true;
   });
   assert.throws(() => store.checkDir(path.join(h, 'credentials'), {platform: 'win32', acl: {privateProblem, fileAcl: () => { throw new Error('powershell failed'); }}}), /access list could not be read \(powershell failed\)/);
+  // (read as a file: the line alone, never the lines, which would secure what may not be this user's)
+  assert.throws(() => store.checkDir(dir, {platform: 'win32', acl: {privateProblem, fileAcl: () => asFile(open)}}), (e) => {
+    assert.strictEqual(e.message, `${dir} was read as a file, not as the folder it should be`);
+    return true;
+  });
+});
+
+// A credentials file read by the folder reader (swapped since ch-local looked): the store's own advice for a file that
+// isn't private, the next step that secures nothing that may not be this user's
+test('Windows (win-acl stubbed): a credentials file read as a folder is refused with the store\'s own advice', () => {
+  const h = tmp('ch-cred-winkind-');
+  const me = 'S-1-5-21-1-2-3-1001';
+  const mine = {owner: me, user: me, otherAces: false, rules: [{sid: me, type: 'Allow', rights: 2032127}, {sid: 'S-1-5-18', type: 'Allow', rights: 2032127}]};
+  const {privateProblem} = require('../lib/win-acl');
+  store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value: made()}, {held: require('./store-helpers').FIXTURE_HELD});
+  const file = path.join(h, 'credentials', 'credentials.json');
+  const acl = {privateProblem, fileAcl: (p) => readAs(p, mine),
+    prefetch: () => (p) => (path.resolve(p) === path.resolve(file) ? asDir(mine) : readAs(p, mine))};
+  assert.throws(() => store.readStore(h, {platform: 'win32', acl}), (e) => {
+    assert.strictEqual(e.message, `${file}: ${file} was read as a folder, not as the file it should be; remove it and add the credential again`);
+    return true;
+  });
 });
 
 

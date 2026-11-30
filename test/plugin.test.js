@@ -381,6 +381,9 @@ test('launch.js\'s home check on Windows (its ACL check, with ACLs given): a pri
   // (whoever it names as owner: the kind change is said, never the owner's "remove it")
   const theirs = homeProblem(h, path.join(h, 'bin', 'ch-local.js'), {platform: 'win32', fileAcls: () => [Object.assign({}, PRIVATE, {reader: 'file', owner: 'S-1-5-21-1-2-3-1002'}), Object.assign({}, PRIVATE, {reader: 'directory'}), Object.assign({}, PRIVATE, {reader: 'file'})]}).problem;
   assert.strictEqual(theirs, `${rh} was read as a file, not as the folder it should be; ${MOVED}`);
+  // (and with no access list as well: the kind change before the no-access-list line)
+  const both = homeProblem(h, path.join(h, 'bin', 'ch-local.js'), {platform: 'win32', fileAcls: () => [Object.assign({}, PRIVATE, {reader: 'file', otherAces: true, noDacl: true}), Object.assign({}, PRIVATE, {reader: 'directory'}), Object.assign({}, PRIVATE, {reader: 'file'})]}).problem;
+  assert.strictEqual(both, `${rh} was read as a file, not as the folder it should be; ${MOVED}`);
   // (no access list at all, as on a FAT32 or exFAT drive: said plainly, moved aside, never the lines; with .NET's stand-in
   // Everyone rule or without it)
   const NODACL = {user: ME, owner: ME, otherAces: true, noDacl: true, rules: [{sid: 'S-1-1-0', rights: -1, type: 'Allow', inheritOnly: false, inherits: true}]};
