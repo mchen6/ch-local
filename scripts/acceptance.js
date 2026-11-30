@@ -82,14 +82,21 @@ const LIMITED_RUN = '42774486556';
 const NEVER_LISTED = '42772162587';
 function recordedAnswer(fixtures, tool, args) {
   const recorded = (name) => JSON.parse(fs.readFileSync(path.join(fixtures, `${name}.json`), 'utf8')).result;
+  // (every run as a push: the pack counts only the runs a fork can't start,
+  // and the recording's are mostly pull-request runs, the triaged one among
+  // them, so its window would hold none of the runs these checks are about;
+  // as pushes they are the window the checks were written for)
   const runsOf = () => JSON.parse(recorded('list_workflow_runs').content[0].text).workflow_runs
+    .map((r) => ({...r, event: 'push'}))
     .map((r) => (String(r.id) === EXTRA_CANCELLED ? {...r, conclusion: 'cancelled'} : r));
   if (tool === 'actions_list' && args.method === 'list_workflow_runs') {
-    // (the recording as it is, unless it holds the run answered as cancelled)
+    // (the recording as it is, unless a run of it is changed: an event made a
+    // push, or the run answered as cancelled)
     const result = recorded('list_workflow_runs');
     const body = JSON.parse(result.content[0].text);
-    if (!body.workflow_runs.some((r) => String(r.id) === EXTRA_CANCELLED)) return result;
-    return {content: [{type: 'text', text: JSON.stringify({...body, workflow_runs: runsOf()})}]};
+    const runs = runsOf();
+    if (JSON.stringify(runs) === JSON.stringify(body.workflow_runs)) return result;
+    return {content: [{type: 'text', text: JSON.stringify({...body, workflow_runs: runs})}]};
   }
   if (tool === 'actions_list' && args.method === 'list_workflow_jobs' && `${args.owner}/${args.repo}` === LIMITED_REPO && String(args.resource_id) === LIMITED_RUN) {
     return {isError: true, content: [{type: 'text', text: `failed to list workflow jobs: GET https://api.github.com/repos/${LIMITED_REPO}/actions/runs/${LIMITED_RUN}/jobs: 429 Too Many Requests []`}]};
