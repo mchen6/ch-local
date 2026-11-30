@@ -622,15 +622,26 @@ impl Relay {
     fn answer_unreachable(&mut self, line: &[u8], why: &str) {
         // (the home's own status command, a line that runs: the reviewer)
         let status = answer::status_command(self.setup.home.root());
+        // (an unproven protocol refusal: a runtime of another release, said so with the restart and where to look --
+        // still retried, never ended)
+        let restart = answer::restart_command(self.setup.home.root());
+        let releases = why == crate::attach::UNPROVEN_PROTOCOL;
+        let one = |id: &[u8]| {
+            if releases {
+                answer::different_releases(id, &status, &restart)
+            } else {
+                answer::unreachable_with(id, why, &status)
+            }
+        };
         match message::classify(line) {
-            Line::Request { id, .. } => self.say(&answer::unreachable_with(&id, why, &status)),
+            Line::Request { id, .. } => self.say(&one(&id)),
             Line::Batch { ids } if !ids.is_empty() => {
                 let mut all = vec![b'['];
                 for (i, id) in ids.iter().enumerate() {
                     if i > 0 {
                         all.push(b',');
                     }
-                    all.extend_from_slice(&answer::unreachable_with(id, why, &status));
+                    all.extend_from_slice(&one(id));
                 }
                 all.push(b']');
                 self.say(&all);
@@ -889,10 +900,10 @@ impl Relay {
                 // kept, which can only tighten too. It is ahead of every
                 // held line on this one connection, and the runtime applies
                 // it as it reads it, before the next frame
-                if !self.records.is_empty() {
-                    let frame = self.records.replay_frame();
-                    self.control(&frame);
-                }
+                // (protocol 2: after EVERY settle, an empty list when none are held -- the runtime only adds until a
+                // replay is judged, so an empty one is how it learns it may replace)
+                let frame = self.records.replay_frame();
+                self.control(&frame);
                 // the session is restored (section 6, step 4) before any of
                 // the client's held traffic reaches it
                 if self.reconnecting {
@@ -924,7 +935,21 @@ impl Relay {
                     None => self.records.lose(),
                 }
             }
-            "forget" => self.records.forget(),
+            "replace" => {
+                // the whole set, at once (never a forget then a record: a cut between them left nothing); each entry's
+                // bytes as the runtime sent them. One that can't be read keeps what was held, marked lost
+                type Fields = std::collections::BTreeMap<String, Box<serde_json::value::RawValue>>;
+                let entries = serde_json::from_slice::<Fields>(raw)
+                    .ok()
+                    .and_then(|mut f| f.remove("entries"))
+                    .and_then(|e| serde_json::from_str::<Vec<Box<serde_json::value::RawValue>>>(e.get()).ok());
+                match entries {
+                    Some(entries) => {
+                        self.records.replace(entries);
+                    }
+                    None => self.records.lose(),
+                }
+            }
             // a call the client cancelled has no answer (MCP completeness
             // section 13): its seq is forgotten, so no crash answer is made
             // for it, and a close waiting on it ends once nothing is left.
@@ -1120,7 +1145,14 @@ impl Relay {
             return;
         }
         if !matches!(self.state, State::Unreachable(_)) {
-            let _ = writeln!(io::stderr(), "ch-shim: countinghouse could not reach its shared runtime ({why})");
+            if why == crate::attach::UNPROVEN_PROTOCOL {
+                let root = self.setup.home.root();
+                let line =
+                    answer::different_releases_line(&answer::status_command(root), &answer::restart_command(root));
+                let _ = writeln!(io::stderr(), "ch-shim: {line}");
+            } else {
+                let _ = writeln!(io::stderr(), "ch-shim: countinghouse could not reach its shared runtime ({why})");
+            }
         }
         for line in self.held.take() {
             self.answer_unreachable(&line, &why);
@@ -1623,8 +1655,11 @@ mod tests {
         let hello: Value = serde_json::from_slice(&hello).unwrap();
         let nc: [u8; 32] = B64.decode(hello["nc"].as_str().unwrap()).unwrap().try_into().unwrap();
         let ns = [9u8; 32];
-        let prove =
-            format!("{{\"ns\":\"{}\",\"ms\":\"{}\"}}", B64.encode(ns), B64.encode(mac::server_proof(&sk, 1, &nc, &ns)));
+        let prove = format!(
+            "{{\"ns\":\"{}\",\"ms\":\"{}\"}}",
+            B64.encode(ns),
+            B64.encode(mac::server_proof(&sk, crate::handshake::PROTOCOL, &nc, &ns))
+        );
         frame::write_frame(s, Kind::Prove, prove.as_bytes(), BIG).unwrap();
         let (_, auth) = frame::read_frame(s, BIG).unwrap();
         let auth: Value = serde_json::from_slice(&auth).unwrap();
@@ -1672,8 +1707,12 @@ mod tests {
         frame::write_frame(s, Kind::Message, &p, BIG).unwrap();
     }
 
-    fn settled(s: &mut UnixStream) {
+    /// `settled`, and the replay a protocol-2 shim always answers it with (an empty list when it holds none): returned
+    fn settled(s: &mut UnixStream) -> Value {
         frame::write_frame(s, Kind::Control, br#"{"op":"settled"}"#, BIG).unwrap();
+        let replay = control_payload(s);
+        assert_eq!(replay["op"], "replay", "a replay after every settle: {replay}");
+        replay
     }
 
     use std::io::Read;
@@ -1972,8 +2011,11 @@ mod tests {
         let hello: Value = serde_json::from_slice(&hello).unwrap();
         let nc: [u8; 32] = B64.decode(hello["nc"].as_str().unwrap()).unwrap().try_into().unwrap();
         let ns = [9u8; 32];
-        let prove =
-            format!("{{\"ns\":\"{}\",\"ms\":\"{}\"}}", B64.encode(ns), B64.encode(mac::server_proof(&sk, 1, &nc, &ns)));
+        let prove = format!(
+            "{{\"ns\":\"{}\",\"ms\":\"{}\"}}",
+            B64.encode(ns),
+            B64.encode(mac::server_proof(&sk, crate::handshake::PROTOCOL, &nc, &ns))
+        );
         frame::write_frame(s, Kind::Prove, prove.as_bytes(), BIG).unwrap();
         let (_, auth) = frame::read_frame(s, BIG).unwrap();
         let auth: Value = serde_json::from_slice(&auth).unwrap();
@@ -2063,8 +2105,11 @@ mod tests {
         let hello: Value = serde_json::from_slice(&hello).unwrap();
         let nc: [u8; 32] = B64.decode(hello["nc"].as_str().unwrap()).unwrap().try_into().unwrap();
         let ns = [9u8; 32];
-        let prove =
-            format!("{{\"ns\":\"{}\",\"ms\":\"{}\"}}", B64.encode(ns), B64.encode(mac::server_proof(&sk, 1, &nc, &ns)));
+        let prove = format!(
+            "{{\"ns\":\"{}\",\"ms\":\"{}\"}}",
+            B64.encode(ns),
+            B64.encode(mac::server_proof(&sk, crate::handshake::PROTOCOL, &nc, &ns))
+        );
         frame::write_frame(s, Kind::Prove, prove.as_bytes(), BIG).unwrap();
         let (_, auth) = frame::read_frame(s, BIG).unwrap();
         let auth: Value = serde_json::from_slice(&auth).unwrap();
@@ -2098,9 +2143,7 @@ mod tests {
         assert_eq!(welcome(&mut s3, "rt3"), None, "a new session: no resume");
         assert_eq!(control_payload(&mut s3)["op"], "client", "the client frame first");
         held(&mut client_in, &sink, b"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/list\"}\n");
-        settled(&mut s3);
-        let (kind, replay, _, _) = next_frame(&mut s3);
-        assert_eq!((kind, replay["op"].as_str()), (Kind::Control, Some("replay")), "the replay first: {replay}");
+        let replay = settled(&mut s3);
         assert_eq!(replay["entries"], serde_json::from_str::<Value>(RECORD).unwrap());
         let (kind, _, seq, line) = next_frame(&mut s3);
         assert_eq!(kind, Kind::Message, "then the held line");
@@ -2123,9 +2166,7 @@ mod tests {
         let (mut s3, _) = listener.accept().unwrap();
         welcome(&mut s3, "rt3");
         assert_eq!(control_payload(&mut s3)["op"], "client");
-        settled(&mut s3);
-        let (kind, replay, _, _) = next_frame(&mut s3);
-        assert_eq!((kind, replay["op"].as_str()), (Kind::Control, Some("replay")), "the records first: {replay}");
+        assert_eq!(settled(&mut s3)["entries"], serde_json::from_str::<Value>(RECORD).unwrap(), "the records first");
         let (kind, _, rseq, init) = next_frame(&mut s3);
         let init: Value = serde_json::from_slice(&init).unwrap();
         assert_eq!(
@@ -2164,8 +2205,7 @@ mod tests {
             drop(s);
         };
         assert_eq!(sessions, 1, "one new session");
-        settled(&mut live);
-        assert_eq!(control_payload(&mut live)["op"], "replay");
+        assert_eq!(settled(&mut live)["op"], "replay");
         drop(client_in);
         until_op(&mut live, "bye");
         drop(live);
@@ -2184,20 +2224,13 @@ mod tests {
         let (mut s3, _) = listener.accept().unwrap();
         welcome(&mut s3, "rt3");
         assert_eq!(control_payload(&mut s3)["op"], "client");
-        settled(&mut s3);
-        assert_eq!(control_payload(&mut s3)["op"], "replay");
+        assert_eq!(settled(&mut s3)["op"], "replay");
         drop(s3);
         let (mut s4, _) = listener.accept().unwrap();
         assert_eq!(welcome(&mut s4, "rt4").as_deref(), Some("rt3"), "a resume");
         assert_eq!(control_payload(&mut s4)["op"], "client");
         held(&mut client_in, &sink, b"{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/list\"}\n");
-        settled(&mut s4);
-        let (kind, replay, _, _) = next_frame(&mut s4);
-        assert_eq!(
-            (kind, replay["op"].as_str()),
-            (Kind::Control, Some("replay")),
-            "the records again on the resumed session, first: {replay}"
-        );
+        let replay = settled(&mut s4);
         assert_eq!(replay["entries"], serde_json::from_str::<Value>(RECORD).unwrap());
         let (kind, _, seq, line) = next_frame(&mut s4);
         assert_eq!(kind, Kind::Message, "then the held line");
@@ -2210,7 +2243,7 @@ mod tests {
     }
 
     #[test]
-    fn a_resumed_session_holding_no_records_sends_no_replay() {
+    fn a_resumed_session_holding_no_records_replays_an_empty_list() {
         let (home, sock) = home();
         let listener = UnixListener::bind(&sock).unwrap();
         let (mut client_in, sink, done) = start_with(home, fast());
@@ -2225,9 +2258,10 @@ mod tests {
         assert_eq!(welcome(&mut s2, "rt2").as_deref(), Some("rt1"), "a resume");
         assert_eq!(control_payload(&mut s2)["op"], "client");
         held(&mut client_in, &sink, b"{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/list\"}\n");
-        settled(&mut s2);
+        // (protocol 2: a replay after every settle, an empty list when none are held -- the runtime then may replace)
+        assert_eq!(settled(&mut s2)["entries"], serde_json::json!([]));
         let (kind, op, seq, line) = next_frame(&mut s2);
-        assert_eq!(kind, Kind::Message, "no replay: the held line comes first ({op})");
+        assert_eq!(kind, Kind::Message, "then the held line ({op})");
         assert!(String::from_utf8_lossy(&line).contains("\"id\":9"));
         reply(&mut s2, seq.unwrap(), r#"{"jsonrpc":"2.0","id":9,"result":{}}"#);
         drop(client_in);

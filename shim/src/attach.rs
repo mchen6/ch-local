@@ -69,6 +69,9 @@ pub struct Attached {
     pub new_session: bool,
 }
 
+/// The reason an unproven PROTOCOL refusal is retried for (and the attach's last reason when the budget runs out on it).
+pub const UNPROVEN_PROTOCOL: &str = "a peer that has not proven this home's secret refused the protocol";
+
 #[derive(Debug)]
 pub enum AttachError {
     /// Not to be retried: the reason, for stderr and the -32603 answers.
@@ -78,6 +81,10 @@ pub enum AttachError {
     SharedFailed(crate::failed::Reason),
     /// The budget ran out; the last reason.
     GaveUp(String),
+    /// A peer that hasn't proven this home's secret refused the protocol, until the budget ran out: a runtime of another
+    /// release, most likely (or something squatting on the socket, so the session is never ended for it: still retried,
+    /// its requests answered with the different-releases line meanwhile)
+    DifferentReleases,
 }
 
 impl fmt::Display for AttachError {
@@ -86,6 +93,7 @@ impl fmt::Display for AttachError {
             AttachError::Stop(why) => write!(f, "{why}"),
             AttachError::SharedFailed(r) => write!(f, "the shared runtime failed ({r})"),
             AttachError::GaveUp(why) => write!(f, "no answer within {why}"),
+            AttachError::DifferentReleases => write!(f, "{UNPROVEN_PROTOCOL}"),
         }
     }
 }
@@ -243,6 +251,10 @@ fn attach_until(
     } else {
         budget.as_secs()
     };
+    // (the last reason an unproven protocol refusal: said as different releases, still retried by the relay)
+    if last == UNPROVEN_PROTOCOL {
+        return Err(AttachError::DifferentReleases);
+    }
     Err(AttachError::GaveUp(format!("{waited} s ({last})")))
 }
 
@@ -333,9 +345,7 @@ fn try_once(
             Err(Next::Reread("the runtime's proof did not check".into()))
         }
         // fixed text only: the peer proved nothing
-        Err(HandshakeError::UnprovenProtocol) => {
-            Err(Next::Later("a peer that has not proven this home's secret refused the protocol".into()))
-        }
+        Err(HandshakeError::UnprovenProtocol) => Err(Next::Later(UNPROVEN_PROTOCOL.into())),
         Err(HandshakeError::Refused { refusal, message }) => Err(match refusal {
             Refusal::BadProof => Next::Reread(format!("the runtime refused the proof ({message})")),
             Refusal::ResumeRefused => Next::NewSession,
@@ -429,7 +439,7 @@ mod tests {
                 let (k, hello) = frame::read_frame(&mut s, CAPS).unwrap();
                 assert_eq!(k, Kind::Hello);
                 let hello: Value = serde_json::from_slice(&hello).unwrap();
-                assert_eq!(hello["protocol"], 1);
+                assert_eq!(hello["protocol"], crate::handshake::PROTOCOL);
                 let nc: [u8; 32] = B64.decode(hello["nc"].as_str().unwrap()).unwrap().try_into().unwrap();
                 let mut ns = [0u8; 32];
                 getrandom::fill(&mut ns).unwrap();
@@ -443,7 +453,7 @@ mod tests {
                     _ => key,
                 };
                 let sk = secret::parse(format!("{}\n", hex(&prove_key)).as_bytes()).unwrap();
-                let ms = mac::server_proof(&sk, 1, &nc, &ns);
+                let ms = mac::server_proof(&sk, crate::handshake::PROTOCOL, &nc, &ns);
                 let prove = format!("{{\"ns\":\"{}\",\"ms\":\"{}\"}}", B64.encode(ns), B64.encode(ms));
                 frame::write_frame(&mut s, Kind::Prove, prove.as_bytes(), CAPS).unwrap();
                 if let Reply::RestartedWith(other) = reply {
@@ -458,7 +468,10 @@ mod tests {
                 let (k, auth) = frame::read_frame(&mut s, CAPS).unwrap();
                 assert_eq!(k, Kind::Auth);
                 let auth: Value = serde_json::from_slice(&auth).unwrap();
-                assert_eq!(B64.decode(auth["mc"].as_str().unwrap()).unwrap(), mac::client_proof(&sk, 1, &nc, &ns));
+                assert_eq!(
+                    B64.decode(auth["mc"].as_str().unwrap()).unwrap(),
+                    mac::client_proof(&sk, crate::handshake::PROTOCOL, &nc, &ns)
+                );
                 tx.send(auth.get("resume").and_then(Value::as_str).map(String::from)).unwrap();
                 let answer = match reply {
                     Reply::Welcome => (Kind::Welcome, r#"{"session":"s1","resumeToken":"rt_next","runtimeVersion":"8.0.0","maxToRuntime":8392704,"maxToShim":537919488}"#.to_string()),
@@ -1000,7 +1013,7 @@ mod windows_tests {
 const net = require('net'), crypto = require('crypto');
 const secret = Buffer.from(process.argv[1], 'hex'), name = process.argv[2];
 const frame = (k, p) => { const h = Buffer.alloc(5); h[0] = k.charCodeAt(0); h.writeUInt32BE(p.length, 1); return Buffer.concat([h, p]); };
-const mac = (label, a, b) => crypto.createHmac('sha256', secret).update(Buffer.concat([Buffer.from(label), Buffer.from([1]), a, b])).digest();
+const mac = (label, a, b) => crypto.createHmac('sha256', secret).update(Buffer.concat([Buffer.from(label), Buffer.from([2]), a, b])).digest();
 net.createServer((s) => {
   let buf = Buffer.alloc(0), stage = 0, nc, ns;
   s.on('error', () => {});

@@ -100,6 +100,15 @@ pub fn unreachable(id: &[u8], reason: &str) -> Vec<u8> {
 /// form says it. None for a path a terminal would not read plainly (a quote,
 /// a backtick, a dollar, a control character): the line keeps its words.
 pub fn status_command(root: &std::path::Path) -> Option<String> {
+    launcher_command(root, "status")
+}
+
+/// The home's own restart command, as status_command builds its own.
+pub fn restart_command(root: &std::path::Path) -> Option<String> {
+    launcher_command(root, "restart")
+}
+
+fn launcher_command(root: &std::path::Path, verb: &str) -> Option<String> {
     let launcher = root.join("bin").join("ch-local.js");
     // (only a launcher that is there: a partial install or a moved home
     // names none -- the medium, 4)
@@ -110,7 +119,31 @@ pub fn status_command(root: &std::path::Path) -> Option<String> {
     if s.chars().any(|c| unsafe_in_command(c) && !(cfg!(windows) && c == '\\')) {
         return None;
     }
-    Some(format!("node \"{s}\" status"))
+    Some(format!("node \"{s}\" {verb}"))
+}
+
+/// The line for a runtime of another release (an unproven PROTOCOL refusal: which side is behind can't be trusted from
+/// it, so `status`, which reads trusted local files, says which): business's words, 11-30.
+pub fn different_releases_line(status: &Option<String>, restart: &Option<String>) -> String {
+    match (restart, status) {
+        (Some(r), Some(s)) => format!(
+            "countinghouse's runtime and this session are different releases: restart the shared runtime (`{r}`) and this client; `{s}` says which one is behind"
+        ),
+        _ => "countinghouse's runtime and this session are different releases: restart the shared runtime (ch-local restart) and this client; ch-local status says which one is behind".to_string(),
+    }
+}
+
+/// The answer to a request while a runtime of another release refuses this shim (still retried: an unproven refusal never
+/// ends a session).
+pub fn different_releases(id: &[u8], status: &Option<String>, restart: &Option<String>) -> Vec<u8> {
+    let message = serde_json::to_string(&different_releases_line(status, restart)).unwrap_or_else(|_| "\"\"".into());
+    let mut out = Vec::with_capacity(400);
+    out.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":");
+    out.extend_from_slice(id);
+    out.extend_from_slice(b",\"error\":{\"code\":-32603,\"message\":");
+    out.extend_from_slice(message.as_bytes());
+    out.extend_from_slice(b"}}");
+    out
 }
 
 /// A character a terminal would not read plainly in a printed command:
