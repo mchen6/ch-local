@@ -323,7 +323,13 @@ mod windows {
         let aces: Vec<Ace<'_>> = acl
             .rules
             .iter()
-            .map(|r| Ace { sid: &r.sid, allow: r.allow, inherit_only: r.inherit_only, inherits: r.inherits, mask: r.mask })
+            .map(|r| Ace {
+                sid: &r.sid,
+                allow: r.allow,
+                inherit_only: r.inherit_only,
+                inherits: r.inherits,
+                mask: r.mask,
+            })
             .collect();
         match private_problem("it", &user, &acl.owner, &aces, acl.other_aces, dir) {
             Some(p) => Err(refuse(path, p.trim_start_matches("it ").to_string())),
