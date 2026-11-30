@@ -3341,3 +3341,86 @@ test('a load answered ok with a kept that can\'t be read: the neutral line, neve
     await s.done;
   }
 });
+
+// Optional calls (the medium review's 1, round 2): a part this start loaded without its credential, reached only
+// optionally, keeps its pack loaded when its credential is added while running: the runtime has no slot for it until a
+// restart, so it still runs without one, and the applier judges it as it was at start -- never an unload
+const optionalPart = (home) => {
+  const where = require('../lib/home').layout({COUNTINGHOUSE_HOME: home});
+  const rec = require('../lib/module-record').readModulesRecord(where);
+  const dir = require('../lib/store-paths').versionDir(where, '@countinghouse/ch-pack-ci-failure-triage', rec.modules['@countinghouse/ch-pack-ci-failure-triage'].version);
+  const pj = path.join(dir, 'package.json');
+  const mode = fs.statSync(pj).mode;
+  fs.chmodSync(dir, 0o755); fs.chmodSync(pj, 0o644);
+  const pkg = JSON.parse(fs.readFileSync(pj, 'utf8'));
+  const toGithub = pkg.countinghouse.calls.filter((c) => c.startsWith('ch-access-github/'));
+  fs.writeFileSync(pj, JSON.stringify({...pkg, countinghouse: {...pkg.countinghouse, optionalCalls: toGithub, optionalWithout: {'ch-access-github': 'no run is read'}}}));
+  fs.chmodSync(pj, mode);
+};
+
+test('an optional part\'s credential added while running keeps its pack loaded (it waits for a restart)', async () => {
+  const optional = optionalPart;
+  const s = await running({bound: null, beforeStart: optional, deep: true});
+  try {
+    await until(() => s.args() != null);
+    assert.ok(s.args().some((a, i) => s.args()[i - 1] === '--partDir' && a.includes('ch-access-github')), 'started with the part, without its credential');
+    bindAccess(s.home);
+    // (a later change makes the applier read the credentials again)
+    fs.writeFileSync(path.join(s.home, 'settings.json'), JSON.stringify({version: 1, values: {requestTimeout: 20000}}));
+    await until(() => s.requests.some((m) => m.type === 'set' && m.name === 'requestTimeout'));
+    assert.deepStrictEqual(s.requests.filter((m) => m.type === 'unload').map(named), [], 'nothing unloaded');
+    // (and told once, the pack's own phrase, the restart whole)
+    const line = 'ch-pack-ci-failure-triage: on; ch-access-github\'s credential was added after this start, so no run is read until the next start: restart your client';
+    await until(() => notices(s).some(([, t]) => t === line));
+    fs.writeFileSync(path.join(s.home, 'settings.json'), JSON.stringify({version: 1, values: {requestTimeout: 25000}}));
+    await until(() => s.requests.some((m) => m.type === 'set' && m.name === 'requestTimeout' && m.value === 25));
+    assert.strictEqual(notices(s).filter(([, t]) => t === line).length, 1, 'told once');
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
+// the Fable high on #250, 2: a pack turned on after start loads with its optional part waived; adding the credential then
+// waits for a restart as for a part start waived -- never an unload
+test('a pack turned on while running, its optional part without a credential: adding the credential unloads nothing', async () => {
+  const s = await running({bound: null, deep: true, beforeStart: (home) => {
+    optionalPart(home);
+    fs.writeFileSync(path.join(home, 'settings.json'), JSON.stringify({version: 1, values: {'pack.ci-failure-triage': false}}));
+  }});
+  try {
+    await until(() => s.args() != null);
+    fs.writeFileSync(path.join(s.home, 'settings.json'), JSON.stringify({version: 1, values: {'pack.ci-failure-triage': true}}));
+    await until(() => s.requests.some((m) => m.type === 'load' && named(m) === '@countinghouse/ch-pack-ci-failure-triage'));
+    bindAccess(s.home);
+    fs.writeFileSync(path.join(s.home, 'settings.json'), JSON.stringify({version: 1, values: {'pack.ci-failure-triage': true, requestTimeout: 20000}}));
+    await until(() => s.requests.some((m) => m.type === 'set' && m.name === 'requestTimeout'));
+    assert.deepStrictEqual(s.requests.filter((m) => m.type === 'unload').map(named), [], 'nothing unloaded');
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
+// the Fable high on #250, 3: a credential removed while running, its part reached only optionally: the pack stays up, loaded
+// again without the part's old slot (no credential keeps the caller), said once
+test('an optional part\'s credential removed while running: its pack is loaded again without it, never left down', async () => {
+  const s = await running({deep: true, beforeStart: optionalPart});
+  try {
+    await until(() => s.args() != null);
+    require('../lib/credential-store').unbind(s.home, ACCESS, {held: require('./store-helpers').FIXTURE_HELD});
+    const scenario = '@countinghouse/ch-pack-ci-failure-triage';
+    await until(() => s.requests.some((m) => m.type === 'load' && named(m) === scenario));
+    const unload = s.requests.find((m) => m.type === 'unload' && named(m) === scenario);
+    assert.strictEqual(unload != null ? unload.notice : null, 'ch-pack-ci-failure-triage: ch-access-github\'s credential was removed, so no run is read from now on; the pack goes on working without it', JSON.stringify(unload));
+    const load = s.requests.find((m) => m.type === 'load' && named(m) === scenario);
+    assert.ok(load.credentials == null || load.credentials[ACCESS] == null, `no slot for the part: ${JSON.stringify(load.credentials)}`);
+    // (and once: a later change sends no second unload)
+    fs.writeFileSync(path.join(s.home, 'settings.json'), JSON.stringify({version: 1, values: {requestTimeout: 20000}}));
+    await until(() => s.requests.some((m) => m.type === 'set' && m.name === 'requestTimeout'));
+    assert.strictEqual(s.requests.filter((m) => m.type === 'unload').length, 1, JSON.stringify(s.requests.map((m) => m.type)));
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
