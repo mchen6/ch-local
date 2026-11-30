@@ -169,7 +169,11 @@ says where each gate's change is confirmed: `terminal` or `conversation`.
 - `off` counts only as the history records it (`settingsAt`): a
   `settings.json` edited by hand to off, which start only reports, leaves
   every gate at a terminal, as does an operator's ceiling that forbids it (or
-  can't be trusted), read at each gate. An unknown change or settings that
+  can't be trusted), read at each gate. The ceiling key that does this today
+  is `"conversation": false` (it forbids conversational loosening entirely);
+  countinghouse's ceiling doesn't accept `confirmAtTerminal` in `forbid` yet.
+  `uninstall --keep-data` keeps `settings.json` and `history.jsonl`, so a
+  counted off stays counted across a reinstall. An unknown change or settings that
   can't be read: a terminal. This stops accidents, and an edited file
   passing as the user's choice; it is no barrier to a shell that can write
   any file in the home.

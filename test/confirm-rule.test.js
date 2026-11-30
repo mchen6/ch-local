@@ -61,9 +61,14 @@ test('forward is a newer version by semver precedence; a downgrade, the same ver
   assert.strictEqual(upgradeOp('1.0.1', '1.1.0', {...none, running: '1.0.1'}), 'forward-upgrade');
   assert.strictEqual(upgradeOp('1.1.0', '1.0.1'), 'upgrade-other');
   // (a newer version an automatic upgrade holds back is not forward: the one place, heldBack)
-  for (const facts of [{major: true}, {breaking: true}, {adds: ['the pack x']}, {identity: ['a new publisher']}]) {
-    assert.strictEqual(upgradeOp('1.0.1', '2.0.0', facts), 'upgrade-other', JSON.stringify(facts));
+  const {heldBack} = require('../lib/confirm-rule');
+  for (const [facts, why] of [[{major: true}, 'major'], [{breaking: true}, 'breaking'], [{adds: ['the pack x']}, 'adds'], [{identity: ['a new builder']}, 'identity'],
+    [{running: '9.0.0'}, 'running']]) {
+    const full = {...none, installed: '1.0.1', ...facts};
+    assert.strictEqual(heldBack(full), why, JSON.stringify(facts));
+    assert.strictEqual(upgradeOp('1.0.1', '1.1.0', full), 'upgrade-other', JSON.stringify(facts));
   }
+  assert.strictEqual(heldBack({major: true}), 'unknown', 'partial facts: unknown');
   assert.strictEqual(upgradeOp('1.0.1', '1.0.2', {major: false, breaking: false, adds: [], identity: []}), 'forward-upgrade');
 });
 
@@ -92,6 +97,9 @@ test('settings set: the opt-out off lets a loosening through outside a terminal;
   assert.strictEqual(history.filter((h) => h.setting === 'requestTimeout').pop().confirmed, 'conversation');
   // (off again from the shell, off already: no change, so nothing is loosened or asked)
   assert.strictEqual((await cliSet(where, 'confirmAtTerminal', 'off', shell())).code, 0, 'the same value: no change, nothing loosened');
+  // (and the counted off still counts: nothing was written; a loosening still passes from the shell)
+  assert.strictEqual(history.length, fs.readFileSync(path.join(home, 'history.jsonl'), 'utf8').trim().split('\n').length, 'no line written');
+  assert.strictEqual((await cliSet(where, 'requestTimeout', '95s', shell())).code, 0, 'still off');
   // (on, from the shell: a tightening, never refused)
   assert.strictEqual((await cliSet(where, 'confirmAtTerminal', 'on', shell())).code, 0);
   assert.strictEqual((await cliSet(where, 'requestTimeout', '100s', shell())).code, 2, 'back at a terminal');
@@ -133,6 +141,7 @@ test('settingsAt: confirmAtTerminal off counts only as the history records it; a
     // (the key an operator can write today: "conversation": false forbids conversational loosening entirely)
     reader({state: 'trusted', file: '/etc/countinghouse/ceiling.json', ceiling: {forbid: [], conversation: false}});
     assert.strictEqual(confirmBy('uninstall', {settings: settingsAt(where)}), 'terminal', 'conversation forbidden by the ceiling');
+    assert.match(statusLine(where), /are confirmed at a terminal: this machine's operator ceiling keeps them there, though confirmAtTerminal is off$/);
     assert.strictEqual(ceilingModule.ceilingRefusal(ceilingModule.ceilingFor(where), 'confirmAtTerminal', false).code, 'SETTING_FORBIDDEN_BY_CEILING', 'and off is refused at set');
     assert.strictEqual(ceilingModule.ceilingRefusal(ceilingModule.ceilingFor(where), 'confirmAtTerminal', true), null, 'on never is');
     reader({state: 'trusted', file: '/etc/countinghouse/ceiling.json', ceiling: {forbid: [], conversation: true}});
