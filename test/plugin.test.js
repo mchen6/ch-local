@@ -123,7 +123,7 @@ test('the setup skill: its frontmatter, the checked sentences verbatim, nothing 
   assert.ok(!/dev-server|countinghouse-dev|section 8/.test(skill));
   // (no credential handed through the conversation: no export of one, no value)
   assert.ok(!/\bexport [A-Z_]+=|GITHUB_TOKEN=|ghp_|github_pat_/.test(skill));
-  assert.strictEqual(require('node:crypto').createHash('sha256').update(skill).digest('hex'), '9616e967551ded7472dab2069f8b700b4f3b6ea3b3ae136079f480db313b0d68', 'the checked text, byte for byte');
+  assert.strictEqual(require('node:crypto').createHash('sha256').update(skill).digest('hex'), 'db91163739d4a704fc39c4d2ad536733b525fce1799bede07ff7b5911d9b7f61', 'the checked text, byte for byte');
 });
 
 test('launch.js without an installed launcher exits non-zero with one line naming the install command', () => {
@@ -498,7 +498,7 @@ test('the setup skill: every ch-local command the agent runs carries --english a
     [['--english ', 'status'], ['--english ', 'credentials'], ['--english ', 'status'], ['--english ', 'install'], ['--english ', 'install'], ['--english ', 'snippet'], ['--english ', 'upgrade']],
     agent.map((s) => s.cmd).join('\n'));
   assert.ok(theirs.length >= 2 && theirs.every((s) => !s.cmd.includes('--english')), theirs.map((s) => s.cmd).join('\n'));
-  assert.ok(skill.includes('Every ch-local command you run yourself carries `--english` right after the launcher'), 'the skill says why');
+  assert.ok(skill.includes("Run every ch-local command yourself with `--english` right after the launcher, so what it prints stays English for you, whatever language the user chose; don't add it to a command you give the user to run in their own terminal."), 'the skill says why, in the words passed');
   // (and in the other shipped skills, by the same rule: a command the agent runs carries it, the user's never)
   for (const other of ['ci-failure-triage', 'countinghouse-module']) {
     const text = fs.readFileSync(path.join(PLUGIN, 'skills', other, 'SKILL.md'), 'utf8');
