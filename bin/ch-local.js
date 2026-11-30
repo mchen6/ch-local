@@ -455,7 +455,10 @@ function realIo() {
         child.on('exit', (code, signal) => resolve(code != null ? code : (signal != null ? 1 : 0)));
       });
       return {kill: (signal) => { try { child.kill(signal); } catch (err) { /* already gone */ } }, exited, pid: child.pid,
-        ...(control ? {send: (m) => child.send(m), onMessage: (fn) => child.on('message', fn)} : {})};
+        ...(control ? {send: (m) => child.send(m), onMessage: (fn) => child.on('message', fn),
+          // (the control channel closed: a shared runtime takes that as its
+          // drain, then exits -- the Windows stop, lib/start.js)
+          disconnect: () => { try { if (child.connected) child.disconnect(); } catch (err) { /* already gone */ } }} : {})};
     }
   };
 }

@@ -1751,9 +1751,7 @@ test('a restart whose drain runs out its bound says so, and what happens to a ca
     await adopted(home);
     await requestRestart(home);
     await s.nth(1);
-    assert.match(io.err, process.platform === 'win32'
-      ? /the drain reached its 1 s limit; restarting the runtime \(on Windows, a call still running ends at once\)/
-      : /the drain reached its 1 s limit; restarting the runtime \(a call still running gets up to 13 s more, then is cut\)/);
+    assert.match(io.err, /the drain reached its 1 s limit; restarting the runtime \(a call still running gets up to 13 s more, then is cut\)/);
     s.hangDrain = false;
     io.signal('SIGTERM');
     const two = s.calls[1];
