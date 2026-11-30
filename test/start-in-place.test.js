@@ -3337,3 +3337,34 @@ test('a load answered ok with a kept that can\'t be read: the neutral line, neve
     await s.done;
   }
 });
+
+// Optional calls (the medium review's 1, round 2): a part this start loaded without its credential, reached only
+// optionally, keeps its pack loaded when its credential is added while running: the runtime has no slot for it until a
+// restart, so it still runs without one, and the applier judges it as it was at start -- never an unload
+test('an optional part\'s credential added while running keeps its pack loaded (it waits for a restart)', async () => {
+  const optional = (home) => {
+    const where = require('../lib/home').layout({COUNTINGHOUSE_HOME: home});
+    const rec = require('../lib/module-record').readModulesRecord(where);
+    const dir = require('../lib/store-paths').versionDir(where, '@countinghouse/ch-pack-ci-failure-triage', rec.modules['@countinghouse/ch-pack-ci-failure-triage'].version);
+    const pj = path.join(dir, 'package.json');
+    const mode = fs.statSync(pj).mode;
+    fs.chmodSync(dir, 0o755); fs.chmodSync(pj, 0o644);
+    const pkg = JSON.parse(fs.readFileSync(pj, 'utf8'));
+    const toGithub = pkg.countinghouse.calls.filter((c) => c.startsWith('ch-access-github/'));
+    fs.writeFileSync(pj, JSON.stringify({...pkg, countinghouse: {...pkg.countinghouse, optionalCalls: toGithub, optionalWithout: {'ch-access-github': 'no run is read'}}}));
+    fs.chmodSync(pj, mode);
+  };
+  const s = await running({bound: null, beforeStart: optional});
+  try {
+    await until(() => s.args() != null);
+    assert.ok(s.args().some((a, i) => s.args()[i - 1] === '--partDir' && a.includes('ch-access-github')), 'started with the part, without its credential');
+    bindAccess(s.home);
+    // (a later change makes the applier read the credentials again)
+    fs.writeFileSync(path.join(s.home, 'settings.json'), JSON.stringify({version: 1, values: {requestTimeout: 20000}}));
+    await until(() => s.requests.some((m) => m.type === 'set' && m.name === 'requestTimeout'));
+    assert.deepStrictEqual(s.requests.filter((m) => m.type === 'unload').map(named), [], 'nothing unloaded');
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
