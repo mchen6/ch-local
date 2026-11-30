@@ -11,14 +11,15 @@ const path = require('node:path');
 const {tmp} = require('./fake-io');
 const {readPrivateIn} = require('../lib/private-file');
 const {privateProblem} = require('../lib/win-acl');
+const {readAs} = require('./win-acl-reader');
 
 const me = 'S-1-5-21-1-2-3-1001';
 const mine = {owner: me, user: me, otherAces: false, rules: [{sid: me, type: 'Allow', rights: 2032127}, {sid: 'S-1-5-18', type: 'Allow', rights: 2032127}]};
 const open = {owner: me, user: me, otherAces: false, rules: [{sid: me, type: 'Allow', rights: 2032127}, {sid: 'S-1-5-32-545', type: 'Allow', rights: 1179817}]};
 const reader = (aclOf) => {
   const seen = {prefetched: [], single: 0};
-  return {seen, acl: {privateProblem, fileAcl: () => { seen.single++; return mine; },
-    prefetch: (paths) => { seen.prefetched.push(paths.map((p) => path.resolve(p))); return aclOf; }}};
+  return {seen, acl: {privateProblem, fileAcl: (p) => { seen.single++; return readAs(p, mine); },
+    prefetch: (paths) => { seen.prefetched.push(paths.map((p) => path.resolve(p))); return (p) => readAs(p, aclOf(p)); }}};
 };
 
 test('Windows: the folder and the file in one prefetch, never a single read; the bytes read', () => {
@@ -44,7 +45,7 @@ test('Windows: a file another user can reach is refused as before, from the pref
 test('Windows: a missing file is refused by lstat as before; no ACL read of it', () => {
   const dir = tmp('ch-pf-win-');
   const asked = [];
-  const acl = {privateProblem, fileAcl: () => mine, prefetch: () => (p) => { asked.push(path.resolve(p)); return mine; }};
+  const acl = {privateProblem, fileAcl: (p) => readAs(p, mine), prefetch: () => (p) => { asked.push(path.resolve(p)); return readAs(p, mine); }};
   assert.throws(() => readPrivateIn(dir, 'secret', 80, 'win32', acl), (e) => e.code === 'ENOENT');
   assert.deepStrictEqual(asked, [path.resolve(dir)]);
 });
@@ -55,7 +56,7 @@ test('Windows: a path the batch could not answer goes to the caller\'s own singl
   const dir = tmp('ch-pf-win-');
   fs.writeFileSync(path.join(dir, 'secret'), 'abc');
   const asked = [];
-  const acl = {privateProblem, fileAcl: (p) => { asked.push(path.resolve(p)); return mine; },
+  const acl = {privateProblem, fileAcl: (p) => { asked.push(path.resolve(p)); return readAs(p, mine); },
     prefetch: (paths, opts) => require('../lib/win-acl').prefetch(paths, Object.assign({}, opts, {run: () => { throw new Error('the run failed'); }}))};
   assert.strictEqual(readPrivateIn(dir, 'secret', 80, 'win32', acl).toString(), 'abc');
   assert.deepStrictEqual(asked, [path.resolve(dir), path.resolve(dir, 'secret')]);
@@ -65,7 +66,7 @@ test('Windows: a reader with no prefetch is used as before, two single reads', (
   const dir = tmp('ch-pf-win-');
   fs.writeFileSync(path.join(dir, 'secret'), 'abc');
   let single = 0;
-  assert.strictEqual(readPrivateIn(dir, 'secret', 80, 'win32', {privateProblem, fileAcl: () => { single++; return mine; }}).toString(), 'abc');
+  assert.strictEqual(readPrivateIn(dir, 'secret', 80, 'win32', {privateProblem, fileAcl: (p) => { single++; return readAs(p, mine); }}).toString(), 'abc');
   assert.strictEqual(single, 2);
 });
 
@@ -76,12 +77,12 @@ test('Windows: a folder whose inherit-only rule grants another account more than
   const {checkPathWindows} = require('../lib/private-file');
   const dir = tmp('ch-pf-win-');
   const inheritOnly = {owner: me, user: me, otherAces: false, rules: [{sid: me, type: 'Allow', rights: 2032127}, {sid: 'S-1-5-32-545', type: 'Allow', rights: 0x2, inheritOnly: true}]};
-  const acl = {privateProblem, fileAcl: () => inheritOnly};
+  const acl = {privateProblem, fileAcl: (p) => readAs(p, inheritOnly)};
   assert.throws(() => checkPathWindows(dir, true, acl), (e) => /inherit-only rule for S-1-5-32-545/.test(e.message), 'the folder');
   const file = path.join(dir, 'f'); fs.writeFileSync(file, 'x');
   assert.doesNotThrow(() => checkPathWindows(file, false, acl), 'the file');
   // (and a folder whose rules are all its own is read as before)
-  assert.doesNotThrow(() => checkPathWindows(dir, true, {privateProblem, fileAcl: () => mine}));
+  assert.doesNotThrow(() => checkPathWindows(dir, true, {privateProblem, fileAcl: (p) => readAs(p, mine)}));
 });
 
 test('Windows: readPrivateIn refuses a folder whose prefetched ACL has another account\'s inherit-only rule; the file is never read', () => {
@@ -101,21 +102,37 @@ test('Windows: a folder another account could change is never repaired; one it c
   const {fixHint} = require('../lib/win-acl');
   const dir = tmp('ch-pf-win-');
   const writes = {owner: me, user: me, otherAces: false, rules: [{sid: me, type: 'Allow', rights: 2032127}, {sid: 'S-1-5-32-545', type: 'Allow', rights: 0x2, inheritOnly: true}]};
-  assert.throws(() => checkPathWindows(dir, true, {privateProblem, fileAcl: () => writes}),
+  assert.throws(() => checkPathWindows(dir, true, {privateProblem, fileAcl: (p) => readAs(p, writes)}),
     (e) => e.code === 'NOT_PRIVATE' && e.message.endsWith('; it may already have been changed: install ch-local again (`npx @countinghouse/ch-local@latest install`), which puts back a checked copy') && !e.message.includes('PowerShell') && /inherit-only rule for S-1-5-32-545/.test(e.message));
   // (owned by Administrators, as an elevated process's folders are: its own, so the install ending)
   const admin = {...writes, owner: 'S-1-5-32-544'};
-  assert.throws(() => checkPathWindows(dir, true, {privateProblem, fileAcl: () => admin}),
+  assert.throws(() => checkPathWindows(dir, true, {privateProblem, fileAcl: (p) => readAs(p, admin)}),
     (e) => e.message.endsWith('; it may already have been changed: install ch-local again (`npx @countinghouse/ch-local@latest install`), which puts back a checked copy'));
   // (another owner: the same, whatever its rules)
   const owned = {...writes, owner: 'S-1-5-21-1-2-3-999', rules: [{sid: me, type: 'Allow', rights: 2032127}]};
-  assert.throws(() => checkPathWindows(dir, true, {privateProblem, fileAcl: () => owned}),
+  assert.throws(() => checkPathWindows(dir, true, {privateProblem, fileAcl: (p) => readAs(p, owned)}),
     (e) => e.message.endsWith('; it may already have been changed: move it aside, then install ch-local again (`npx @countinghouse/ch-local@latest install`)') && !e.message.includes('PowerShell'));
   const reads = {owner: me, user: me, otherAces: false, rules: [{sid: me, type: 'Allow', rights: 2032127}, {sid: 'S-1-5-32-545', type: 'Allow', rights: 0x120089, inheritOnly: true}]};
-  const hint = fixHint(dir, reads, {directory: true});
+  const hint = fixHint(dir, readAs(dir, reads), {directory: true});
   assert.ok(hint != null && hint.includes('PurgeAccessRules') && hint.includes('S-1-5-32-545'), hint);
-  assert.throws(() => checkPathWindows(dir, true, {privateProblem, fileAcl: () => reads}),
+  assert.throws(() => checkPathWindows(dir, true, {privateProblem, fileAcl: (p) => readAs(p, reads)}),
     (e) => e.message.endsWith(`; to make it this user's alone, in Windows PowerShell (powershell.exe):\n  ${hint}`) && /inherit-only rule for S-1-5-32-545/.test(e.message));
+});
+
+// A path read by the other reader (a folder read as a file, a file as a folder: it changed kind since the lstat, what a swap looks
+// like) is put back by a reinstall, as a folder another account could change, never the lines
+test('Windows: a folder read as a file, or a file read as a folder, is refused with the reinstall advice, never the lines', () => {
+  const {checkPathWindows} = require('../lib/private-file');
+  const dir = tmp('ch-pf-win-');
+  const file = path.join(dir, 'secret');
+  fs.writeFileSync(file, 'abc');
+  const AGAIN = 'it may already have been changed: install ch-local again (`npx @countinghouse/ch-local@latest install`), which puts back a checked copy';
+  assert.throws(() => checkPathWindows(dir, true, {privateProblem, fileAcl: () => ({...mine, reader: 'file'})}),
+    (e) => e.code === 'NOT_PRIVATE' && e.message === `${dir} was read as a file, not as the folder it should be; ${AGAIN}`);
+  assert.throws(() => checkPathWindows(file, false, {privateProblem, fileAcl: () => ({...open, reader: 'directory'})}),
+    (e) => e.code === 'NOT_PRIVATE' && e.message === `${file} was read as a folder, not as the file it should be; ${AGAIN}`);
+  // (a reader not said: the ACL could not be read, as before)
+  assert.throws(() => checkPathWindows(dir, true, {privateProblem, fileAcl: () => mine}), (e) => e.message.startsWith(`${dir}: ${dir}'s ACL could not be read`));
 });
 
 // On Windows itself: the hinted commands clear a real inherit-only grant on a real folder, and the folder then passes

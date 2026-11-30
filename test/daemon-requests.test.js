@@ -112,9 +112,9 @@ test('Windows (injected): a daemon directory whose DACL is not private gets no r
   try {
     const dir = path.join(h, 'run', 'daemon');
     const user = 'S-1-5-21-1-2-3-1001';
-    const priv = () => ({user, owner: user, otherAces: false, rules: [{sid: user, rights: 2032127, type: 'Allow', inheritOnly: false}]});
-    const open = () => ({user, owner: user, otherAces: false, rules: [{sid: 'S-1-1-0', rights: 2032127, type: 'Allow', inheritOnly: false}]});
-    const flows = () => ({user, owner: user, otherAces: false, rules: [{sid: 'S-1-1-0', rights: 2032127, type: 'Allow', inheritOnly: true}]});
+    const priv = () => ({user, owner: user, otherAces: false, reader: 'directory', rules: [{sid: user, rights: 2032127, type: 'Allow', inheritOnly: false}]});
+    const open = () => ({user, owner: user, otherAces: false, reader: 'directory', rules: [{sid: 'S-1-1-0', rights: 2032127, type: 'Allow', inheritOnly: false}]});
+    const flows = () => ({user, owner: user, otherAces: false, reader: 'directory', rules: [{sid: 'S-1-1-0', rights: 2032127, type: 'Allow', inheritOnly: true}]});
     for (const acl of [open, flows, () => { throw new Error('denied'); }]) {
       assert.strictEqual(await requestUpgrade(h, {platform: 'win32', fileAcl: acl}), false);
       assert.ok(!fs.existsSync(path.join(dir, 'requests')));

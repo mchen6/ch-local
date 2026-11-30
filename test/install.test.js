@@ -1650,18 +1650,18 @@ test('Windows: install makes a new home private, and refuses an existing one ano
   const made = [];
   const h = path.join(home(), 'new-home');
   const ME0 = 'S-1-5-21-1-2-3-1001';
-  const PRIVATE0 = {user: ME0, owner: ME0, otherAces: false, rules: [{sid: ME0, rights: 2032127, type: 'Allow', inheritOnly: false}]};
+  const PRIVATE0 = {user: ME0, owner: ME0, otherAces: false, reader: 'directory', rules: [{sid: ME0, rights: 2032127, type: 'Allow', inheritOnly: false}]};
   assert.strictEqual(ensureHome(h, 'win32', {makePrivateDirs: (dirs, read) => { made.push([dirs, read]); return [PRIVATE0]; }}), true);
   // (read is never empty: makePrivateDirs refuses an empty list)
   assert.deepStrictEqual(made, [[[h], [h]]], 'made private as it is made, its ACL read back');
   const ME = 'S-1-5-21-1-2-3-1001';
-  const OPEN = {user: ME, owner: ME, otherAces: false, rules: [{sid: 'S-1-1-0', rights: 1245631, type: 'Allow', inheritOnly: false}]};
-  const PRIVATE = {user: ME, owner: ME, otherAces: false, rules: [{sid: ME, rights: 2032127, type: 'Allow', inheritOnly: false}]};
+  const OPEN = {user: ME, owner: ME, otherAces: false, reader: 'directory', rules: [{sid: 'S-1-1-0', rights: 1245631, type: 'Allow', inheritOnly: false}]};
+  const PRIVATE = {user: ME, owner: ME, otherAces: false, reader: 'directory', rules: [{sid: ME, rights: 2032127, type: 'Allow', inheritOnly: false}]};
   // (a lookup that names none: on a Windows runner Windows' own would name S-1-1-0, in the runner's language)
   const unnamed = () => ({names: {}, machine: null, localAppData: null});
   assert.strictEqual(unsafeHomeLine(h, 'win32', {fileAcl: () => PRIVATE}), null);
   assert.strictEqual(unsafeHomeLine(h, 'win32', {fileAcl: () => OPEN, principalNames: unnamed}), 'this home can be changed by S-1-1-0, so another account could change what runs from it; it may already have been changed: move it aside and install again');
-  const READABLE = {user: ME, owner: ME, otherAces: false, rules: [{sid: 'S-1-1-0', rights: 1179817, type: 'Allow', inheritOnly: false}]};
+  const READABLE = {user: ME, owner: ME, otherAces: false, reader: 'directory', rules: [{sid: 'S-1-1-0', rights: 1179817, type: 'Allow', inheritOnly: false}]};
   assert.match(String(unsafeHomeLine(h, 'win32', {fileAcl: () => READABLE, principalNames: unnamed})), /^this home is readable by S-1-1-0, so another account could read what is stored in it, its credentials included; make it a folder only you can read, in Windows PowerShell \(powershell\.exe\): icacls '/);
 });
 
@@ -1739,7 +1739,7 @@ test('install writes its launcher 0600, even over an older 0664 one (high L6)', 
 test('Windows: a new home whose DACL is not private after makePrivateDirs is refused (high L5)', () => {
   const {ensureHome} = require('../lib/home');
   const ME = 'S-1-5-21-1-2-3-1001';
-  const OPEN = {user: ME, owner: ME, otherAces: false, rules: [{sid: 'S-1-1-0', rights: 1245631, type: 'Allow', inheritOnly: false}]};
+  const OPEN = {user: ME, owner: ME, otherAces: false, reader: 'directory', rules: [{sid: 'S-1-1-0', rights: 1245631, type: 'Allow', inheritOnly: false}]};
   assert.throws(() => ensureHome(path.join(home(), 'h2'), 'win32', {makePrivateDirs: () => [OPEN]}), /could not be made private: it is accessible by S-1-1-0/);
 });
 
@@ -1766,7 +1766,7 @@ test('a first install under a folder another user could write in is refused, and
 test('Windows: a new home that is not empty once its DACL is set is refused (F4)', () => {
   const {ensureHome} = require('../lib/home');
   const ME = 'S-1-5-21-1-2-3-1001';
-  const PRIVATE = {user: ME, owner: ME, otherAces: false, rules: [{sid: ME, rights: 2032127, type: 'Allow', inheritOnly: false}]};
+  const PRIVATE = {user: ME, owner: ME, otherAces: false, reader: 'directory', rules: [{sid: ME, rights: 2032127, type: 'Allow', inheritOnly: false}]};
   const h = path.join(home(), 'planted');
   assert.throws(() => ensureHome(h, 'win32', {makePrivateDirs: ([d]) => { fs.writeFileSync(path.join(d, 'planted.js'), 'x'); return [PRIVATE]; }}), /is not empty/);
 });
@@ -1789,8 +1789,8 @@ test('install replaces a launcher that is a link, never writing through it (F8)'
 test('fixHint on a folder grants inheritable full control, so its own files stay reachable (F13)', () => {
   const {fixHint} = require('../lib/win-acl');
   const acl = {user: 'S-1-5-21-1-2-3-1001', owner: 'S-1-5-21-1-2-3-1001', rules: [{sid: 'S-1-1-0'}]};
-  assert.match(fixHint('C:\\h', acl, {directory: true}), /'\*S-1-5-21-1-2-3-1001:\(OI\)\(CI\)F' '\*S-1-5-18:\(OI\)\(CI\)F'/);
-  assert.match(fixHint('C:\\h\\f', acl), /'\*S-1-5-21-1-2-3-1001:F' '\*S-1-5-18:F'/);
+  assert.match(fixHint('C:\\h', {...acl, reader: 'directory'}, {directory: true}), /'\*S-1-5-21-1-2-3-1001:\(OI\)\(CI\)F' '\*S-1-5-18:\(OI\)\(CI\)F'/);
+  assert.match(fixHint('C:\\h\\f', {...acl, reader: 'file'}), /'\*S-1-5-21-1-2-3-1001:F' '\*S-1-5-18:F'/);
 });
 
 test('only lib/ceiling.js says "the operator\'s ceiling file": an open home is said as the home\'s (F7)', () => {
