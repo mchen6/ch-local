@@ -116,7 +116,7 @@ test('reach widened and narrowed: calls, the origin, permissions, each named, in
   assert.strictEqual(await addModule({dir}, io, {where}), 0, io.err);
   assert.strictEqual(linesOf(io.out)[2], 'What it can reach changed: it now also calls ch-step-redact; it no longer calls ch-access-github; it now reaches https://api.two.invalid instead of https://api.one.invalid; '
     + 'it now sends a key to https://api.two.invalid; it no longer sends a key to https://api.one.invalid; '
-    + 'it now asks for the path /a (read and write), the network host h.invalid; it no longer asks for the path /a (read), the environment variable OLD_VAR');
+    + 'it now asks for the path /a (read and write), the network host h.invalid (any port); it no longer asks for the path /a (read), the environment variable OLD_VAR');
 });
 
 test('an origin that appears or disappears', async () => {
@@ -247,7 +247,31 @@ test('M2: permissions are compared by their values, never by what is shown of th
   assert.notStrictEqual((await reachOf({permissions: {fs: [{path: long('A'), access: 'r'}]}}, {permissions: {fs: [{path: long('B'), access: 'r'}]}})).lines[2], 'What it can reach is the same as before.');
   assert.notStrictEqual((await reachOf({permissions: {env: ['A\u200bB']}}, {permissions: {env: ['A\u200cB']}})).lines[2], 'What it can reach is the same as before.');
   assert.strictEqual((await reachOf({permissions: {net: [{host: 'h.invalid', ports: [443]}]}}, {permissions: {net: [{host: 'h.invalid'}]}})).lines[2],
-    'What it can reach changed: it now asks for the network host h.invalid; it no longer asks for the network host h.invalid (port 443)');
+    'What it can reach changed: it now asks for the network host h.invalid (any port); it no longer asks for the network host h.invalid (port 443)');
+});
+
+test('ports: past 8, the 8 and then "and <k> more"', async () => {
+  const ports = [80, 443, 8080, 8443, 9000, 9090, 9443, 10000, 10001, 10002, 10003];
+  assert.strictEqual((await reachOf({permissions: {net: [{host: 'h.invalid', ports: [443]}]}}, {permissions: {net: [{host: 'h.invalid', ports}]}})).lines[2],
+    'What it can reach changed: it now asks for the network host h.invalid (ports 80, 443, 8080, 8443, 9000, 9090, 9443, 10000, and 3 more); '
+    + 'it no longer asks for the network host h.invalid (port 443)');
+});
+
+test('N1: two different key declarations that can\'t be read, or one and none, are never "the same"', async () => {
+  const keyed = (v) => [{name: 'api', url: 'https://api.one.invalid/mcp', credential: v}];
+  const plainRemote = [{name: 'api', url: 'https://api.one.invalid/mcp'}];
+  const CANT = "What it can reach changed: its key declaration can't be read, so what it sends can't be compared";
+  assert.strictEqual((await reachOf({remotes: keyed('BAD-NAME')}, {remotes: keyed('OTHER-BAD')})).lines[2], CANT);
+  assert.strictEqual((await reachOf({remotes: keyed('BAD-NAME')}, {remotes: plainRemote})).lines[2], CANT);
+  // (the same declaration, unread on both sides, is no change: another version, the same remotes)
+  assert.strictEqual((await reachOf({remotes: keyed('BAD-NAME')}, {remotes: keyed('BAD-NAME'), version: '1.0.1'})).lines[2], 'What it can reach is the same as before.');
+});
+
+test('N2: permissions that are not strings are compared by their values, never as "[object Object]"', async () => {
+  const same = 'What it can reach is the same as before.';
+  assert.notStrictEqual((await reachOf({permissions: {fs: [{path: {a: 1}, access: 'r'}]}}, {permissions: {fs: [{path: {b: 2}, access: 'r'}]}})).lines[2], same);
+  assert.notStrictEqual((await reachOf({permissions: {net: [{host: {a: 1}}]}}, {permissions: {net: [{host: {b: 2}}]}})).lines[2], same);
+  assert.notStrictEqual((await reachOf({permissions: {env: [{a: 1}]}}, {permissions: {env: [{b: 2}]}})).lines[2], same);
 });
 
 test('L5: a copy edited in place, or partly gone, is no longer whole', async () => {
