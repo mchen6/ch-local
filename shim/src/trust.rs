@@ -536,7 +536,7 @@ pub(crate) mod rule_tests {
         let user = sid_of(v["user"].as_str().unwrap());
         assert_eq!(user, ME);
         let cases = v["rule"].as_array().unwrap();
-        assert_eq!(cases.len(), 26);
+        assert_eq!(cases.len(), 27);
         for c in cases {
             let name = c["name"].as_str().unwrap();
             let expect = expect_of(c);
