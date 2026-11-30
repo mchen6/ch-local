@@ -295,6 +295,42 @@ test('start: says an outside edit and the ceiling\'s clamps, passes the clamped 
   assert.match(refused.err, /cannot be trusted .*, and this start would loosen maxOutputBytes: not starting; the operator fixes the file, or the settings are tightened back/);
 });
 
+// The runtime shows autoUpgrade as ch-local runs it (countinghouse --autoUpgrade): start passes on only once the
+// person has been told, as lib/auto-default.js autoState decides; never under a development override; and off where the
+// operator's ceiling forbids it, or can't be trusted. One source of truth: ch-local's.
+test('start: passes --autoUpgrade as ch-local runs it -- off until told, on once told or stored on, off under a forbidding ceiling', async () => {
+  const home = tmp('ch-home-');
+  const r = release();
+  const cmd = () => fakeIo({env: {COUNTINGHOUSE_HOME: home}, exec: npm()});
+  assert.strictEqual(await install({pack: 'ci-failure-triage', from: r.from}, cmd(), r.allow), 0);
+  const where = layout({COUNTINGHOUSE_HOME: home});
+  const go = async (env = {}) => {
+    const f = fakeIo({env: {COUNTINGHOUSE_HOME: home, GITHUB_TOKEN: 'secret', ...env}, homedir: '/nowhere'});
+    Object.assign(f, {pid: 4242, hostname: 'box-1', cwd: home, alive: () => true, trapSignals: () => () => {}, exit: () => {}});
+    let args = null;
+    let end = null;
+    f.spawn = (c, a) => { args = a; return {kill: () => {}, exited: new Promise((resolve) => { end = resolve; }), send: () => {}, onMessage: (fn) => setImmediate(() => fn({type: 'ready'}))}; };
+    const done = start({passThrough: []}, f);
+    for (let i = 0; end == null && i < 500; i++) await new Promise((res) => setTimeout(res, 10));
+    if (end != null) end(0);
+    await done;
+    return args == null ? null : args.filter((a, i) => args[i - 1] === '--autoUpgrade');
+  };
+  const told = () => fs.writeFileSync(path.join(home, 'upgrade-check.json'), JSON.stringify({defaultOnTold: Date.now() - 60e3}), {mode: 0o600});
+  assert.strictEqual(require('../lib/auto-default').overridden(where, {COUNTINGHOUSE_HOME: home}), null, 'premise: no development override');
+  reader(home, {state: 'none'});
+  fs.rmSync(path.join(home, 'upgrade-check.json'), {force: true});
+  assert.deepStrictEqual(await go(), ['off'], 'not told yet: off');
+  told();
+  assert.deepStrictEqual(await go(), ['on'], 'told: on');
+  assert.deepStrictEqual(await go({CH_LOCAL_DEV: '1'}), ['off'], 'a development override: off');
+  reader(home, trusted({forbid: ['autoUpgrade']}));
+  assert.deepStrictEqual(await go(), ['off'], 'forbidden by the ceiling: off');
+  reader(home, {state: 'none'});
+  assert.strictEqual((await run(home, ['settings', 'set', 'autoUpgrade', 'off'], {interactive: false})).code, 0);
+  assert.deepStrictEqual(await go(), ['off'], 'stored off: off');
+});
+
 // The runtime's own default never governs under ch-local: start passes the
 // two caps always (the stored value, or ch-local's default, after the
 // ceiling), so the two repositories' defaults cannot drift into a ceiling
