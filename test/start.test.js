@@ -1316,7 +1316,9 @@ test('a runtime of its own gets an allowlisted environment: no client credential
     OPENAI_API_KEY: 'client-1', ANTHROPIC_API_KEY: 'client-2', GITHUB_TOKEN: 'client-3', GH_TOKEN: 'client-4', AWS_SECRET_ACCESS_KEY: 'client-5', SOME_OTHER: 'client-6', NODE_OPTIONS: '--require /tmp/x.js'}});
   await start({passThrough: []}, f);
   const {env} = f.spawned[0];
-  assert.deepStrictEqual(Object.keys(env).sort(), ['COUNTINGHOUSE_ACCEPTANCE', 'COUNTINGHOUSE_CREDENTIAL_1', 'HOME', 'LANG', 'LC_ALL', 'NODE_EXTRA_CA_CERTS', 'PATH', 'TMPDIR', 'TZ']);
+  // (moved on purpose, the 1.1 trust must-fix (c): a client's NODE_EXTRA_CA_CERTS no longer reaches the runtime; its
+  // extra certificate authorities come from the setting extraCaCerts only -- test/extra-ca.test.js)
+  assert.deepStrictEqual(Object.keys(env).sort(), ['COUNTINGHOUSE_ACCEPTANCE', 'COUNTINGHOUSE_CREDENTIAL_1', 'HOME', 'LANG', 'LC_ALL', 'PATH', 'TMPDIR', 'TZ']);
   assert.ok(!Object.values(env).some((v) => /^client-/.test(v)));
 });
 

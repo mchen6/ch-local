@@ -330,6 +330,27 @@ vectors, ids 9 and 10). Anywhere else, the unload's own notice is told
 unloaded with no reason, its notice saying the operator's settings don't
 allow it.
 
+## Extra certificate authorities (`extraCaCerts`)
+
+A company network that inspects TLS needs its own certificate authorities trusted. They come from ch-local's own
+setting, `extraCaCerts`: the absolute path of a PEM file, or `none` (the default). They never come from an environment
+variable a client or a terminal sets (1.1).
+- **The setting.** A set widens TLS trust, so it's a loosening, confirmed at a terminal. `ch-local settings set
+  extraCaCerts none` is a tightening and is never refused. The file is checked at the set and again at every start:
+  a regular file, never a symbolic link, at most 1 MiB, readable. The operator's ceiling can forbid it (`"forbid":
+  ["extraCaCerts"]`), once the installed countinghouse accepts that name. Until then a ceiling naming it isn't
+  trusted, which fails closed.
+- **Every ch-local process** (lib/extra-ca.js, first thing in `bin/ch-local.js`; the daemon is one too) drops the
+  `NODE_EXTRA_CA_CERTS` it inherited, the client's or the terminal's. With the setting usable, it sets the variable
+  to the setting's file, so its children (the runtime, npm, an automatic upgrade's child) get that and nothing else.
+  Its own downloads get the same trust through `tls.setDefaultCACertificates`: the default store, minus what was
+  inherited, plus the file's certificates. On a Node without that function, its own downloads go without them and
+  status says so. The plugin's launcher drops a client's variable before it hands over, and `gh` is run without it.
+- **A file that can't be used**, or a ceiling that forbids the setting or can't be trusted, means no extra certificate
+  authorities anywhere, never a silent widening. Status says why.
+- **Status** shows the file in use. A start tells the client once, per home, that a `NODE_EXTRA_CA_CERTS` in its
+  environment isn't used, and how to set the setting instead.
+
 ## Limits
 
 - `history.jsonl` is a record for the user, not a security boundary: the user

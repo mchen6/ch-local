@@ -462,7 +462,13 @@ function realIo() {
 }
 
 function run() {
-  main(process.argv.slice(2), realIo()).then((code) => { process.exitCode = code; }, (err) => {
+  // Extra certificate authorities from the setting extraCaCerts only, never this process's inherited environment (a
+  // client's or a terminal's): first, before any command and any TLS use (lib/extra-ca.js; the 1.1 trust must-fix (c))
+  const ca = require('../lib/extra-ca');
+  let extraCa;
+  try { extraCa = ca.applyAtStart(require('../lib/home').layout(process.env)); } catch (err) { extraCa = ca.dropOnly(); }
+  const io = Object.assign(realIo(), {extraCa});
+  main(process.argv.slice(2), io).then((code) => { process.exitCode = code; }, (err) => {
     process.stderr.write(`ch-local: ${err && err.message ? err.message : err}\n`);
     process.exitCode = 1;
   });

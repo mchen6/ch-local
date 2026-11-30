@@ -222,6 +222,9 @@ function main() {
   if (checked.problem != null) fail(`${checked.problem}; nothing was started`, 2);
   // (the path checked is the one run)
   const run = checked.launcher;
+  // (a client's NODE_EXTRA_CA_CERTS never reaches ch-local: extra certificate authorities come from its own setting
+  // extraCaCerts only -- lib/extra-ca.js; the 1.1 trust must-fix (c). Any case on Windows.)
+  for (const k of Object.keys(process.env)) if (k.toUpperCase() === 'NODE_EXTRA_CA_CERTS') delete process.env[k];
   // (a failed execve ends Node 22 and 24 outright, so only a call that can't
   // fail is made: POSIX, this Node's own executable, runnable from where it
   // is. And nothing touches stdin, stdout or stderr before it, so the pipes

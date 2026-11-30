@@ -226,6 +226,21 @@ test('launch.js refuses a relative COUNTINGHOUSE_HOME in one line', () => {
   assert.match(r.stderr, /COUNTINGHOUSE_HOME must be an absolute path/);
 });
 
+// the 1.1 trust must-fix (c): a client's NODE_EXTRA_CA_CERTS never reaches ch-local (its extra certificate authorities
+// come from the setting extraCaCerts only): the plugin's launcher hands the launcher an environment without it
+test('launch.js drops a client\'s NODE_EXTRA_CA_CERTS before it hands over to the launcher', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-launch-'));
+  try {
+    fs.mkdirSync(path.join(home, 'bin'), {mode: 0o700});
+    fs.writeFileSync(path.join(home, 'bin', 'ch-local.js'), 'process.stdout.write(JSON.stringify({ca: process.env.NODE_EXTRA_CA_CERTS === undefined ? null : process.env.NODE_EXTRA_CA_CERTS}));\n', {mode: 0o600});
+    const r = spawnSync(process.execPath, [LAUNCH, 'start'], {encoding: 'utf8', env: {...process.env, COUNTINGHOUSE_HOME: home, NODE_EXTRA_CA_CERTS: path.join(home, 'client.pem')}});
+    assert.strictEqual(r.status, 0, r.stderr);
+    assert.deepStrictEqual(JSON.parse(r.stdout), {ca: null});
+  } finally {
+    fs.rmSync(home, {recursive: true, force: true});
+  }
+});
+
 test('a launcher that fails at once makes launch.js fail, with something said', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-launch-'));
   try {
