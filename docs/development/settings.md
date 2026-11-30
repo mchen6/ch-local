@@ -158,8 +158,8 @@ says where each gate's change is confirmed: `terminal` or `conversation`.
 | uninstall | terminal | conversation |
 
 - `--yes` is taken by `upgrade` only for a newer version; it never covers
-  another change in the same run. `rollback --yes` is still accepted and no
-  longer does anything: it only ever answered the security-fix question.
+  another change in the same run. `rollback` takes no `--yes`: it only ever
+  answered the security-fix question.
 - With `confirmAtTerminal` off, a newer version outside a terminal needs no
   `--yes` either: the client's approval of the command is the yes, as for
   every other change the setting moves.

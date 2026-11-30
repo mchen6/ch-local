@@ -88,10 +88,9 @@ function parseCommand(argv) {
     case 'remove-pack': return one() ? {command, pack: rest[0]} : null;
     case 'add-module': return one() ? {command, dir: rest[0]} : null;
     case 'remove-module': return one() ? {command, name: rest[0]} : null;
-    case 'rollback': {
-      const a = parse(rest, {flags: ['--yes']});
-      return a == null || a.positional.length > 0 ? null : {command, yes: a.flags['--yes'] === true};
-    }
+    // (no --yes: rolling back past a security fix is confirmed where
+    // lib/confirm-rule.js says, and a rollback past none asks nothing)
+    case 'rollback': return rest.length === 0 ? {command} : null;
     case 'status': return rest.length === 0 ? {command} : null;
     case 'restart': return rest.length === 0 ? {command} : null;
     case 'add': return rest.length === 1 ? {command, client: rest[0]} : null;
@@ -231,7 +230,7 @@ async function main(argv, io) {
     if (command === 'remove-pack') return await require('../lib/packs-command').removePack({pack: p.pack}, io);
     if (command === 'add-module') return await require('../lib/own-command').addModule({dir: p.dir}, io);
     if (command === 'remove-module') return await require('../lib/own-command').removeModule({name: p.name}, io);
-    if (command === 'rollback') return await require('../lib/rollback').rollback({yes: p.yes}, io);
+    if (command === 'rollback') return await require('../lib/rollback').rollback({}, io);
     if (command === 'status') return await require('../lib/packs-command').status({}, io);
     if (command === 'restart') return await require('../lib/restart-command').restart({}, io);
     if (command === 'add') return await require('../lib/clients').add(p.client, io);

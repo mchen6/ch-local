@@ -216,7 +216,7 @@ test('a command acting on a home another user could change refuses it, exit 2, n
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-local-open-'));
   fs.chmodSync(home, 0o777);
   try {
-    for (const args of [['status'], ['rollback', '--yes'], ['settings', 'set', 'requestTimeout', '30000'], ['credentials', 'list'], ['uninstall'], ['upgrade', '--check'], ['remove-pack', 'x']]) {
+    for (const args of [['status'], ['rollback'], ['settings', 'set', 'requestTimeout', '30000'], ['credentials', 'list'], ['uninstall'], ['upgrade', '--check'], ['remove-pack', 'x']]) {
       const r = run(args, {COUNTINGHOUSE_HOME: home});
       assert.strictEqual(r.status, 2, `${args.join(' ')}: ${r.stderr}`);
       assert.match(r.stderr, /so another user could change what runs from it/, args.join(' '));

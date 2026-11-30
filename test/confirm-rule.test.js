@@ -51,7 +51,14 @@ test('forward is a newer version by semver precedence; a downgrade, the same ver
   assert.strictEqual(isForward('1.1.0', '1.1.0+build.2'), false, 'build metadata is no newer version');
   assert.strictEqual(isForward('1.1.0', 'latest'), false);
   assert.strictEqual(isForward(undefined, '1.2.0'), false);
-  assert.strictEqual(upgradeOp('1.0.1', '1.1.0'), 'forward-upgrade');
+  const none = {major: false, breaking: false, adds: [], identity: []};
+  assert.strictEqual(upgradeOp('1.0.1', '1.1.0', none), 'forward-upgrade');
+  // (facts missing or malformed: not forward, fail closed)
+  assert.strictEqual(upgradeOp('1.0.1', '1.1.0'), 'upgrade-other');
+  assert.strictEqual(upgradeOp('1.0.1', '1.1.0', {major: false}), 'upgrade-other');
+  // (run by a ch-local other than the installed one: what it adds is judged against the wrong pins)
+  assert.strictEqual(upgradeOp('1.0.1', '1.1.0', {...none, running: '1.1.0'}), 'upgrade-other');
+  assert.strictEqual(upgradeOp('1.0.1', '1.1.0', {...none, running: '1.0.1'}), 'forward-upgrade');
   assert.strictEqual(upgradeOp('1.1.0', '1.0.1'), 'upgrade-other');
   // (a newer version an automatic upgrade holds back is not forward: the one place, heldBack)
   for (const facts of [{major: true}, {breaking: true}, {adds: ['the pack x']}, {identity: ['a new publisher']}]) {
@@ -123,6 +130,11 @@ test('settingsAt: confirmAtTerminal off counts only as the history records it; a
     assert.strictEqual(confirmBy('uninstall', {settings: settingsAt(where)}), 'terminal', 'forbidden by the ceiling');
     reader({state: 'untrusted', file: '/etc/countinghouse/ceiling.json', problem: 'it is writable by others'});
     assert.strictEqual(confirmBy('uninstall', {settings: settingsAt(where)}), 'terminal', 'a ceiling that can\'t be trusted');
+    // (the key an operator can write today: "conversation": false forbids conversational loosening entirely)
+    reader({state: 'trusted', file: '/etc/countinghouse/ceiling.json', ceiling: {forbid: [], conversation: false}});
+    assert.strictEqual(confirmBy('uninstall', {settings: settingsAt(where)}), 'terminal', 'conversation forbidden by the ceiling');
+    assert.strictEqual(ceilingModule.ceilingRefusal(ceilingModule.ceilingFor(where), 'confirmAtTerminal', false).code, 'SETTING_FORBIDDEN_BY_CEILING', 'and off is refused at set');
+    assert.strictEqual(ceilingModule.ceilingRefusal(ceilingModule.ceilingFor(where), 'confirmAtTerminal', true), null, 'on never is');
     reader({state: 'trusted', file: '/etc/countinghouse/ceiling.json', ceiling: {forbid: [], conversation: true}});
     assert.strictEqual(confirmBy('uninstall', {settings: settingsAt(where)}), 'conversation', 'a ceiling that allows it');
     ceilingModule.resetForTests();
@@ -130,5 +142,84 @@ test('settingsAt: confirmAtTerminal off counts only as the history records it; a
     assert.strictEqual(confirmBy('uninstall', {settings: settingsAt(where)}), 'terminal', 'unreadable');
   } finally {
     fs.rmSync(home, {recursive: true, force: true});
+  }
+});
+
+// A hand edit never counts, by any route (the Fable high on ch-local#252, 1): start's own report of it, or a
+// set from a shell that finds the file already off
+test('a hand-edited off stays uncounted after start reports it, and a shell set over it is refused', async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const os = require('node:os');
+  const {settingsAt} = require('../lib/confirm-rule');
+  const {readSettings} = require('../lib/settings');
+  const {reportOutsideEdits} = require('../lib/outside-edits');
+  const {cliSet} = require('../lib/cli-change');
+  const {layout} = require('../lib/home');
+  const {fakeIo} = require('./fake-io');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-confirm-'));
+  const where = layout({COUNTINGHOUSE_HOME: home});
+  try {
+    fs.writeFileSync(path.join(home, 'settings.json'), JSON.stringify({version: 1, values: {confirmAtTerminal: false}}));
+    // (start reports the outside change, recording what it saw)
+    reportOutsideEdits(where, readSettings(where), {say: () => {}});
+    assert.ok(fs.readFileSync(path.join(home, 'history.jsonl'), 'utf8').includes('changed outside ch-local'), 'reported');
+    assert.strictEqual(confirmBy('uninstall', {settings: settingsAt(where)}), 'terminal', 'a reported hand edit');
+    // (off from a shell over the uncounted off: a loosening from on, at a terminal only)
+    const shell = fakeIo({env: {COUNTINGHOUSE_HOME: home}});
+    assert.strictEqual((await cliSet(where, 'confirmAtTerminal', 'off', shell)).code, 2, shell.err);
+    assert.strictEqual(confirmBy('uninstall', {settings: settingsAt(where)}), 'terminal', 'still');
+    // (at a terminal it is asked, as a loosening from on, and then counts)
+    const tty = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: home}, answers: ['y']}), {interactive: true});
+    assert.strictEqual((await cliSet(where, 'confirmAtTerminal', 'off', tty)).code, 0, tty.err);
+    assert.match(tty.asked.join('|'), /Loosen confirmAtTerminal from on to off\?/);
+    assert.strictEqual(confirmBy('uninstall', {settings: settingsAt(where)}), 'conversation', 'set at a terminal');
+    // (a reset puts it back on, and a later hand edit to off doesn't count)
+    require('../lib/settings').resetSettings(where, {by: 'cli'});
+    fs.writeFileSync(path.join(home, 'settings.json'), JSON.stringify({version: 1, values: {confirmAtTerminal: false}}));
+    assert.strictEqual(confirmBy('uninstall', {settings: settingsAt(where)}), 'terminal', 'after a reset');
+  } finally {
+    fs.rmSync(home, {recursive: true, force: true});
+  }
+});
+
+// The gates end to end (the Fable high on ch-local#252, 4): a loosening reset with the opt-out off passes from
+// a shell, recorded as confirmed in conversation; a hand-edited off leaves it refused, said
+test('settings reset: with confirmAtTerminal off, a loosening reset passes from a shell; a hand-edited off doesn\'t', async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const os = require('node:os');
+  const {settings} = require('../lib/settings-command');
+  const {setSetting} = require('../lib/settings');
+  const {layout} = require('../lib/home');
+  const {fakeIo} = require('./fake-io');
+  for (const counted of [true, false]) {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-confirm-'));
+    const where = layout({COUNTINGHOUSE_HOME: home});
+    try {
+      // (a tightened cap: a reset brings it back up, a loosening)
+      setSetting(where, 'requestTimeout', '30s', {by: 'cli'});
+      if (counted) setSetting(where, 'confirmAtTerminal', 'off', {by: 'cli', mayLoosen: true, confirmed: 'cli'});
+      else {
+        const file = path.join(home, 'settings.json');
+        const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+        doc.values.confirmAtTerminal = false;
+        fs.writeFileSync(file, JSON.stringify(doc));
+      }
+      const shell = fakeIo({env: {COUNTINGHOUSE_HOME: home}});
+      const code = await settings({action: 'reset'}, shell);
+      if (counted) {
+        assert.strictEqual(code, 0, shell.err);
+        assert.deepStrictEqual(shell.asked, []);
+        const history = fs.readFileSync(path.join(home, 'history.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+        assert.strictEqual(history.filter((h) => h.change === 'reset').pop().confirmed, 'conversation');
+      } else {
+        assert.strictEqual(code, 2);
+        assert.match(shell.err, /a reset that loosens a guarding setting is confirmed at a terminal/);
+        assert.match(shell.err, /settings\.json says confirmAtTerminal is off, but that wasn't set through ch-local, so it doesn't count/);
+      }
+    } finally {
+      fs.rmSync(home, {recursive: true, force: true});
+    }
   }
 });

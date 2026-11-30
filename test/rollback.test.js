@@ -109,13 +109,20 @@ test('rolling back a security-fix release names it and asks; no keeps it; withou
   assert.ok(no.asked.length === 1 && no.asked[0].includes('ch-local 0.3.0') && no.asked[0].includes(fixes), no.asked.join('|'));
   assert.strictEqual(versionOf(s.home, REDACT), '0.2.0', 'unchanged on no');
   const headless = rio(s.home, {interactive: false});
-  assert.strictEqual(await rollback({}, headless), 1);
+  assert.strictEqual(await rollback({}, headless), 2);
   assert.match(headless.err, /0\.3\.0 is a security fix \(ch-step-redact missed tokens inside URLs\); rolling back past it is confirmed at a terminal: run .*rollback in one; nothing changed/);
   assert.deepStrictEqual(headless.asked, []);
   // (--yes no longer covers it)
-  const withYes = rio(s.home, {interactive: false});
-  assert.strictEqual(await rollback({yes: true}, withYes), 1);
-  assert.strictEqual(versionOf(s.home, REDACT), '0.2.0', 'unchanged with --yes');
+  // (and there is no --yes to cover it)
+  assert.strictEqual(require('../bin/ch-local.js').parseCommand(['rollback', '--yes']), null);
+  // (a hand-edited off doesn't count: still refused, and said)
+  const settingsFile = require('path').join(s.home, 'settings.json');
+  require('fs').writeFileSync(settingsFile, JSON.stringify({version: 1, values: {confirmAtTerminal: false}}));
+  const edited = rio(s.home, {interactive: false});
+  assert.strictEqual(await rollback({}, edited), 2);
+  assert.match(edited.err, /settings\.json says confirmAtTerminal is off, but that wasn't set through ch-local, so it doesn't count/);
+  assert.strictEqual(versionOf(s.home, REDACT), '0.2.0', 'unchanged after a hand edit');
+  require('fs').rmSync(settingsFile);
   // (the user's confirmAtTerminal off: confirmed in conversation, the client's approval of the command its yes)
   // (as ch-local sets it, recorded: a hand edit would not count, lib/confirm-rule.js settingsAt)
   require('../lib/settings').setSetting(require('../lib/home').layout({COUNTINGHOUSE_HOME: s.home}), 'confirmAtTerminal', 'off', {by: 'cli', mayLoosen: true, confirmed: 'cli'});
@@ -146,13 +153,13 @@ test('uninstall removes the kept release with the program', async () => {
   assert.ok(fs.existsSync(path.join(s.home, 'store', 'kv.json')), '--keep-data keeps the data');
 });
 
-test('the CLI takes rollback [--yes], and rollback makes no network call', async () => {
+test('the CLI takes rollback, and rollback makes no network call', async () => {
   const s = await upgraded();
   const saved = globalThis.fetch;
   globalThis.fetch = () => { throw new Error('network call'); };
   try {
     const io = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: s.home}}), {interactive: false});
-    assert.strictEqual(await main(['rollback', '--yes'], io), 0, io.err);
+    assert.strictEqual(await main(['rollback'], io), 0, io.err);
     assert.deepStrictEqual(io.fetches, []);
     assert.strictEqual(await main(['rollback', 'extra'], fakeIo({env: {COUNTINGHOUSE_HOME: s.home}})), 2);
   } finally {

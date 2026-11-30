@@ -551,6 +551,7 @@ test('uninstall outside a terminal removes nothing, unless confirmAtTerminal is 
     // in a home only this user can change, as install makes it -- an open one is a ceiling that can't be
     // trusted, so a terminal: lib/confirm-rule.js settingsAt)
     fs.chmodSync(s.home, 0o700);
+    fs.writeFileSync(path.join(s.home, 'settings.json'), JSON.stringify({version: 1, values: {}}));
     require('../lib/settings').setSetting(require('../lib/home').layout({COUNTINGHOUSE_HOME: s.home}), 'confirmAtTerminal', 'off', {by: 'cli', mayLoosen: true, confirmed: 'cli'});
     const agreed = Object.assign(fakeIo({env: {GITHUB_TOKEN: 'secret-value-123'}, homedir: s.user}), {release: RELEASE});
     assert.strictEqual(await uninstall({}, agreed), 0, agreed.err);
