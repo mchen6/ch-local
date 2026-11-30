@@ -182,3 +182,31 @@ test('#22 re-check 2: front matter as broadly as any parser takes it: an opening
     no(w);
   }
 });
+
+// A YAML escape in front matter is unreadable only when it can spell a letter
+// (\x, \u, \U: a code point) or join two halves of a word (a backslash before
+// a line break, in a double-quoted scalar): any other decodes to punctuation,
+// white space or a control character, so no event name appears decoded that
+// does not appear raw. An escaped quote, as synced skills hold, is read.
+test('front matter: an escape that spells no letter is read; one that can spell or join a word is unreadable', () => {
+  const at = (w) => path.join(w.project, '.claude', 'skills', 's', 'SKILL.md');
+  for (const text of ['---\nname: s\ndescription: "Use it when the user says \\"open the file\\""\n---\nbody\n',
+    '---\ndescription: "a tab\\there, a slash \\/, a backslash \\\\, a newline\\n, NEL \\N, NBSP \\_, nul \\0"\n---\n']) {
+    const w = makeWorld();
+    w.write(at(w), text);
+    assert.strictEqual(clientConditions(w.args()).mayElicit, true, JSON.stringify(text));
+  }
+  for (const text of ['---\nhooks:\n  "Elicit\\x61tion": []\n---\n', '---\nhooks:\n  "Elicit\\X61tion": []\n---\n',
+    '---\nhooks:\n  "\\u0045licitation": []\n---\n', '---\nhooks:\n  "\\U00000045licitation": []\n---\n',
+    '---\nhooks:\n  "Elic\\\nitation": []\n---\n', '---\nhooks:\n  "Elic\\\r\nitation": []\n---\n', '---\nhooks:\n  "Elic\\\ritation": []\n---\n',
+    // (YAML 1.1's line breaks: NEL, LS, PS)
+    '---\nhooks:\n  "Elic\\\u0085itation": []\n---\n', '---\nhooks:\n  "Elic\\\u2028itation": []\n---\n', '---\nhooks:\n  "Elic\\\u2029itation": []\n---\n',
+    // (known refusals of a backslash that means nothing: read on the raw text, it can only refuse more)
+    '---\ndescription: Files under C:\\Users\\me\n---\n',
+    // (an escaped backslash before x is refused too: read on the raw text, so it can only refuse more)
+    '---\nhooks:\n  "a\\\\x45": []\n---\n']) {
+    const w = makeWorld();
+    w.write(at(w), text);
+    no(w);
+  }
+});
