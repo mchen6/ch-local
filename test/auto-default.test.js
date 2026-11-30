@@ -245,7 +245,9 @@ test('the start line: the approved words in their order, always within the cut w
   const SHORT = 'automatic upgrades are now on: a new release installs 72 h after it\'s published; a major version or anything that adds waits for you';
   const THIRD = 'automatic upgrades are now on; a major version or an addition waits for you';
   const off = (w) => `. To turn them off: \`${chLocal(w, 'upgrade --auto off')}\``;
-  const def = layout({}, os.homedir);
+  // (the default home, unnamed: on Windows its place comes from LOCALAPPDATA, which a test run may lack -- given here,
+  // only as where the default home would be; nothing is written)
+  const def = layout(process.platform === 'win32' ? {LOCALAPPDATA: 'C:\\Users\\u\\AppData\\Local'} : {}, os.homedir);
   assert.strictEqual(defaultOnLine(def), `${SHORT}${off(def)}`, 'the default home: the shortened form, whole');
   const named = layout({COUNTINGHOUSE_HOME: '/home/someone/.countinghouse-r1'}, os.homedir);
   assert.strictEqual(defaultOnLine(named), `${THIRD}${off(named)}`, 'a named home: the third form, whole');
