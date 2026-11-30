@@ -2460,6 +2460,74 @@ mod tests {
         done.join().unwrap();
     }
 
+    // a peer that refuses the protocol before proving anything (a runtime of another release, or a squatter): each
+    // request is answered with the different-releases line, and the session is never ended for it -- the shim keeps
+    // retrying, and attaches once a runtime that proves itself answers (the Reviewer's ruling (a), 11-30)
+    #[test]
+    fn an_unproven_protocol_refusal_answers_different_releases_and_keeps_retrying() {
+        let (home, sock) = home();
+        let listener = UnixListener::bind(&sock).unwrap();
+        let timing = Timing {
+            attach: Duration::from_secs(1),
+            cold_attach: Duration::from_secs(1),
+            retry_unit: Duration::from_millis(100),
+            ..Timing::default()
+        };
+        let (mut client_in, sink, done) = start_with(home, timing);
+        client_in.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"a\"}\n").unwrap();
+        // every HELLO refused unproven while `more(answers out, refused so far)` -> how many were refused
+        let refuse_while = |more: &dyn Fn(usize, usize) -> bool| {
+            listener.set_nonblocking(true).unwrap();
+            let mut refused = 0;
+            let until = Instant::now() + Duration::from_secs(20);
+            while more(sink.lines().len(), refused) && Instant::now() < until {
+                match listener.accept() {
+                    Ok((mut s, _)) => {
+                        s.set_nonblocking(false).unwrap();
+                        let (k, _) = frame::read_frame(&mut s, BIG).unwrap();
+                        assert_eq!(k, Kind::Hello);
+                        frame::write_frame(&mut s, Kind::Refused, br#"{"code":"PROTOCOL","message":"m"}"#, BIG)
+                            .unwrap();
+                        refused += 1;
+                    }
+                    Err(_) => thread::sleep(Duration::from_millis(10)),
+                }
+            }
+            listener.set_nonblocking(false).unwrap();
+            refused
+        };
+        assert!(refuse_while(&|answers, _| answers < 1) > 0);
+        let answered: Value = serde_json::from_str(&sink.lines()[0]).unwrap();
+        assert_eq!((answered["id"].as_u64(), answered["error"]["code"].as_i64()), (Some(1), Some(-32603)));
+        let message = answered["error"]["message"].as_str().unwrap();
+        assert!(
+            message.starts_with(
+                "countinghouse's runtime and this session are different releases: restart the shared runtime ("
+            ),
+            "{message}"
+        );
+        assert!(message.contains("says which one is behind"), "{message}");
+        // never ended for it: a background retry comes and is refused again, and the next request gets the same line
+        assert_eq!(refuse_while(&|_, refused| refused < 1), 1, "a retry after the first answer");
+        client_in.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"b\"}\n").unwrap();
+        refuse_while(&|answers, _| answers < 2);
+        let second: Value = serde_json::from_str(&sink.lines()[1]).unwrap();
+        assert_eq!(second["id"].as_u64(), Some(2));
+        assert_eq!(second["error"]["message"].as_str(), Some(message));
+        // a runtime that proves itself answers the next retry: attached, and a request reaches it
+        let (mut s, _) = listener.accept().unwrap();
+        welcome(&mut s, "rt1");
+        until_op(&mut s, "client");
+        settled(&mut s);
+        client_in.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"c\"}\n").unwrap();
+        let (seq, body) = read_m(&mut s);
+        assert_eq!((seq, body), (Some(1), br#"{"jsonrpc":"2.0","id":3,"method":"c"}"#.to_vec()));
+        drop(client_in);
+        until_op(&mut s, "bye");
+        drop(s);
+        done.join().unwrap();
+    }
+
     fn start_with(home: Home, timing: Timing) -> (UnixStream, Sink, thread::JoinHandle<Exit>) {
         let (client_in, input) = UnixStream::pair().unwrap();
         let sink = Sink::default();
@@ -3174,8 +3242,8 @@ printf '{{"status":"ok","conditions":"no","repo":"run-%s","token":null}}\n' "$((
         let (mut s3, _) = listener.accept().unwrap();
         welcome(&mut s3, "rt3");
         until_op(&mut s3, "client");
-        settled(&mut s3);
-        // (the replay, on settled)
+        // (the replay, on settled: read raw here, not through settled(), which parses it)
+        frame::write_frame(&mut s3, Kind::Control, br#"{"op":"settled"}"#, BIG).unwrap();
         let (kind, len) = frame::read_head(&mut s3, BIG).unwrap();
         let mut p = vec![0u8; len as usize];
         s3.read_exact(&mut p).unwrap();
