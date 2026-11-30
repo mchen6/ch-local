@@ -2730,9 +2730,8 @@ test('ownCodeChanged: a callee whose version is a tree on either side, and diffe
 // with the control codes (its ready names them) is read by them; one that
 // doesn't (8.0.0) is read as the older runtime, never by what is installed on
 // disk, which an upgrade changes under a runtime still running.
-const NEW_CODES = ['CONTROL_APPLIES_AT_START', 'CONTROL_BAD_RESTORE', 'CONTROL_BUSY', 'CONTROL_FAILED', 'CONTROL_LOADED_ALREADY', 'CONTROL_MODULE_UNCERTAIN',
-  'CONTROL_NONE', 'CONTROL_NOT_LIVE', 'CONTROL_NOT_LOADED', 'CONTROL_NOT_READY', 'CONTROL_NO_ANSWER', 'CONTROL_OPERATION_UNDER_WAY', 'CONTROL_RESTORE_DONE',
-  'CONTROL_STILL_UNLOADING', 'CONTROL_UNKNOWN', 'CONTROL_UNKNOWN_SETTING'];
+// (the codes a #627 runtime's ready names: the shared wire vectors' controlAnswers, copied in test/vectors)
+const NEW_CODES = require('./vectors/control-answers.json').controlAnswers.codes;
 const UNCONFIRMED = 'ch-pack-other not loaded in place: the running runtime didn\'t confirm the reload; restart to load it (restart your client)';
 const otherRefusedBy = (reply, opts = {}) => running(Object.assign({answer: (m) => (m.type === 'load' && m.name === '@countinghouse/ch-pack-other' ? reply : {ok: true})}, opts));
 const loadsOf = (s, name) => s.requests.filter((m) => m.type === 'load' && m.name === name);
@@ -2763,7 +2762,8 @@ for (const code of ['CONTROL_OPERATION_UNDER_WAY', 'CONTROL_STILL_UNLOADING', 'C
       // (another apply: the load sent again, the line not said again)
       require('../lib/settings').setSetting(layout({COUNTINGHOUSE_HOME: s.home}), 'upgradeCheck', 'weekly', {by: 'cli'});
       await until(() => loadsOf(s, '@countinghouse/ch-pack-other').length === 2);
-      await new Promise((r) => setTimeout(r, 200));
+      // (its answer taken: the history has the second load's line)
+      await until(() => s.history().filter((h) => h.module === '@countinghouse/ch-pack-other').length >= 2);
       assert.strictEqual(s.f.err.split(UNCONFIRMED).length - 1, 1, s.f.err.slice(-1500));
     } finally {
       s.end();
@@ -2976,7 +2976,11 @@ function holdingRuntime({silent = new Set()} = {}) {
   return {units, answer};
 }
 
-test('M1, the real path: a unit whose load was never answered holds a callee whose code then changed: that load is seen to have landed, and the swap ends at the new code', {skip: OWN_SKIP}, async () => {
+// The reviewer's ruling on #236, (b): a unit whose load was never answered holds a callee whose code then changed. The
+// swap can't be made in place while it holds the old code (each swap would keep it again), and what that holder holds is
+// not known beyond the one module the kept answer names. So the callee stays recorded at the code that runs, nothing is
+// recorded of the holder, the neutral line is said once, and the swap is not sent again: no loop.
+test('M1, the real path: a callee whose code changed, held by a unit whose load was never answered: recorded at what runs, said once, no loop', {skip: OWN_SKIP}, async () => {
   const rt = holdingRuntime({silent: new Set(['my-c'])});
   const s = await running({codes: NEW_CODES, timeoutMs: 300, answer: rt.answer});
   try {
@@ -2989,11 +2993,22 @@ test('M1, the real path: a unit whose load was never answered holds a callee who
     assert.strictEqual(run().ownSeen['my-c'].state, 'waits', 'premise: my-c\'s load not answered (the runtime holds it)');
     const b2 = placeOwn(s.home, 'my-b', {body: '// edited\n'});
     writeOwnRecord(b.where, {v: 1, modules: {'my-b': b2.entry, 'my-a': a.entry, 'my-c': c.entry}});
-    // (every unit back, each at my-b's new code as the stand-in holds it)
-    await until(() => ['my-a', 'my-b', 'my-c'].every((n) => rt.units.has(n) && path.basename(rt.units.get(n)['my-b']) === b2.tree && run().ownSeen[n] != null && run().ownSeen[n].state === 'loaded'), 15000);
-    // (what runs, as the stand-in holds it: every unit at my-b's new code)
-    for (const n of ['my-a', 'my-b', 'my-c']) assert.strictEqual(path.basename(rt.units.get(n)['my-b']), b2.tree, `${n} runs my-b's new code`);
-    assert.ok(!/keeps its earlier code|didn't confirm the reload/.test(s.f.err), s.f.err.slice(-1500));
+    const line = 'my-b keeps its earlier code for now: my-b is still in use in the running runtime, so the change takes effect at the next start; restart your client';
+    await until(() => s.f.err.includes(line));
+    // (recorded at what runs, as the kept answer named it; nothing of the holder)
+    assert.strictEqual(run().loaded['my-b'], b.tree, 'my-b recorded at its old code, which runs');
+    assert.ok(!('my-c' in run().loaded), 'nothing recorded of my-c');
+    // (no loop: two more applies, each seen by the load it sends of a module added, send no swap of my-b again)
+    const swaps = () => s.requests.filter((m) => ['load', 'unload'].includes(m.type) && named(m) === 'my-b').length;
+    const before = swaps();
+    const more = {};
+    for (const extra of ['my-d', 'my-e']) {
+      more[extra] = placeOwn(s.home, extra).entry;
+      writeOwnRecord(b.where, {v: 1, modules: {'my-b': b2.entry, 'my-a': a.entry, 'my-c': c.entry, ...more}});
+      await until(() => s.requests.some((m) => m.type === 'load' && named(m) === extra));
+    }
+    assert.strictEqual(swaps(), before, 'the swap is not sent again');
+    assert.strictEqual(s.f.err.split(line).length - 1, 1, 'said once');
   } finally {
     s.end();
     await s.done;
@@ -3016,10 +3031,11 @@ test('M1, a holder ch-local never asked for: recorded at the code that runs, sai
     const b2 = placeOwn(s.home, 'my-b', {body: '// edited\n'});
     const at = s.requests.length;
     writeOwnRecord(b.where, {v: 1, modules: {'my-b': b2.entry}});
-    await until(() => asksOf(s, at).includes('load my-b'));
-    await new Promise((r) => setTimeout(r, 300));
-    assert.strictEqual(run().loaded['my-b'], b.tree, 'recorded at the code that runs');
     const line = 'my-b keeps its earlier code for now: my-b is still in use in the running runtime, so the change takes effect at the next start; restart your client';
+    await until(() => asksOf(s, at).includes('load my-b'));
+    // (its answer taken: the kept line is said)
+    await until(() => s.f.err.includes(line));
+    assert.strictEqual(run().loaded['my-b'], b.tree, 'recorded at the code that runs');
     const then = s.requests.length;
     const d = placeOwn(s.home, 'my-d');
     writeOwnRecord(b.where, {v: 1, modules: {'my-b': b2.entry, 'my-d': d.entry}});
