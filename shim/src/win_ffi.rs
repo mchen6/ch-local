@@ -733,6 +733,51 @@ mod tests {
         assert!(e.why.contains("inherit-only rule for S-1-5-32-545"), "{}", e.why);
     }
 
+    // The shared vectors' windows cases (test/fixtures/win-acl-vectors.json,
+    // which win-acl.js's test makes and reads the same way): made with icacls
+    // (or a NULL DACL) on a private folder or file, read by the shim's own check
+    #[test]
+    fn the_shared_vectors_windows_cases() {
+        let v: serde_json::Value =
+            serde_json::from_str(include_str!("../../test/fixtures/win-acl-vectors.json")).unwrap();
+        let me = sid_string(&current_user_sid().unwrap());
+        for c in v["windows"].as_array().unwrap() {
+            let name = c["name"].as_str().unwrap();
+            let dir = c["dir"].as_bool().unwrap();
+            let p = temp_file("vec");
+            if dir {
+                std::fs::remove_file(&p).unwrap();
+                std::fs::create_dir(&p).unwrap();
+                icacls(&p, &["/inheritance:r", "/grant:r", &format!("*{me}:(OI)(CI)F"), "*S-1-5-18:(OI)(CI)F"]);
+            } else {
+                icacls(&p, &["/inheritance:r", "/grant:r", &format!("*{me}:F"), "*S-1-5-18:F"]);
+            }
+            if c["nullDacl"].as_bool() == Some(true) {
+                let t = if dir { "[System.IO.Directory]" } else { "[System.IO.File]" };
+                let q = p.display().to_string().replace('\'', "''");
+                let line = format!(
+                    "$a = {t}::GetAccessControl('{q}'); $a.SetSecurityDescriptorSddlForm('D:NO_ACCESS_CONTROL'); {t}::SetAccessControl('{q}', $a)"
+                );
+                let st = Command::new("powershell")
+                    .args(["-NoProfile", "-NonInteractive", "-Command", &line])
+                    .status()
+                    .unwrap();
+                assert!(st.success(), "{name}: the NULL DACL");
+            }
+            for g in c["grant"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
+                icacls(&p, &["/grant", g.as_str().unwrap()]);
+            }
+            let got = if dir { trust::check_dir(&p) } else { trust::read_private(&p, 64).map(|_| ()) };
+            let why = got.err().map(|e| e.why);
+            if dir {
+                let _ = std::fs::remove_dir_all(&p);
+            } else {
+                let _ = std::fs::remove_file(&p);
+            }
+            assert_eq!(why.as_deref(), c["expect"].as_str(), "{name}");
+        }
+    }
+
     // (an inherit-only rule that inherits into nothing -- IO with neither OI nor
     // CI -- is inert: .NET drops it and win-acl.js accepts the folder, so the shim
     // does too)

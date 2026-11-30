@@ -1,0 +1,902 @@
+{
+  "about": "The private check (ch-local lib/win-acl.js privateProblem, its plugin copy, and the shim's trust.rs private_problem), one table for all: \"rule\" cases in raw ACE terms (type A, D or another; flags of OI, CI, IO, and \"?\" for an inheritance the reader did not give), each with the exact problem for what = \"X\", or null; \"windows\" cases made with icacls on a private folder or file of the test's own (this user and SYSTEM, full) and read by each reader, the problem after \"X \" or the path. User S-1-5-21-1-2-3-1001.",
+  "user": "S-1-5-21-1-2-3-1001",
+  "rule": [
+    {
+      "name": "a private file: this user, SYSTEM and Administrators only",
+      "dir": false,
+      "owner": "S-1-5-21-1-2-3-1001",
+      "otherAces": false,
+      "aces": [
+        {
+          "sid": "S-1-5-21-1-2-3-1001",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-18",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-32-544",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        }
+      ],
+      "expect": null
+    },
+    {
+      "name": "a private folder: the same",
+      "dir": true,
+      "owner": "S-1-5-21-1-2-3-1001",
+      "otherAces": false,
+      "aces": [
+        {
+          "sid": "S-1-5-21-1-2-3-1001",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-18",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-32-544",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        }
+      ],
+      "expect": null
+    },
+    {
+      "name": "Everyone may read the file",
+      "dir": false,
+      "owner": "S-1-5-21-1-2-3-1001",
+      "otherAces": false,
+      "aces": [
+        {
+          "sid": "S-1-5-21-1-2-3-1001",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-18",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-32-544",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-1-0",
+          "type": "A",
+          "flags": "",
+          "mask": 1179817
+        }
+      ],
+      "expect": "X is accessible by S-1-1-0"
+    },
+    {
+      "name": "Everyone holds only the harmless rights (synchronize, read control, read attributes)",
+      "dir": false,
+      "owner": "S-1-5-21-1-2-3-1001",
+      "otherAces": false,
+      "aces": [
+        {
+          "sid": "S-1-5-21-1-2-3-1001",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-18",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-32-544",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-1-0",
+          "type": "A",
+          "flags": "",
+          "mask": 1179776
+        }
+      ],
+      "expect": null
+    },
+    {
+      "name": "a deny rule for Everyone is skipped",
+      "dir": false,
+      "owner": "S-1-5-21-1-2-3-1001",
+      "otherAces": false,
+      "aces": [
+        {
+          "sid": "S-1-5-21-1-2-3-1001",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-18",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-32-544",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-1-0",
+          "type": "D",
+          "flags": "",
+          "mask": 2032127
+        }
+      ],
+      "expect": null
+    },
+    {
+      "name": "owned by another account",
+      "dir": false,
+      "owner": "S-1-5-21-1-2-3-1002",
+      "otherAces": false,
+      "aces": [
+        {
+          "sid": "S-1-5-21-1-2-3-1001",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-18",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-32-544",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        }
+      ],
+      "expect": "X is owned by S-1-5-21-1-2-3-1002, not this user, Administrators or SYSTEM"
+    },
+    {
+      "name": "owned by SYSTEM",
+      "dir": false,
+      "owner": "S-1-5-18",
+      "otherAces": false,
+      "aces": [
+        {
+          "sid": "S-1-5-21-1-2-3-1001",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-18",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-32-544",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        }
+      ],
+      "expect": null
+    },
+    {
+      "name": "owned by Administrators",
+      "dir": false,
+      "owner": "S-1-5-32-544",
+      "otherAces": false,
+      "aces": [
+        {
+          "sid": "S-1-5-21-1-2-3-1001",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-18",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-32-544",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        }
+      ],
+      "expect": null
+    },
+    {
+      "name": "an access rule other than allow or deny",
+      "dir": false,
+      "owner": "S-1-5-21-1-2-3-1001",
+      "otherAces": true,
+      "aces": [
+        {
+          "sid": "S-1-5-21-1-2-3-1001",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-18",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-32-544",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        }
+      ],
+      "expect": "X has an access rule other than a plain allow or deny, or its rules could not all be read"
+    },
+    {
+      "name": "an object ACE (OA) is another kind of rule",
+      "dir": false,
+      "owner": "S-1-5-21-1-2-3-1001",
+      "otherAces": false,
+      "aces": [
+        {
+          "sid": "S-1-5-21-1-2-3-1001",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-18",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-32-544",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-21-1-2-3-1002",
+          "type": "OA",
+          "flags": "",
+          "mask": 1179817
+        }
+      ],
+      "expect": "X has an access rule other than a plain allow or deny, or its rules could not all be read"
+    },
+    {
+      "name": "a folder: an effective rule for another account (dir true)",
+      "dir": true,
+      "owner": "S-1-5-21-1-2-3-1001",
+      "otherAces": false,
+      "aces": [
+        {
+          "sid": "S-1-5-21-1-2-3-1001",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-18",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-32-544",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-21-1-2-3-1002",
+          "type": "A",
+          "flags": "",
+          "mask": 1179817
+        }
+      ],
+      "expect": "X is accessible by S-1-5-21-1-2-3-1002"
+    },
+    {
+      "name": "a generic read mask (GR) for Everyone",
+      "dir": false,
+      "owner": "S-1-5-21-1-2-3-1001",
+      "otherAces": false,
+      "aces": [
+        {
+          "sid": "S-1-5-21-1-2-3-1001",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-18",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-32-544",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-1-0",
+          "type": "A",
+          "flags": "",
+          "mask": 2147483648
+        }
+      ],
+      "expect": "X is accessible by S-1-1-0"
+    },
+    {
+      "name": "a generic write mask (GW) for Everyone",
+      "dir": false,
+      "owner": "S-1-5-21-1-2-3-1001",
+      "otherAces": false,
+      "aces": [
+        {
+          "sid": "S-1-5-21-1-2-3-1001",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-18",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-32-544",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-1-0",
+          "type": "A",
+          "flags": "",
+          "mask": 1073741824
+        }
+      ],
+      "expect": "X is accessible by S-1-1-0"
+    },
+    {
+      "name": "a generic all mask (GA) for Users on a folder",
+      "dir": true,
+      "owner": "S-1-5-21-1-2-3-1001",
+      "otherAces": false,
+      "aces": [
+        {
+          "sid": "S-1-5-21-1-2-3-1001",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-18",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-32-544",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-32-545",
+          "type": "A",
+          "flags": "",
+          "mask": 268435456
+        }
+      ],
+      "expect": "X is accessible by S-1-5-32-545"
+    },
+    {
+      "name": "a folder: (OI)(CI)(IO) write for Users, which the files made in it would take",
+      "dir": true,
+      "owner": "S-1-5-21-1-2-3-1001",
+      "otherAces": false,
+      "aces": [
+        {
+          "sid": "S-1-5-21-1-2-3-1001",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-18",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-32-544",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-32-545",
+          "type": "A",
+          "flags": "OI CI IO",
+          "mask": 278
+        }
+      ],
+      "expect": "X has an inherit-only rule for S-1-5-32-545, which the files made in it would take"
+    },
+    {
+      "name": "a folder: (OI)(IO) write for Users",
+      "dir": true,
+      "owner": "S-1-5-21-1-2-3-1001",
+      "otherAces": false,
+      "aces": [
+        {
+          "sid": "S-1-5-21-1-2-3-1001",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-18",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-32-544",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-32-545",
+          "type": "A",
+          "flags": "OI IO",
+          "mask": 278
+        }
+      ],
+      "expect": "X has an inherit-only rule for S-1-5-32-545, which the files made in it would take"
+    },
+    {
+      "name": "a folder: (CI)(IO) write for Users",
+      "dir": true,
+      "owner": "S-1-5-21-1-2-3-1001",
+      "otherAces": false,
+      "aces": [
+        {
+          "sid": "S-1-5-21-1-2-3-1001",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-18",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-32-544",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-32-545",
+          "type": "A",
+          "flags": "CI IO",
+          "mask": 278
+        }
+      ],
+      "expect": "X has an inherit-only rule for S-1-5-32-545, which the files made in it would take"
+    },
+    {
+      "name": "a folder: IO alone (inherits into nothing) for Users is inert",
+      "dir": true,
+      "owner": "S-1-5-21-1-2-3-1001",
+      "otherAces": false,
+      "aces": [
+        {
+          "sid": "S-1-5-21-1-2-3-1001",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-18",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-32-544",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-32-545",
+          "type": "A",
+          "flags": "IO",
+          "mask": 278
+        }
+      ],
+      "expect": null
+    },
+    {
+      "name": "a folder: IO whose inheritance the reader did not give is taken as inheriting (fail closed)",
+      "dir": true,
+      "owner": "S-1-5-21-1-2-3-1001",
+      "otherAces": false,
+      "aces": [
+        {
+          "sid": "S-1-5-21-1-2-3-1001",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-18",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-32-544",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-32-545",
+          "type": "A",
+          "flags": "IO ?",
+          "mask": 278
+        }
+      ],
+      "expect": "X has an inherit-only rule for S-1-5-32-545, which the files made in it would take"
+    },
+    {
+      "name": "a file: (OI)(CI)(IO) write for Users applies to nothing",
+      "dir": false,
+      "owner": "S-1-5-21-1-2-3-1001",
+      "otherAces": false,
+      "aces": [
+        {
+          "sid": "S-1-5-21-1-2-3-1001",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-18",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-32-544",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-32-545",
+          "type": "A",
+          "flags": "OI CI IO",
+          "mask": 278
+        }
+      ],
+      "expect": null
+    },
+    {
+      "name": "a folder: (OI)(CI)(IO) full for CREATOR OWNER (each file's own maker)",
+      "dir": true,
+      "owner": "S-1-5-21-1-2-3-1001",
+      "otherAces": false,
+      "aces": [
+        {
+          "sid": "S-1-5-21-1-2-3-1001",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-18",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-32-544",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-3-0",
+          "type": "A",
+          "flags": "OI CI IO",
+          "mask": 2032127
+        }
+      ],
+      "expect": null
+    },
+    {
+      "name": "a folder: CREATOR OWNER as an effective rule is another account",
+      "dir": true,
+      "owner": "S-1-5-21-1-2-3-1001",
+      "otherAces": false,
+      "aces": [
+        {
+          "sid": "S-1-5-21-1-2-3-1001",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-18",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-32-544",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-3-0",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        }
+      ],
+      "expect": "X is accessible by S-1-3-0"
+    },
+    {
+      "name": "a folder: (OI)(CI)(IO) with only harmless rights for Users",
+      "dir": true,
+      "owner": "S-1-5-21-1-2-3-1001",
+      "otherAces": false,
+      "aces": [
+        {
+          "sid": "S-1-5-21-1-2-3-1001",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-18",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-32-544",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-32-545",
+          "type": "A",
+          "flags": "OI CI IO",
+          "mask": 1179776
+        }
+      ],
+      "expect": null
+    },
+    {
+      "name": "a folder: (OI)(CI)(IO) full for this user and SYSTEM",
+      "dir": true,
+      "owner": "S-1-5-21-1-2-3-1001",
+      "otherAces": false,
+      "aces": [
+        {
+          "sid": "S-1-5-21-1-2-3-1001",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-18",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-32-544",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-21-1-2-3-1001",
+          "type": "A",
+          "flags": "OI CI IO",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-18",
+          "type": "A",
+          "flags": "OI CI IO",
+          "mask": 2032127
+        }
+      ],
+      "expect": null
+    },
+    {
+      "name": "a folder: a deny rule that is inherit-only is skipped",
+      "dir": true,
+      "owner": "S-1-5-21-1-2-3-1001",
+      "otherAces": false,
+      "aces": [
+        {
+          "sid": "S-1-5-21-1-2-3-1001",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-18",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-32-544",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-32-545",
+          "type": "D",
+          "flags": "OI CI IO",
+          "mask": 2032127
+        }
+      ],
+      "expect": null
+    },
+    {
+      "name": "the first problem in order is the one said",
+      "dir": false,
+      "owner": "S-1-5-21-1-2-3-1001",
+      "otherAces": false,
+      "aces": [
+        {
+          "sid": "S-1-5-21-1-2-3-1001",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-18",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-32-544",
+          "type": "A",
+          "flags": "",
+          "mask": 2032127
+        },
+        {
+          "sid": "S-1-5-32-545",
+          "type": "A",
+          "flags": "",
+          "mask": 1179817
+        },
+        {
+          "sid": "S-1-1-0",
+          "type": "A",
+          "flags": "",
+          "mask": 1179817
+        }
+      ],
+      "expect": "X is accessible by S-1-5-32-545"
+    }
+  ],
+  "windows": [
+    {
+      "name": "a folder: (OI)(IO) write for Users",
+      "dir": true,
+      "grant": [
+        "*S-1-5-32-545:(OI)(IO)(W)"
+      ],
+      "expect": "has an inherit-only rule for S-1-5-32-545, which the files made in it would take"
+    },
+    {
+      "name": "a folder: (CI)(IO) write for Users",
+      "dir": true,
+      "grant": [
+        "*S-1-5-32-545:(CI)(IO)(W)"
+      ],
+      "expect": "has an inherit-only rule for S-1-5-32-545, which the files made in it would take"
+    },
+    {
+      "name": "a folder: IO alone for Users is inert",
+      "dir": true,
+      "grant": [
+        "*S-1-5-32-545:(IO)(W)"
+      ],
+      "expect": null
+    },
+    {
+      "name": "a file: generic read (GR) for Everyone",
+      "dir": false,
+      "grant": [
+        "*S-1-1-0:(GR)"
+      ],
+      "expect": "is accessible by S-1-1-0"
+    },
+    {
+      "name": "a folder: (OI)(CI)(IO) full for CREATOR OWNER",
+      "dir": true,
+      "grant": [
+        "*S-1-3-0:(OI)(CI)(IO)F"
+      ],
+      "expect": null
+    },
+    {
+      "name": "a folder: CREATOR OWNER as an effective rule",
+      "dir": true,
+      "grant": [
+        "*S-1-3-0:F"
+      ],
+      "expect": "is accessible by S-1-3-0"
+    },
+    {
+      "name": "a folder: a null DACL",
+      "dir": true,
+      "nullDacl": true,
+      "expect": "has an access rule other than a plain allow or deny, or its rules could not all be read"
+    },
+    {
+      "name": "a file: a null DACL",
+      "dir": false,
+      "nullDacl": true,
+      "expect": "has an access rule other than a plain allow or deny, or its rules could not all be read"
+    }
+  ]
+}

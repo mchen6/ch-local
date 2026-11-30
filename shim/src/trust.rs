@@ -510,6 +510,60 @@ mod rule_tests {
             "a file's inherit-only rules are skipped, as before"
         );
     }
+
+    // The shared vectors (test/fixtures/win-acl-vectors.json, which win-acl.js's
+    // test reads too): every rule case, its exact problem or none.
+    fn sid_of(s: &str) -> Vec<u8> {
+        let parts: Vec<&str> = s.split('-').collect();
+        assert!(parts.len() >= 3 && parts[0] == "S" && parts[1] == "1", "{s}");
+        let auth: u64 = parts[2].parse().unwrap();
+        let subs: Vec<u32> = parts[3..].iter().map(|x| x.parse().unwrap()).collect();
+        let mut b = vec![1u8, u8::try_from(subs.len()).unwrap()];
+        b.extend_from_slice(&auth.to_be_bytes()[2..]);
+        for x in subs {
+            b.extend_from_slice(&x.to_le_bytes());
+        }
+        b
+    }
+
+    #[test]
+    fn the_shared_vectors_rule_cases() {
+        let v: serde_json::Value =
+            serde_json::from_str(include_str!("../../test/fixtures/win-acl-vectors.json")).unwrap();
+        let user = sid_of(v["user"].as_str().unwrap());
+        assert_eq!(user, ME);
+        let cases = v["rule"].as_array().unwrap();
+        assert!(cases.len() >= 20);
+        for c in cases {
+            let name = c["name"].as_str().unwrap();
+            let owner = sid_of(c["owner"].as_str().unwrap());
+            let given = c["aces"].as_array().unwrap();
+            let sids: Vec<Vec<u8>> = given.iter().map(|a| sid_of(a["sid"].as_str().unwrap())).collect();
+            let mut other = c["otherAces"].as_bool().unwrap();
+            let mut aces = Vec::new();
+            for (a, sid) in given.iter().zip(&sids) {
+                let t = a["type"].as_str().unwrap();
+                if t != "A" && t != "D" {
+                    other = true;
+                    continue;
+                }
+                let flags: Vec<&str> = a["flags"].as_str().unwrap().split_whitespace().collect();
+                // ("?": an inheritance the reader did not give -- taken as
+                // inheriting, as win-acl.js takes it; the shim always reads one)
+                let inherits = flags.contains(&"?") || flags.contains(&"OI") || flags.contains(&"CI");
+                let mask = u32::try_from(a["mask"].as_u64().unwrap()).unwrap();
+                aces.push(Ace {
+                    sid: sid.as_slice(),
+                    allow: t == "A",
+                    inherit_only: flags.contains(&"IO"),
+                    inherits,
+                    mask,
+                });
+            }
+            let got = private_problem("X", &user, &owner, &aces, other, c["dir"].as_bool().unwrap());
+            assert_eq!(got.as_deref(), c["expect"].as_str(), "{name}");
+        }
+    }
 }
 
 #[cfg(all(test, unix))]

@@ -96,9 +96,11 @@ function runPowershellAsync(script, extraEnv = {}, input = '') {
 const PRELUDE = [
   "$ErrorActionPreference = 'Stop'",
   '$sid = [System.Security.Principal.SecurityIdentifier]',
-  '$inheritOnly = [System.Security.AccessControl.PropagationFlags]::InheritOnly'
+  '$inheritOnly = [System.Security.AccessControl.PropagationFlags]::InheritOnly',
+  '$inheritNone = [System.Security.AccessControl.InheritanceFlags]::None'
 ];
-// A $p's ACL as JSON: {"owner", "rules": [{sid, rights, type, inheritOnly}]}
+// A $p's ACL as JSON: {"owner", "rules": [{sid, rights, type, inheritOnly, inherits}]}: inherits, OI or CI
+// set (the rule flows into what is made in a folder), as the shim reads an ACE (trust.rs)
 // (inherited rules included: they are evaluated like any other).
 const ACL_FN = [
   'function A($p) {',
@@ -106,7 +108,8 @@ const ACL_FN = [
   '  $r = @()',
   '  foreach ($x in $a.GetAccessRules($true, $true, $sid)) {',
   '    $io = (($x.PropagationFlags -band $inheritOnly) -ne 0)',
-  "    $r += ('{\"sid\":\"' + $x.IdentityReference.Value + '\",\"rights\":' + [int64]$x.FileSystemRights + ',\"type\":\"' + [string]$x.AccessControlType + '\",\"inheritOnly\":' + ([string]$io).ToLower() + '}')",
+  '    $inh = ($x.InheritanceFlags -ne $inheritNone)',
+  "    $r += ('{\"sid\":\"' + $x.IdentityReference.Value + '\",\"rights\":' + [int64]$x.FileSystemRights + ',\"type\":\"' + [string]$x.AccessControlType + '\",\"inheritOnly\":' + ([string]$io).ToLower() + ',\"inherits\":' + ([string]$inh).ToLower() + '}')",
   '  }',
   '  $o = $a.GetOwner($sid)',
   "  $ov = ''",
@@ -118,6 +121,10 @@ const ACL_FN = [
   "  $sddl = $a.GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)",
   '  $other = $false',
   "  foreach ($t in [regex]::Matches($sddl, '\\(([A-Z]+);')) { if ($t.Groups[1].Value -ne 'A' -and $t.Groups[1].Value -ne 'D') { $other = $true } }",
+  // (a NULL DACL -- no DACL at all, everyone every right -- is no plain
+  // allow or deny either: said so, as the shim says it, never left to the
+  // rule .NET synthesizes for one)
+  "  if ($sddl -match 'NO_ACCESS_CONTROL') { $other = $true }",
   "  '{\"owner\":\"' + $ov + '\",\"otherAces\":' + ([string]$other).ToLower() + ',\"rules\":[' + ($r -join ',') + ']}'",
   '}'
 ];
@@ -318,6 +325,10 @@ function privateProblem(what, acl, {directory = false} = {}) {
     if (r == null || typeof(r.sid) !== 'string' || typeof(r.type) !== 'string' || !Number.isFinite(Number(r.rights))) return `${what} has an access rule that could not be read`;
     if (r.type === 'Deny') continue;
     if (r.inheritOnly === true) {
+      // (inheriting into nothing -- IO without OI or CI -- is inert, as the
+      // shim reads it; only a reader's plain false says so: inherits missing
+      // or anything else is taken as inheriting, fail closed)
+      if (r.inherits === false) continue;
       if (!directory || CREATORS.has(r.sid)) continue;
       if (r.type === 'Allow' && !own.has(r.sid) && ((Number(r.rights) >>> 0) & ~HARMLESS) !== 0) return `${what} has an inherit-only rule for ${r.sid}, which the files made in it would take`;
       continue;
