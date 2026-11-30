@@ -1043,6 +1043,49 @@
         ]
       },
       "expect": "X has an access rule of type Audit"
+    },
+    {
+      "name": "a deny rule whose rights are null is not read as no rights",
+      "dir": false,
+      "acl": {
+        "user": "S-1-5-21-1-2-3-1001",
+        "owner": "S-1-5-21-1-2-3-1001",
+        "otherAces": false,
+        "rules": [
+          {
+            "sid": "S-1-5-21-1-2-3-1001",
+            "rights": 2032127,
+            "type": "Allow",
+            "inheritOnly": false,
+            "inherits": false
+          },
+          {
+            "sid": "S-1-1-0",
+            "rights": null,
+            "type": "Deny",
+            "inheritOnly": false,
+            "inherits": false
+          }
+        ]
+      },
+      "expect": "X has an access rule that could not be read"
+    },
+    {
+      "name": "rules given as one rule, not a list, are read as that rule",
+      "dir": false,
+      "acl": {
+        "user": "S-1-5-21-1-2-3-1001",
+        "owner": "S-1-5-21-1-2-3-1001",
+        "otherAces": false,
+        "rules": {
+          "sid": "S-1-1-0",
+          "rights": 1179817,
+          "type": "Allow",
+          "inheritOnly": false,
+          "inherits": false
+        }
+      },
+      "expect": "X is accessible by S-1-1-0"
     }
   ]
 }

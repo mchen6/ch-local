@@ -64,7 +64,7 @@ test('the shared vectors: every rule case, as both copies of privateProblem judg
 // be (rules missing or null, rights null or not a number, an inherit-only rule of a type other than Allow or Deny): each
 // is refused, never read as private
 test('the shared vectors: every shape case is refused by both copies of privateProblem, never read as private', () => {
-  assert.strictEqual(VECTORS.shape.length, 6);
+  assert.strictEqual(VECTORS.shape.length, 8);
   for (const c of VECTORS.shape) {
     for (const [whose, lib] of LIBS) {
       const expect = expectOf(c);

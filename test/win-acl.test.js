@@ -55,6 +55,23 @@ test('privateProblem: noDacl never decides; a NULL DACL is refused by otherAces 
   }
 });
 
+// The advice beside a refusal fails closed on a malformed reading too: a grant to another account whose rights can't be
+// read is taken as one that changes it (the move-aside advice, never the repair lines), and no repair lines are made
+// for an ACL whose rules weren't given
+test('foreignChange and fixHint: a malformed reading means move aside, never repair lines', () => {
+  for (const [whose, lib] of [['ch-local', winAcl], ['the plugin', require('../clients/claude-code/bin/win-acl')]]) {
+    for (const rights of [null, '', undefined, 'x']) {
+      const acl = Object.assign(priv(), {rules: [ace(USER), {sid: 'S-1-1-0', rights, type: 'Allow', inheritOnly: false}]});
+      assert.strictEqual(lib.foreignChange(acl), true, `${whose}: rights ${JSON.stringify(rights)}`);
+    }
+    assert.strictEqual(lib.foreignChange(Object.assign(priv(), {rules: [ace(USER), ace('S-1-1-0', 0x120089)]})), false, `${whose}: a read grant`);
+    for (const rules of [undefined, null]) {
+      const acl = priv(); acl.rules = rules;
+      assert.strictEqual(lib.fixHint('C:\\X', acl, {directory: true}), null, `${whose}: rules ${JSON.stringify(rules)}`);
+    }
+  }
+});
+
 test('makePrivateDirs and fileAcls take one or more paths, none with a line break', () => {
   assert.throws(() => winAcl.fileAcls([]), /one or more paths/);
   assert.throws(() => winAcl.makePrivateDirs(['C:\\a\nb'], ['C:\\a']), /line break/);
