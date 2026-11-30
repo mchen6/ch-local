@@ -84,7 +84,7 @@ test('the setup skill: its frontmatter, the checked sentences verbatim, nothing 
     // command built from it; module text; no setting changed or value
     // printed unasked; the restart; metering left out)
     'If the user names a local release folder instead (a pre-release build), use only that folder:',
-    "`CH_LOCAL_DEV=1 node '<folder>/ch-local/bin/ch-local.js' --english install --pack ci-failure-triage --from '<folder>/release' --unreleased-pins '<folder>/pins.json'`",
+    "`CH_LOCAL_DEV=1 CH_LOCAL_ENGLISH=1 node '<folder>/ch-local/bin/ch-local.js' install --pack ci-failure-triage --from '<folder>/release' --unreleased-pins '<folder>/pins.json'`",
     // (the high on round 1: the characters first, the contents by file tools;
     // the line as written, never wrapped; X:/ on Windows; the launcher form;
     // the home's path may be shown)
@@ -105,7 +105,7 @@ test('the setup skill: its frontmatter, the checked sentences verbatim, nothing 
     'If `/mcp` then shows `countinghouse` as failed, tell the user that on a busy machine its first start can take longer than Claude Code waits: they can select Reconnect on it in `/mcp`, and if it fails again, set `"MCP_TIMEOUT": "90000"` (the value in quotes) under `env` in their `~/.claude/settings.json`, then restart Claude Code.',
     'Leave out metering and billing, even where composite-tools.md describes them.',
     // (the update path: A-own-skill's easy upgrades, the reviewer 11-20)
-    'With the user\'s yes, run `node "<home>/bin/ch-local.js" --english upgrade --check`. It only checks; it installs nothing.',
+    'With the user\'s yes, run `CH_LOCAL_ENGLISH=1 node "<home>/bin/ch-local.js" upgrade --check`. It only checks; it installs nothing.',
     'Never run `upgrade` yourself: an upgrade runs new code with the user\'s keys, so the user installs it in their own terminal, with the line the check gives.',
     'If the check says the ch-packs plugin moves with it, give the user the Claude Code steps it names, for after the upgrade.',
     // (§9, own modules: the approved design's flow and line 17's limits;
@@ -123,7 +123,7 @@ test('the setup skill: its frontmatter, the checked sentences verbatim, nothing 
   assert.ok(!/dev-server|countinghouse-dev|section 8/.test(skill));
   // (no credential handed through the conversation: no export of one, no value)
   assert.ok(!/\bexport [A-Z_]+=|GITHUB_TOKEN=|ghp_|github_pat_/.test(skill));
-  assert.strictEqual(require('node:crypto').createHash('sha256').update(skill).digest('hex'), 'db91163739d4a704fc39c4d2ad536733b525fce1799bede07ff7b5911d9b7f61', 'the checked text, byte for byte');
+  assert.strictEqual(require('node:crypto').createHash('sha256').update(skill).digest('hex'), '7e14963e798259100ce221509be7b172c3fc163428c32e7e0175b5e9c27152f3', 'the checked text, byte for byte');
 });
 
 test('launch.js without an installed launcher exits non-zero with one line naming the install command', () => {
@@ -469,7 +469,7 @@ test('launch.js and lib/home.js carry the same aboveProblemWith, word for word',
 // offers the hand-added line instead.
 test('the setup skill checks for Git before the plugin lines', () => {
   const skill = fs.readFileSync(path.join(PLUGIN, 'skills', 'countinghouse-setup', 'SKILL.md'), 'utf8').replace(/\s+/g, ' ');
-  const line = 'If the `ch-packs` plugin is not installed, first say you\'ll check for Git and, with the user\'s yes, run `git --version` (on macOS, this may first ask to install Apple\'s command line tools; say so before running it). If it fails, tell the user the plugin route needs Git (Windows: `winget install --id Git.Git -e --source winget`; macOS: `xcode-select --install`; Linux: the distribution\'s `git` package) and that after installing it they restart Claude Code in a new window and ask again to set up countinghouse (the steps start over and reach this one quickly; check `git --version` again before the plugin lines); or give them the hand-added line that `node "<home>/bin/ch-local.js" --english snippet claude-code` prints instead (on Windows, run it in `cmd.exe`, not PowerShell). With Git, with the user\'s yes run `claude plugin marketplace add mchen6/ch-local` and then `claude plugin install ch-packs@ch-packs` (if `claude plugin marketplace add` still fails with "Command \'git\' not found or is in an unsafe location", offer the hand-added line)';
+  const line = 'If the `ch-packs` plugin is not installed, first say you\'ll check for Git and, with the user\'s yes, run `git --version` (on macOS, this may first ask to install Apple\'s command line tools; say so before running it). If it fails, tell the user the plugin route needs Git (Windows: `winget install --id Git.Git -e --source winget`; macOS: `xcode-select --install`; Linux: the distribution\'s `git` package) and that after installing it they restart Claude Code in a new window and ask again to set up countinghouse (the steps start over and reach this one quickly; check `git --version` again before the plugin lines); or give them the hand-added line that `CH_LOCAL_ENGLISH=1 node "<home>/bin/ch-local.js" snippet claude-code` prints instead (on Windows, run it in `cmd.exe`, not PowerShell). With Git, with the user\'s yes run `claude plugin marketplace add mchen6/ch-local` and then `claude plugin install ch-packs@ch-packs` (if `claude plugin marketplace add` still fails with "Command \'git\' not found or is in an unsafe location", offer the hand-added line)';
   const at = skill.indexOf(line);
   // (the Git check, then the plugin lines, in that order within section 4: the sentence holds both, so its own order is checked)
   assert.ok(at > skill.indexOf('## 4. Connect Claude Code'), 'in section 4');
@@ -478,36 +478,37 @@ test('the setup skill checks for Git before the plugin lines', () => {
 
 // The language setting (1.1): a command the agent runs is read by the model, and some clients run an agent's command in
 // a pseudo-terminal, where a terminal check alone would show the user's language. So every ch-local command the agent
-// runs carries --english right after the launcher; a command the user runs in their own terminal never does (there it
-// is theirs to read in their language).
-test('the setup skill: every ch-local command the agent runs carries --english after the launcher, and none the user runs does', () => {
-  const skill = fs.readFileSync(path.join(PLUGIN, 'skills', 'countinghouse-setup', 'SKILL.md'), 'utf8');
+// runs has CH_LOCAL_ENGLISH=1 in its environment (a variable a 1.0 launcher ignores, so it suits any home); a command
+// the user runs in their own terminal never does (there it is theirs to read in their language).
+test('the skills: every ch-local command the agent runs has CH_LOCAL_ENGLISH=1, and none the user runs does', () => {
   const LAUNCHER = /(npx @countinghouse\/ch-local(?:@latest)?|node ['"][^'"]*ch-local\.js['"])/;
-  const spans = [];
-  for (const line of skill.split('\n')) {
-    for (const m of line.matchAll(/`([^`]*)`/g)) {
-      // (the words just before it, within its sentence, say whose command it is)
-      if (LAUNCHER.test(m[1]) && /\s[a-z][a-z-]+/.test(m[1].split(LAUNCHER).pop())) spans.push({before: line.slice(0, m.index).split(/[.:] /).pop(), cmd: m[1]});
-    }
-  }
-  const user = ({before}) => /own terminal,?(?: run| with)?\s*$/.test(before);
-  const agent = spans.filter((s) => !user(s));
-  const theirs = spans.filter(user);
-  const commandOf = (s) => s.cmd.match(/ch-local(?:\.js['"]|@latest)? (--english )?([a-z-]+)/).slice(1);
-  assert.deepStrictEqual(agent.map(commandOf).map(([english, command]) => [english, command]),
-    [['--english ', 'status'], ['--english ', 'credentials'], ['--english ', 'status'], ['--english ', 'install'], ['--english ', 'install'], ['--english ', 'snippet'], ['--english ', 'upgrade']],
-    agent.map((s) => s.cmd).join('\n'));
-  assert.ok(theirs.length >= 2 && theirs.every((s) => !s.cmd.includes('--english')), theirs.map((s) => s.cmd).join('\n'));
-  assert.ok(skill.includes("Run every ch-local command yourself with `--english` right after the launcher, so what it prints stays English for you, whatever language the user chose; don't add it to a command you give the user to run in their own terminal."), 'the skill says why, in the words passed');
-  // (and in the other shipped skills, by the same rule: a command the agent runs carries it, the user's never)
-  for (const other of ['ci-failure-triage', 'countinghouse-module']) {
-    const text = fs.readFileSync(path.join(PLUGIN, 'skills', other, 'SKILL.md'), 'utf8');
+  const commandsOf = (text) => {
+    const out = [];
     for (const line of text.split('\n')) {
       for (const m of line.matchAll(/`([^`]*)`/g)) {
-        if (!LAUNCHER.test(m[1]) || !/\s[a-z][a-z-]+/.test(m[1].split(LAUNCHER).pop())) continue;
-        const theUsers = user({before: line.slice(0, m.index).split(/[.:] /).pop()});
-        assert.strictEqual(m[1].includes('--english'), !theUsers, `${other}: ${m[1]}`);
+        // (the words just before it, within its sentence, say whose command it is)
+        if (LAUNCHER.test(m[1]) && /\s[a-z][a-z-]+/.test(m[1].split(LAUNCHER).pop())) out.push({before: line.slice(0, m.index).split(/[.:] /).pop(), cmd: m[1]});
       }
+    }
+    return out;
+  };
+  const user = ({before}) => /own terminal,?(?: run| with)?\s*$/.test(before);
+  // (the variable before the launcher, other variables at most beside it, never after the launcher)
+  const forced = (cmd) => /^(?:[A-Z_]+=\S+ )*CH_LOCAL_ENGLISH=1 (?:[A-Z_]+=\S+ )*(?:npx|node) /.test(cmd);
+  const setup = commandsOf(fs.readFileSync(path.join(PLUGIN, 'skills', 'countinghouse-setup', 'SKILL.md'), 'utf8'));
+  const agent = setup.filter((s) => !user(s));
+  const theirs = setup.filter(user);
+  const commandOf = (s) => s.cmd.split(LAUNCHER).pop().trim().split(' ')[0];
+  assert.deepStrictEqual(agent.map(commandOf), ['status', 'credentials', 'status', 'status', 'install', 'install', 'snippet', 'upgrade'], agent.map((s) => s.cmd).join('\n'));
+  assert.ok(agent.every((s) => forced(s.cmd)), agent.filter((s) => !forced(s.cmd)).map((s) => s.cmd).join('\n'));
+  assert.ok(theirs.length >= 2 && theirs.every((s) => !s.cmd.includes('CH_LOCAL_ENGLISH')), theirs.map((s) => s.cmd).join('\n'));
+  const skill = fs.readFileSync(path.join(PLUGIN, 'skills', 'countinghouse-setup', 'SKILL.md'), 'utf8');
+  assert.ok(skill.includes('Run every ch-local command yourself with `CH_LOCAL_ENGLISH=1` in its environment (for example `CH_LOCAL_ENGLISH=1 node "<home>/bin/ch-local.js" status`), so what it prints stays English for you, whatever language the user chose; don\'t add it to a command you give the user to run in their own terminal.'), 'the skill says why, in the words passed');
+  assert.ok(!skill.includes('--english'), 'no flag: a 1.0 launcher would refuse it');
+  // (and in the other shipped skills, by the same rule)
+  for (const other of ['ci-failure-triage', 'countinghouse-module']) {
+    for (const s of commandsOf(fs.readFileSync(path.join(PLUGIN, 'skills', other, 'SKILL.md'), 'utf8'))) {
+      assert.strictEqual(forced(s.cmd), !user(s), `${other}: ${s.cmd}`);
     }
   }
 });

@@ -42,7 +42,7 @@ test('English by default, word for word, with its placeholders filled', () => {
   assert.throws(() => say('no.such', {}), /no message no\.such/);
 });
 
-test('another language shows only at a terminal, only when set, and never with --english', () => {
+test('another language shows only at a terminal, only when set, and never when English is forced', () => {
   const dir = dirWith(all());
   const f = {module: 'm', command: 'ch-local credentials add m'};
   assert.strictEqual(at(dir)('credential.needed', f), 'm n\u00eb\u00ebds \u00e4 cr\u00ebd\u00ebnt\u00ef\u00e4l: \u00efn y\u00f6\u00fcr \u00f6wn t\u00ebrm\u00efn\u00e4l r\u00fcn `ch-local credentials add m`');
@@ -134,23 +134,24 @@ test('language is a setting the user sets at their terminal: en or zh-CN, record
   assert.notStrictEqual(bad.code, 0);
 });
 
-test('--english, before the command, keeps it English; each stream by its own terminal claim', async () => {
+test('CH_LOCAL_ENGLISH keeps a command English, any value but empty; a leading --english is no flag; each stream by its own terminal claim', async () => {
   const home = tmp('ch-locale-home-');
   await cli(home, ['settings', 'set', 'language', 'zh-CN']);
-  for (const argv of [['--english', 'settings', 'get']]) {
-    const r = await cli(home, argv, {stdoutTTY: true, stderrTTY: true});
-    assert.deepStrictEqual([r.code, r.io.english], [0, true], argv.join(' '));
-    assert.strictEqual(locale.forIo(r.io).language('stdout'), 'en');
+  // (an environment variable that can only force English: a 1.0 launcher ignores it, so the skill can pass it to any home)
+  for (const value of ['1', 'yes', '0']) {
+    const r = await cli(home, ['settings', 'get'], {env: {COUNTINGHOUSE_HOME: home, CH_LOCAL_ENGLISH: value}, stdoutTTY: true, stderrTTY: true});
+    assert.deepStrictEqual([r.code, locale.forIo(r.io).language('stdout'), locale.forIo(r.io).language('stderr')], [0, 'en', 'en'], value);
   }
-  // (after the command it is the command's to read, never taken from its arguments: here, refused as one it doesn't take)
-  const after = await cli(home, ['settings', 'get', '--english']);
-  assert.deepStrictEqual([after.code, after.io.english], [2, undefined]);
+  const empty = await cli(home, ['settings', 'get'], {env: {COUNTINGHOUSE_HOME: home, CH_LOCAL_ENGLISH: ''}, stdoutTTY: true});
+  assert.strictEqual(locale.forIo(empty.io).language('stdout'), 'zh-CN', 'an empty value is unset');
+  // (the flag is gone: a leading --english is an unknown command, as on 1.0)
+  const flag = await cli(home, ['--english', 'settings', 'get']);
+  assert.strictEqual(flag.code, 2);
   const plain = await cli(home, ['settings', 'get'], {stdoutTTY: true});
   assert.deepStrictEqual([locale.forIo(plain.io).language('stdout'), locale.forIo(plain.io).language('stderr')], ['zh-CN', 'en']);
   // (no claim, as a test's io: a pipe)
   assert.strictEqual(locale.forIo((await cli(home, ['settings', 'get'])).io).language('stdout'), 'en');
 });
-
 
 // From /code-review medium on the infrastructure.
 test('a stream that is neither stdout nor stderr is a programming error in every language, never a crash only a zh-CN user meets', async () => {
