@@ -38,6 +38,8 @@ test('settings get lists every setting with its default and bounds; set stays wi
   assert.strictEqual(got.code, 0, got.io.err);
   assert.match(got.io.out, /^maxOutputBytes = 16777216 {2}\(default 16777216; 1048576 to 268435456; guarding\)$/m);
   assert.match(got.io.out, /^upgradeCheck = daily {2}\(default daily; daily, weekly, never\)$/m);
+  // (1.0.1: a first triage of a large CI run can take most of 30 s)
+  assert.match(got.io.out, /^requestTimeout = 60000 {2}\(default 60000; 5000 to 120000; guarding\)$/m);
   for (const [name, value, stored] of [['maxOutputBytes', '128MiB', 128 * 1024 * 1024], ['requestTimeout', '20s', 20000], ['upgradeCheck', 'weekly', 'weekly']]) {
     const r = await cli(home, 'settings', 'set', name, value);
     assert.strictEqual(r.code, 0, r.io.err);
@@ -105,7 +107,7 @@ test('start: a pack turned off is not loaded; the runtime\'s settings are passed
   assert.deepStrictEqual(args.slice(args.indexOf('--maxOutputBytes'), args.indexOf('--maxOutputBytes') + 2), ['--maxOutputBytes', String(32 * 1024 * 1024)]);
   // none stored: the default, passed all the same (the two caps always are,
   // so the runtime's own default never governs: countinghouse #283)
-  assert.deepStrictEqual(args.slice(args.indexOf('--requestTimeout'), args.indexOf('--requestTimeout') + 2), ['--requestTimeout', '30']);
+  assert.deepStrictEqual(args.slice(args.indexOf('--requestTimeout'), args.indexOf('--requestTimeout') + 2), ['--requestTimeout', '60']);
   // (the held-back list's rereads, which follow each change in what is held
   // back, are read apart: A-firstrun d1)
   const isHeld = (m) => m.type === 'reread' && m.what === 'held-back';
@@ -501,4 +503,21 @@ test('the sandbox setting is enforce and audit, enforce the default, on every pl
     assert.deepStrictEqual([sandboxEntry(p).values, sandboxEntry(p).default], [['enforce', 'audit'], 'enforce'], p);
     assert.strictEqual(sandboxEntry(p).tighter('enforce', 'audit'), false, 'audit loosens');
   }
+});
+
+// 1.0.1: the default request time limit is 60 s (it was 30 s). A value the
+// user set is kept, 30 s included, and it is what the runtime is started with.
+test('a requestTimeout the user set, 30 s included, is kept over the 60 s default, and passed as set', async () => {
+  const {valueOf, runtimeValue, entryOf} = require('../lib/settings');
+  assert.strictEqual(entryOf('requestTimeout').default, 60000);
+  const home = tmp('ch-home-');
+  const where = layout({COUNTINGHOUSE_HOME: home});
+  assert.strictEqual(valueOf(readSettings(where), 'requestTimeout'), 60000, 'nothing stored: the default');
+  const r = await cli(home, 'settings', 'set', 'requestTimeout', '30s');
+  assert.strictEqual(r.code, 0, r.io.err);
+  const settings = readSettings(where);
+  assert.strictEqual(settings.values.requestTimeout, 30000);
+  assert.strictEqual(valueOf(settings, 'requestTimeout'), 30000, 'kept');
+  assert.strictEqual(runtimeValue('requestTimeout', valueOf(settings, 'requestTimeout')), 30, 'passed as --requestTimeout 30');
+  assert.match((await cli(home, 'settings', 'get')).io.out, /^requestTimeout = 30000 {2}\(default 60000; 5000 to 120000; guarding\)$/m);
 });
