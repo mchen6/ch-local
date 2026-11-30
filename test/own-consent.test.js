@@ -90,7 +90,7 @@ test('code changed: files changed, added and removed, named, from the stored rec
   assert.strictEqual(await addModule({dir}, io, {where}), 0, io.err);
   const lines = linesOf(io.out);
   assert.match(lines[0], /^Add your own module my-tool 1\.1\.0 /);
-  assert.strictEqual(lines[1], `Since you added my-tool 1.0.0 (code ${old.tree.slice(0, 12)}): 2 files changed, 1 added, 1 removed: handlers/toolService/run.js, lib/b.js, lib/c.js, package.json`);
+  assert.strictEqual(lines[1], `Since you added my-tool 1.0.0 (code ${old.tree.slice(0, 12)}): 2 files changed, 1 added, 1 removed: handlers/toolService/run.js, package.json, lib/c.js, lib/b.js`);
   assert.strictEqual(lines[2], 'What it can reach is the same as before.');
 });
 
@@ -115,6 +115,7 @@ test('reach widened and narrowed: calls, the origin, permissions, each named, in
   const io = ioWith(home, ['y']);
   assert.strictEqual(await addModule({dir}, io, {where}), 0, io.err);
   assert.strictEqual(linesOf(io.out)[2], 'What it can reach changed: it now also calls ch-step-redact; it no longer calls ch-access-github; it now reaches https://api.two.invalid instead of https://api.one.invalid; '
+    + 'it now sends a key to https://api.two.invalid; it no longer sends a key to https://api.one.invalid; '
     + 'it now asks for the path /a (read and write), the network host h.invalid; it no longer asks for the path /a (read), the environment variable OLD_VAR');
 });
 
@@ -125,11 +126,11 @@ test('an origin that appears or disappears', async () => {
   writeModule(dir, {remotes: ORIGIN('https://api.one.invalid')});
   const io = ioWith(home, ['y']);
   assert.strictEqual(await addModule({dir}, io, {where}), 0, io.err);
-  assert.strictEqual(linesOf(io.out)[2], 'What it can reach changed: it now reaches https://api.one.invalid');
+  assert.strictEqual(linesOf(io.out)[2], 'What it can reach changed: it now reaches https://api.one.invalid; it now sends a key to https://api.one.invalid');
   writeModule(dir, {});
   const io2 = ioWith(home, ['y']);
   assert.strictEqual(await addModule({dir}, io2, {where}), 0, io2.err);
-  assert.strictEqual(linesOf(io2.out)[2], 'What it can reach changed: it no longer reaches https://api.one.invalid');
+  assert.strictEqual(linesOf(io2.out)[2], 'What it can reach changed: it no longer reaches https://api.one.invalid; it no longer sends a key to https://api.one.invalid');
 });
 
 test('re-add after remove-module: no earlier add is recorded', async () => {
@@ -200,5 +201,82 @@ test('what it can reach is listed 8 at a time, then how many more', async () => 
   const io = ioWith(home, ['y']);
   assert.strictEqual(await addModule({dir}, io, {where}), 0, io.err);
   assert.match(linesOf(io.out)[2], /^What it can reach changed: it now asks for the environment variable VAR_00, .*the environment variable VAR_07, and 3 more$/);
+});
+
+// (the Reviewer's high on #259: "the same" is never said on a real change)
+const reachOf = async (setupFirst, then) => {
+  const {base, home, where} = setup();
+  const dir = writeModule(path.join(base, 'work', 'mine'), setupFirst);
+  assert.strictEqual(await addModule({dir}, ioWith(home, ['y']), {where}), 0);
+  writeModule(dir, then);
+  const io = ioWith(home, ['y']);
+  assert.strictEqual(await addModule({dir}, io, {where}), 0, io.err);
+  return {lines: linesOf(io.out), where, dir, home};
+};
+
+test('H1: another action of a module it already called is a change, by its address', async () => {
+  const GH = 'ch-access-github/s.ch_access_github';
+  const HIDDEN = 'ch-access-github/s.hidden';
+  assert.strictEqual((await reachOf({calls: [GH]}, {calls: [GH, HIDDEN]})).lines[2], "What it can reach changed: it now also calls ch-access-github's s.hidden");
+  assert.strictEqual((await reachOf({calls: [GH]}, {calls: [HIDDEN]})).lines[2],
+    "What it can reach changed: it now also calls ch-access-github's s.hidden; it no longer calls ch-access-github's s.ch_access_github");
+});
+
+test('H1: with the copy gone, the calls the record keeps are compared by address too', async () => {
+  const GH = 'ch-access-github/s.ch_access_github';
+  const {base, home, where} = setup();
+  const dir = writeModule(path.join(base, 'work', 'mine'), {calls: [GH]});
+  assert.strictEqual(await addModule({dir}, ioWith(home, ['y']), {where}), 0);
+  removeCopy(path.join(where.own, 'my-tool', readOwnRecord(where).modules['my-tool'].tree));
+  writeModule(dir, {calls: [GH, 'ch-access-github/s.hidden']});
+  const io = ioWith(home, ['y']);
+  assert.strictEqual(await addModule({dir}, io, {where}), 0, io.err);
+  assert.strictEqual(linesOf(io.out)[2], "What it calls changed: it now also calls ch-access-github's s.hidden. Its origin and permissions can't be compared without that copy.");
+});
+
+test('M1: a key on an origin it already reached is a change; so is the variable it reads', async () => {
+  const plainRemote = [{name: 'api', url: 'https://api.one.invalid/mcp'}];
+  const keyed = (v) => [{name: 'api', url: 'https://api.one.invalid/mcp', credential: v}];
+  assert.strictEqual((await reachOf({remotes: plainRemote}, {remotes: keyed('MY_TOOL_KEY')})).lines[2], 'What it can reach changed: it now sends a key to https://api.one.invalid');
+  assert.strictEqual((await reachOf({remotes: keyed('MY_TOOL_KEY')}, {remotes: keyed('OTHER_KEY')})).lines[2], 'What it can reach changed: it now sends the key from OTHER_KEY instead of MY_TOOL_KEY');
+  assert.strictEqual((await reachOf({remotes: keyed('MY_TOOL_KEY')}, {remotes: plainRemote})).lines[2], 'What it can reach changed: it no longer sends a key to https://api.one.invalid');
+});
+
+test('M2: permissions are compared by their values, never by what is shown of them', async () => {
+  const long = (end) => `/data/${'x'.repeat(90)}${end}`;
+  assert.notStrictEqual((await reachOf({permissions: {fs: [{path: long('A'), access: 'r'}]}}, {permissions: {fs: [{path: long('B'), access: 'r'}]}})).lines[2], 'What it can reach is the same as before.');
+  assert.notStrictEqual((await reachOf({permissions: {env: ['A\u200bB']}}, {permissions: {env: ['A\u200cB']}})).lines[2], 'What it can reach is the same as before.');
+  assert.strictEqual((await reachOf({permissions: {net: [{host: 'h.invalid', ports: [443]}]}}, {permissions: {net: [{host: 'h.invalid'}]}})).lines[2],
+    'What it can reach changed: it now asks for the network host h.invalid; it no longer asks for the network host h.invalid (port 443)');
+});
+
+test('L5: a copy edited in place, or partly gone, is no longer whole', async () => {
+  for (const harm of ['edit', 'remove']) {
+    const {base, home, where} = setup();
+    const dir = writeModule(path.join(base, 'work', 'mine'));
+    assert.strictEqual(await addModule({dir}, ioWith(home, ['y']), {where}), 0);
+    const copy = path.join(where.own, 'my-tool', readOwnRecord(where).modules['my-tool'].tree);
+    const run = path.join(copy, 'handlers', 'toolService', 'run.js');
+    fs.chmodSync(path.dirname(run), 0o700);
+    fs.chmodSync(run, 0o600);
+    if (harm === 'edit') fs.appendFileSync(run, '// edited in place\n'); else fs.rmSync(run);
+    writeModule(dir, {version: '1.0.1'});
+    const io = ioWith(home, ['y']);
+    assert.strictEqual(await addModule({dir}, io, {where}), 0, io.err);
+    assert.match(linesOf(io.out)[1], /^You added my-tool 1\.0\.0 \(code [0-9a-f]{12}\) before, but that copy is no longer whole here/, harm);
+  }
+});
+
+test('L5: one file changed is said in the singular; the changed are named before the added', async () => {
+  const many = Object.fromEntries(Array.from({length: 9}, (_, i) => [`lib/a${i}.js`, 'x']));
+  const {lines} = await reachOf({}, {files: Object.assign({'handlers/toolService/run.js': 'module.exports = async () => ({output: {ok: 2}});\n'}, many)});
+  // (the new lib/ folder counts as an added entry)
+  assert.match(lines[1], /: 1 file changed, 10 added, 0 removed: handlers\/toolService\/run\.js, lib\/, lib\/a0\.js, /);
+});
+
+test('L5: a file name that would move the cursor is shown with ? in its place', {skip: process.platform === 'win32' && 'Windows forbids the name'}, async () => {
+  const {lines} = await reachOf({}, {files: {'lib/\u001b[2Jx.js': 'x'}});
+  assert.ok(!lines[1].includes('\u001b'), lines[1]);
+  assert.match(lines[1], /lib\/\?\[2Jx\.js/);
 });
 
