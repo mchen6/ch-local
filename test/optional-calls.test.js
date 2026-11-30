@@ -50,20 +50,23 @@ test('start: a pack whose optional part has no credential starts with the part, 
   const {home, where} = await optionalHome();
   const {args, err} = await startOnce(home);
   assert.ok(args != null, `started: ${err}`);
-  const line = `ch-pack-ci-failure-triage: on; no run is read, since its optional part ch-access-github has no credential: \`${chLocal(where, 'credentials add ch-access-github')}\` adds one`;
+  // (as the line is built for this home: a long temp path on macOS or Windows cuts it, as it should)
+  const line = require('../lib/start').optionalStartLine('ch-pack-ci-failure-triage', 'ch-access-github', 'no run is read', chLocal(where, 'credentials add ch-access-github'));
   assert.strictEqual(err.split(line).length - 1, 1, err);
   // (the part is loaded with the pack: its directory is among the parts the runtime is given)
   assert.ok(args.some((a, i) => args[i - 1] === '--partDir' && a.includes('ch-access-github')), JSON.stringify(args.filter((a, i) => args[i - 1] === '--partDir')));
 });
 
-// the Fable high on #250, 1: at a home whose launcher path is long, the cut takes the part's name, never what the pack loses
-test('start: at a long home the line keeps the pack\'s phrase and the command whole, within the cut', async () => {
-  const {home} = await optionalHome(true);
-  const {args, err} = await startOnce(home);
-  assert.ok(args != null, `started: ${err}`);
-  const line = err.split('\n').map((l) => l.replace(/^ch-local: /, '')).find((l) => l.startsWith('ch-pack-ci-failure-triage: on; '));
-  assert.ok(line != null, err);
-  assert.ok(line.startsWith('ch-pack-ci-failure-triage: on; no run is read'), line);
-  assert.ok(/credentials add ch-access-github` adds one$/.test(line), line);
-  assert.ok([...line].length <= require('../lib/command-line').NOTICE_MAX, `${[...line].length}: ${line}`);
+// the Fable high on #250, 1: at a real home's launcher path (a long user name), the cut takes the part's name, never what the
+// pack loses; the command whole -- built for fixed paths, so a CI machine's temp directory decides nothing
+test('the start line at a real home: the pack\'s phrase kept, the command whole, within the cut', () => {
+  const {optionalStartLine} = require('../lib/start');
+  const {NOTICE_MAX} = require('../lib/command-line');
+  for (const launcher of ['/Users/alexandra-montgomery/.countinghouse/bin/ch-local.js', 'C:\\Users\\alexandra-montgomery\\AppData\\Local\\countinghouse\\bin\\ch-local.js']) {
+    const cmd = `node "${launcher}" credentials add ch-access-github`;
+    const line = optionalStartLine('ch-pack-sentry-to-linear', 'ch-access-github', 'commits aren\'t checked', cmd);
+    assert.ok(line.startsWith('ch-pack-sentry-to-linear: on; commits aren\'t checked'), line);
+    assert.ok(line.endsWith(`\`${cmd}\` adds one`), line);
+    assert.ok([...line].length <= NOTICE_MAX, `${[...line].length}: ${line}`);
+  }
 });
