@@ -28,6 +28,11 @@ the CI triage guide) come with Claude Code only ([Claude
 Code](claude-code.md)); in Cursor, countinghouse's tools and its overview work
 without them.
 
+On the first session after the shared runtime has stopped (after a reboot or
+an upgrade, for example), Cursor may say once that countinghouse "failed during
+live tool discovery". If its tools don't appear, turn countinghouse off and on
+in Cursor Settings → MCP; in Cursor's CLI, ask again.
+
 ## Credentials
 
 A credential belongs to a module: the key, for that module's variable, to
