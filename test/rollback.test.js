@@ -101,7 +101,7 @@ test('a pack the older release lacks stays recorded but is not loaded, and statu
   assert.strictEqual(record(s.home).held, undefined);
 });
 
-test('rolling back a security-fix release names it and asks; no keeps it; without a terminal it refuses unless --yes', async () => {
+test('rolling back a security-fix release names it and asks; no keeps it; without a terminal it refuses, --yes too, unless confirmAtTerminal is off', async () => {
   const fixes = 'ch-step-redact missed tokens inside URLs';
   const s = await upgraded({security: {fixes}});
   const no = rio(s.home, {answers: ['no']});
@@ -110,10 +110,17 @@ test('rolling back a security-fix release names it and asks; no keeps it; withou
   assert.strictEqual(versionOf(s.home, REDACT), '0.2.0', 'unchanged on no');
   const headless = rio(s.home, {interactive: false});
   assert.strictEqual(await rollback({}, headless), 1);
-  assert.match(headless.err, /0\.3\.0 is a security fix \(ch-step-redact missed tokens inside URLs\); without a terminal, rollback needs --yes/);
+  assert.match(headless.err, /0\.3\.0 is a security fix \(ch-step-redact missed tokens inside URLs\); rolling back past it is confirmed at a terminal: run .*rollback in one; nothing changed/);
   assert.deepStrictEqual(headless.asked, []);
+  // (--yes no longer covers it)
+  const withYes = rio(s.home, {interactive: false});
+  assert.strictEqual(await rollback({yes: true}, withYes), 1);
+  assert.strictEqual(versionOf(s.home, REDACT), '0.2.0', 'unchanged with --yes');
+  // (the user's confirmAtTerminal off: confirmed in conversation, the client's approval of the command its yes)
+  // (as ch-local sets it, recorded: a hand edit would not count, lib/confirm-rule.js settingsAt)
+  require('../lib/settings').setSetting(require('../lib/home').layout({COUNTINGHOUSE_HOME: s.home}), 'confirmAtTerminal', 'off', {by: 'cli', mayLoosen: true, confirmed: 'cli'});
   const forced = rio(s.home, {interactive: false});
-  assert.strictEqual(await rollback({yes: true}, forced), 0, forced.err);
+  assert.strictEqual(await rollback({}, forced), 0, forced.err);
   assert.strictEqual(versionOf(s.home, REDACT), '0.1.0');
   assert.match(forced.out, /undid the security fix in ch-local 0\.3\.0/);
   const yes = await upgraded({security: {fixes}});
@@ -134,7 +141,7 @@ test('uninstall removes the kept release with the program', async () => {
   const s = await upgraded();
   assert.ok(fs.existsSync(path.join(s.home, 'previous', 'app')));
   const io = fakeIo({env: {COUNTINGHOUSE_HOME: s.home}, homedir: tmp('ch-user-'), answers: ['yes']});
-  assert.strictEqual(await require('../lib/uninstall').uninstall({keepData: true}, io), 0, io.err);
+  assert.strictEqual(await require('../lib/uninstall').uninstall({keepData: true}, Object.assign(io, {interactive: true})), 0, io.err);
   assert.ok(!fs.existsSync(path.join(s.home, 'previous')));
   assert.ok(fs.existsSync(path.join(s.home, 'store', 'kv.json')), '--keep-data keeps the data');
 });
@@ -242,7 +249,7 @@ test('held packs: remove-pack removes one, uninstall names its credentials, and 
   // version 2, a description of one of its modules: #413 section 9.3)
   const STEP = '@countinghouse/ch-step-other';
   un.release = {...u.r1.allow, modules: {...u.r1.allow.modules, [STEP]: {...u.r1.allow.modules[STEP], credentials: [{variable: 'OTHER_TOKEN', origin: 'https://other.example.invalid'}]}}};
-  assert.strictEqual(await require('../lib/uninstall').uninstall({}, un), 0, un.err);
+  assert.strictEqual(await require('../lib/uninstall').uninstall({}, Object.assign(un, {interactive: true})), 0, un.err);
   assert.match(un.out, /revoke the credentials you gave it: .*OTHER_TOKEN/i, 'a held pack\'s credential is named too');
   const again = fakeIo({env: {COUNTINGHOUSE_HOME: s.home}, exec: npm()});
   assert.strictEqual(await install({pack: 'ci-failure-triage', from: s.r1.from}, again, s.r1.allow), 0, again.err);
@@ -342,7 +349,7 @@ test('uninstall removes an interrupted rollback\'s aside directory too', async (
   fs.mkdirSync(path.join(s.home, 'previous.ab12cd34', 'app'), {recursive: true});
   fs.writeFileSync(path.join(s.home, 'previous.ab12cd34', 'app', 'x'), 'x');
   const io = fakeIo({env: {COUNTINGHOUSE_HOME: s.home}, homedir: tmp('ch-user-'), answers: ['yes']});
-  assert.strictEqual(await require('../lib/uninstall').uninstall({}, io), 0, io.err);
+  assert.strictEqual(await require('../lib/uninstall').uninstall({}, Object.assign(io, {interactive: true})), 0, io.err);
   assert.ok(!fs.existsSync(s.home), 'nothing is left');
 });
 

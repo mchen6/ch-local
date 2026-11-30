@@ -130,7 +130,7 @@ test('an add, then an uninstall --keep-data beside it: the uninstall waits, remo
   const adding = child({op: 'add', home: h, user, name: 'ch-other-step', value: made(), to: OTHER_ORIGIN, slowMs: 1500});
   await adding.ready;
   const u = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: h}, homedir: user, answers: ['yes']}), {pid: 4243, hostname: 'box-1'});
-  const code = await require('../lib/uninstall').uninstall({keepData: true}, u);
+  const code = await require('../lib/uninstall').uninstall({keepData: true}, Object.assign(u, {interactive: true}));
   const r = await adding.done;
   assert.strictEqual(r.code, 0, r.err);
   assert.strictEqual(code, 0, u.err);
@@ -210,7 +210,7 @@ test('no home: the lock\'s function never runs unlocked, and no lock or home is 
 test('an uninstall whose store lock can\'t be made, or is held, says so and removes nothing, never an unhandled error', async () => {
   const uninstall = (h, extra = {}) => {
     const u = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: h}, homedir: tmp('ch-credlock-user-'), answers: ['yes']}), {pid: 4244, hostname: 'box-1'}, extra);
-    return require('../lib/uninstall').uninstall({}, u).then((code) => ({code, u}));
+    return require('../lib/uninstall').uninstall({}, Object.assign(u, {interactive: true})).then((code) => ({code, u}));
   };
   // can't be made (packs.lock can: the store's own lock fails, as a full
   // disk or a link refused would make it)
@@ -351,7 +351,7 @@ test('a taken-over holder makes no credentials directory', () => {
 test('uninstall: a store that can\'t be removed leaves the record and says so, exit 1; a home kept by a waiter is said as left', async () => {
   const uninstall = (h) => {
     const u = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: h}, homedir: tmp('ch-credlock-user-'), answers: ['yes']}), {pid: 4245, hostname: 'box-1'});
-    return require('../lib/uninstall').uninstall({}, u).then((code) => ({code, u}));
+    return require('../lib/uninstall').uninstall({}, Object.assign(u, {interactive: true})).then((code) => ({code, u}));
   };
   const h = home();
   const value = made();

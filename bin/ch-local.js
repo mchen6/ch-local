@@ -137,13 +137,15 @@ function parseCommand(argv) {
       return null;
     }
     case 'upgrade': {
-      const a = parse(rest, {values: ['--auto'], flags: ['--apply-auto', '--check']});
+      const a = parse(rest, {values: ['--auto'], flags: ['--apply-auto', '--check', '--yes']});
       if (a == null || a.positional.length > 0) return null;
       // (--check is read-only: never with another mode; the medium on the
       // easy upgrades, 1)
       if (a.flags['--check'] && (a.values['--auto'] !== undefined || a.flags['--apply-auto'])) return null;
       if (a.flags['--apply-auto'] && a.values['--auto'] !== undefined) return null;
-      return {command, auto: a.values['--auto'], check: a.flags['--check'] === true, applyAuto: a.flags['--apply-auto'] === true};
+      // (--yes confirms installing a newer version: never with --check, --auto or --apply-auto)
+      if (a.flags['--yes'] && (a.flags['--check'] || a.flags['--apply-auto'] || a.values['--auto'] !== undefined)) return null;
+      return {command, auto: a.values['--auto'], check: a.flags['--check'] === true, applyAuto: a.flags['--apply-auto'] === true, yes: a.flags['--yes'] === true};
     }
     default: return null;
   }
@@ -322,7 +324,7 @@ async function main(argv, io) {
         if (r.line != null) io.stdout.write(`${r.line}\n`);
         return 0;
       }
-      return await require('../lib/upgrade').upgrade({auto: p.auto, check: p.check}, io);
+      return await require('../lib/upgrade').upgrade({auto: p.auto, check: p.check, yes: p.yes}, io);
     }
   } catch (err) {
     // (a home that can't be placed: COUNTINGHOUSE_HOME relative, or on Windows no absolute LOCALAPPDATA: one line, exit 2)
@@ -365,7 +367,7 @@ function realIo() {
     }),
     fetch: (url, options) => globalThis.fetch(url, options),
     pid: process.pid,
-    // A terminal to ask on: rollback over a security fix asks, or needs --yes.
+    // A terminal to ask on: where lib/confirm-rule.js confirms a change.
     get interactive() { return Boolean(process.stdin.isTTY); },
     // A terminal both ways (credentials add: the prompt seen, the typing not)
     get terminal() { return Boolean(process.stdin.isTTY && process.stderr.isTTY); },

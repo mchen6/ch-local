@@ -259,7 +259,8 @@ test('the yes is a person\'s at a terminal: a piped answer installs nothing; a n
   try {
     const piped = fakeIo({env: {COUNTINGHOUSE_HOME: s.home}, answers: ['yes'], exec: npm(), fetch: realFetch});
     assert.strictEqual(await upgrade({}, piped, w.fromNpm), 2);
-    assert.match(piped.err, /installing 0\.2\.0 is confirmed at a terminal: run (?:COUNTINGHOUSE_HOME="[^"]+" )?npx @countinghouse\/ch-local upgrade in one; nothing changed/);
+    // (a newer version: no terminal needed, but a yes is; --yes gives it)
+    assert.match(piped.err, /installing 0\.2\.0 needs your yes: run (?:COUNTINGHOUSE_HOME="[^"]+" )?npx @countinghouse\/ch-local upgrade --yes, or (?:COUNTINGHOUSE_HOME="[^"]+" )?npx @countinghouse\/ch-local upgrade in a terminal; nothing changed/);
     assert.deepStrictEqual([piped.asked.length, piped.execs.length], [0, 0]);
     const no = tty({env: {COUNTINGHOUSE_HOME: s.home}, answers: ['no'], fetch: realFetch});
     assert.strictEqual(await upgrade({}, no, w.fromNpm), 0);
@@ -269,6 +270,41 @@ test('the yes is a person\'s at a terminal: a piped answer installs nothing; a n
     assert.strictEqual(await upgrade({}, over, w.fromNpm), 1);
     assert.deepStrictEqual(historyOf(s.home).map((e) => [e.outcome, e.reason || null]),
       [['no-terminal', null], ['declined', null], ['override', 'CH_LOCAL_DEV']]);
+  } finally {
+    await w.close();
+    s.done();
+  }
+});
+
+// --yes (lib/confirm-rule.js): a newer version needs no terminal, the user's --yes its yes; at a terminal it
+// skips the question; it never confirms a version that is not newer
+test('upgrade --yes installs a newer version outside a terminal, and at one without asking', async () => {
+  for (const at of [fakeIo, tty]) {
+    const s = setup({'@countinghouse/ch-local': '0.1.0'});
+    const w = await npmWorld(release());
+    try {
+      const io = at({env: {COUNTINGHOUSE_HOME: s.home}, exec: npm(), fetch: realFetch});
+      assert.strictEqual(await upgrade({yes: true}, io, w.fromNpm), 0, io.err);
+      assert.strictEqual(recordOf(s.home).runtime.versions['@countinghouse/ch-local'], '0.2.0');
+      assert.deepStrictEqual(io.asked, []);
+    } finally {
+      await w.close();
+      s.done();
+    }
+  }
+});
+
+// (an older release is never offered: up to date, nothing installed; the --yes refusal for one that is
+// offered and not newer is the rule's, lib/confirm-rule.js upgradeOp)
+test('upgrade --yes never installs a version that is not newer', async () => {
+  const s = setup({'@countinghouse/ch-local': '0.3.0'});
+  const w = await npmWorld(release());
+  try {
+    const io = fakeIo({env: {COUNTINGHOUSE_HOME: s.home}, exec: npm(), fetch: realFetch});
+    assert.strictEqual(await upgrade({yes: true}, io, w.fromNpm), 0, io.err);
+    assert.match(io.out, /everything is up to date/);
+    assert.strictEqual(recordOf(s.home).runtime.versions['@countinghouse/ch-local'], '0.3.0');
+    assert.deepStrictEqual([io.asked, io.execs], [[], []]);
   } finally {
     await w.close();
     s.done();

@@ -90,7 +90,9 @@ A reset is recorded as `{"setting": "*", "change": "reset"}`.
 More lines, from countinghouse part 3 (guarding settings by conversation):
 
 - `confirmed: "cli"` on a loosening made at a terminal, after the user
-  answered yes. (Conversation's own confirmation is recorded by the runtime.)
+  answered yes; `confirmed: "conversation"` on one made without a terminal
+  while `confirmAtTerminal` is off (below). (The settings tool's own
+  confirmation is recorded by the runtime.)
 - `{"setting", "change": "not made", "problem"}` when the file could not be
   written after the change's line was appended: the change before it, for
   that setting, did not happen.
@@ -122,7 +124,9 @@ at once. A loosening is:
    cannot be trusted;
 2. asked at the terminal: `Loosen <name> from <old> to <new>? ... [y/N]`.
    Only `y` or `yes` makes it. There is no `--yes`. Without a terminal (stdin
-   is not a TTY) it is refused. This stops accidents; an agent with a shell
+   is not a TTY) it is refused, unless the user turned `confirmAtTerminal`
+   off (below): then the client's own approval of the command is the yes,
+   and nothing is asked. This stops accidents; an agent with a shell
    answers through its client's own command approval, which is the user's;
 3. made under the lock, only if the setting still holds the value it had
    when the user was asked.
@@ -138,6 +142,30 @@ kept. Each is checked against the
 ceiling, then one question at the terminal lists them all. A reset that only
 tightens is made at once. A settings file that is not valid is reset only at
 a terminal: what it held cannot be known.
+
+## Where a change is confirmed
+
+One rule, `lib/confirm-rule.js` `confirmBy(op, {settings, setting, next})`,
+says where each gate's change is confirmed: `terminal` or `conversation`.
+
+| Change | `confirmAtTerminal` on (default) | off |
+|---|---|---|
+| upgrade to a newer version (semver precedence, after provenance) | conversation: `upgrade --yes`, or the question at a terminal | the same |
+| upgrade to any other version | terminal | conversation |
+| a loosening setting, a loosening reset | terminal | conversation |
+| rollback past a security fix | terminal | conversation |
+| uninstall | terminal | conversation |
+
+- `--yes` is taken by `upgrade` only for a newer version; it never covers
+  another change in the same run. `rollback --yes` still covers a rollback
+  that crosses no security fix, and no longer one that does.
+- Turning `confirmAtTerminal` off is a loosening judged before it applies:
+  always at a terminal, and bound by the ceiling. Turning it on is a
+  tightening, refused nowhere.
+- `off` counts only as the history records it (`settingsAt`): a
+  `settings.json` edited by hand to off, which start only reports, leaves
+  every gate at a terminal. An unknown change or settings that can't be
+  read: a terminal.
 
 ## The operator's ceiling
 

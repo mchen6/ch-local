@@ -296,7 +296,7 @@ test('uninstall removes the stored credentials, with or without --keep-data, and
     store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value: made()}, {held: require('./store-helpers').FIXTURE_HELD});
     const f = fakeIo({env: {COUNTINGHOUSE_HOME: h}, homedir: tmp('ch-cred-user-'), answers: ['yes']});
     Object.assign(f, {pid: 4242, hostname: 'box-1', alive: () => false});
-    assert.strictEqual(await uninstall({keepData}, f), 0, f.err);
+    assert.strictEqual(await uninstall({keepData}, Object.assign(f, {interactive: true})), 0, f.err);
     assert.match(f.out, /credentials\/ {2}\(the stored credentials: removed, with or without --keep-data\)/);
     assert.ok(!fs.existsSync(path.join(h, 'credentials')), `keepData ${keepData}`);
   }

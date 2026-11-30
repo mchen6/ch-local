@@ -125,7 +125,17 @@ One install page per client is in [docs/install](docs/install/README.md).
 | `ch-local add-module <dir>` | adds a module of your own, after showing what it declares and the modules it calls and asking at a terminal; copied into the home under its code's hash |
 | `ch-local remove-module <name>` | removes one of your own modules; its data and its key are kept |
 | `ch-local upgrade --check` | shows what `upgrade` would show up to its question, then the line to run in your own terminal; it asks nothing, installs nothing and needs no terminal |
-| `ch-local upgrade [--auto on\|off]` | shows installed and available versions from the npm registry (ch-local's only network call besides install and the automatic check, on by default once told; a running module reaches its own declared server), the release's security marking and its own change notes, and asks once. A release is installed as one: every installed pack it lists moves to its pins, whichever way each module's version moves, with no version asked; it shows each module that moves (saying when one moves back), each it no longer lists, and what it adds, judged against the modules this home has installed. `--auto` stores the automatic-upgrade setting, on by default once told (unset, they run from the check after one notice) |
+| `ch-local upgrade [--yes \| --auto on\|off]` | shows installed and available versions from the npm registry (ch-local's only network call besides install and the automatic check, on by default once told; a running module reaches its own declared server), the release's security marking and its own change notes, and asks once. A release is installed as one: every installed pack it lists moves to its pins, whichever way each module's version moves, with no version asked; it shows each module that moves (saying when one moves back), each it no longer lists, and what it adds, judged against the modules this home has installed. `--auto` stores the automatic-upgrade setting, on by default once told (unset, they run from the check after one notice) |
+
+Some changes weaken what protects you: loosening a guarding setting,
+resetting settings to looser defaults, rolling back past a security fix,
+and uninstalling. ch-local asks for these at a terminal, so an agent can't
+make them for you by itself. If you'd rather confirm them in your
+conversation with the agent (which lets an agent make them for you),
+`ch-local settings set confirmAtTerminal off` (asked at a terminal);
+`ch-local settings set confirmAtTerminal on` turns it back from anywhere. An
+upgrade to a newer version needs no terminal: `ch-local upgrade --yes`
+confirms it.
 
 A module that calls a module of another pack needs that pack installed
 first. `install` and `add-pack` check each module against this release's
