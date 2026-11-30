@@ -3,7 +3,7 @@ require('./tmp-dirs');
 // R1, informed consent (the smaller form): `ch-local add-module` compares a re-add with the earlier add the home records
 // (its stored copy and own.json's entry). After the question line come two lines: the code against that copy, by file
 // hashes, and what it can reach against the earlier package (calls, origin, permissions). Then the existing reach lines,
-// then "Add it? [y/N]". With no earlier add recorded, one line says so. Every line is business's.
+// then "Add it? [y/N]". With no earlier add recorded, one line says so.
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -203,7 +203,7 @@ test('what it can reach is listed 8 at a time, then how many more', async () => 
   assert.match(linesOf(io.out)[2], /^What it can reach changed: it now asks for the environment variable VAR_00, .*the environment variable VAR_07, and 3 more$/);
 });
 
-// (the Reviewer's high on #259: "the same" is never said on a real change)
+// ("the same" is never said on a real change)
 const reachOf = async (setupFirst, then) => {
   const {base, home, where} = setup();
   const dir = writeModule(path.join(base, 'work', 'mine'), setupFirst);
