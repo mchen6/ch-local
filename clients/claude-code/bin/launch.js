@@ -161,6 +161,9 @@ function homeProblem(home, launcher, {platform = process.platform, fileAcls = nu
       // (owned by another: never /setowner, which would take what is theirs:
       // remove it and install again, L8)
       const a = acls[i];
+      // (no access list at all, as on a FAT32 or exFAT drive, whoever it names as owner -- such a volume may name Everyone: said
+      // plainly, as lib/home.js says it, and moved aside, never repaired)
+      if (a != null && a.noDacl === true) return {problem: `${reals[i]} has no access list (as on a FAT32 or exFAT drive), so anyone could change what runs from it; it may already have been changed: move the home aside and install again`};
       if (a != null && typeof a.owner === 'string' && ![a.user, winAcl.SYSTEM, winAcl.ADMINISTRATORS].includes(a.owner)) return {problem: `${why}, ${OPEN}; remove it and install again`};
       // another account holding more than it may (privateProblem's "accessible by"): every one holding the strongest right, by SID
       // (no name lookup on the way to a start), and the verb that right takes, as lib/home.js says it: changeable, or readable
