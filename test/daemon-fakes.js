@@ -54,6 +54,8 @@ function stopLeftDaemons() {
     const before = io.daemonNow;
     io.daemonNow = () => (typeof before === 'function' ? before() : performance.now()) + 60000;
     try { io.signal('SIGTERM'); } catch (e) { /* it was ending */ }
+    // (the test's own clock back: the io is done with, but never left stepped)
+    if (before === undefined) delete io.daemonNow; else io.daemonNow = before;
   }
   made.clear();
 }

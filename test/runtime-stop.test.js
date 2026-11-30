@@ -54,7 +54,13 @@ test('through bin\'s real spawn, a detached runtime stand-in: closing its contro
     assert.strictEqual(typeof child.disconnect, 'function', 'a control channel can be closed');
     await until('the stand-in ready', () => fs.existsSync(ready));
     child.disconnect();
-    const code = await Promise.race([child.exited, new Promise((r) => setTimeout(() => r('still running'), 10000))]);
+    // (a control message start still sends while the runtime drains -- a file
+    // watcher's apply, a notice: answered false, never an 'error' read as a
+    // failed start, which would end the wait with 1 before the runtime has)
+    assert.strictEqual(child.send({type: 'notice'}), false);
+    let timer = null;
+    const code = await Promise.race([child.exited, new Promise((r) => { timer = setTimeout(() => r('still running'), 10000); })]);
+    clearTimeout(timer);
     assert.strictEqual(code, 0, 'ended by itself, exit 0: no signal, no kill');
     assert.strictEqual(fs.readFileSync(drained, 'utf8'), 'drained', 'its drain ran');
   } finally {
@@ -69,7 +75,10 @@ test('the control channel closed twice, or after the runtime ended: nothing thro
   try {
     child.disconnect();
     child.disconnect();
-    assert.strictEqual(await child.exited, 0);
+    let timer = null;
+    const code = await Promise.race([child.exited, new Promise((r) => { timer = setTimeout(() => r('still running'), 10000); })]);
+    clearTimeout(timer);
+    assert.strictEqual(code, 0);
     child.disconnect();
   } finally {
     killTree(child.pid);

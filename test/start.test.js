@@ -1012,7 +1012,7 @@ test('start under the daemon: a runtime still there at the kill grace is killed,
   ac.abort();
   await done;
   assert.deepStrictEqual(f.killed, ['SIGTERM', 'SIGKILL']);
-  assert.match(f.err, /the shared runtime did not end within 0\.05 s of its stop; it was killed: a call still running is cut$/m);
+  assert.match(f.err, /the shared runtime did not end within 0\.05 s of its stop; it was killed: a call still running is cut, and a charge not yet written may be lost$/m);
 });
 
 // (Windows: a SIGTERM there ends the runtime outright, so the stop closes

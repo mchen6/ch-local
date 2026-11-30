@@ -447,6 +447,10 @@ function realIo() {
       if (output != null && control) { output.forward(child.stdout); output.forward(child.stderr); }
       const exited = new Promise((resolve) => {
         child.on('error', (err) => {
+          // (a control message sent after the channel closed -- the Windows
+          // stop closes it while the runtime drains -- is no failed start:
+          // the runtime is still running, and its own exit answers)
+          if (err != null && err.code === 'ERR_IPC_CHANNEL_CLOSED') return;
           const line = `ch-local: could not start the runtime (${err.code || err.message})\n`;
           process.stderr.write(line);
           // (a shared runtime's: in its log too)
@@ -456,7 +460,8 @@ function realIo() {
         child.on('exit', (code, signal) => resolve(code != null ? code : (signal != null ? 1 : 0)));
       });
       return {kill: (signal) => { try { child.kill(signal); } catch (err) { /* already gone */ } }, exited, pid: child.pid,
-        ...(control ? {send: (m) => child.send(m), onMessage: (fn) => child.on('message', fn),
+        // (a send once the channel is closed answers false, never an 'error')
+        ...(control ? {send: (m) => (child.connected ? child.send(m, () => {}) : false), onMessage: (fn) => child.on('message', fn),
           // (the control channel closed: a shared runtime takes that as its
           // drain, then exits -- the Windows stop, lib/start.js)
           disconnect: () => { try { if (child.connected) child.disconnect(); } catch (err) { /* already gone */ } }} : {})};
