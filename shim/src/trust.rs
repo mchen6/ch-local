@@ -242,14 +242,17 @@ pub struct Ace<'a> {
     pub mask: u32,
 }
 
-/// countinghouse's lib/win-acl.js privateProblem (ch-local's copy is the
-/// same), exactly: the owner must be this user, SYSTEM or Administrators; every ACE a plain allow or deny (`other_aces`
+/// ch-local's lib/win-acl.js privateProblem (and the plugin's copy of it),
+/// exactly, as the shared vectors pin (test/fixtures/win-acl-vectors.json;
+/// countinghouse's own copy has yet to take the inherits rule and the NULL
+/// DACL reading): the owner must be this user, SYSTEM or Administrators; every ACE a plain allow or deny (`other_aces`
 /// otherwise, or for one unreadable); deny ACEs skipped; an allow ACE for
 /// anyone else may grant nothing beyond HARMLESS. `dir`: the ACL is a
 /// directory's, whose inherit-only allow ACEs are read too: they flow into
 /// the files made there, so one granting anyone else more than HARMLESS fails
 /// (CREATOR OWNER's is admitted: it grants only to whoever makes a child
-/// there). A file's inherit-only ACEs are skipped. -> a problem, or None.
+/// there). A file's inherit-only ACEs are skipped, and so is a folder's that
+/// inherits into nothing (IO without OI or CI). -> a problem, or None.
 pub fn private_problem(
     what: &str,
     user: &[u8],

@@ -1,5 +1,5 @@
 {
-  "about": "The private check (ch-local lib/win-acl.js privateProblem, its plugin copy, and the shim's trust.rs private_problem), one table for all: \"rule\" cases in raw ACE terms (type A, D or another; flags of OI, CI, IO, and \"?\" for an inheritance the reader did not give), each with the exact problem for what = \"X\", or null; \"windows\" cases made with icacls on a private folder or file of the test's own (this user and SYSTEM, full) and read by each reader, the problem after \"X \" or the path. User S-1-5-21-1-2-3-1001.",
+  "about": "The private check (ch-local lib/win-acl.js privateProblem, its plugin copy, and the shim's trust.rs private_problem), one table for all: \"rule\" cases in raw ACE terms (type A, D or another; flags of OI, CI, IO, and \"?\" for an inheritance the reader did not give), each with the exact problem for what = \"X\", or null; \"windows\" cases made with icacls on a private folder or file of the test's own (this user and SYSTEM, full) and read by each reader, the problem after \"X \" or the path. User S-1-5-21-1-2-3-1001. The shim job (.github/workflows/shim.yml) runs on shim/** changes only: a change to this file must also touch a file under shim/ for the Rust side to run, until this file is among that job's paths.",
   "user": "S-1-5-21-1-2-3-1001",
   "rule": [
     {

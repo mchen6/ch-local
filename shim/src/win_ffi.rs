@@ -745,6 +745,14 @@ mod tests {
             let name = c["name"].as_str().unwrap();
             let dir = c["dir"].as_bool().unwrap();
             let p = temp_file("vec");
+            // (removed however the case ends, a failed step included)
+            struct Gone(std::path::PathBuf, bool);
+            impl Drop for Gone {
+                fn drop(&mut self) {
+                    let _ = if self.1 { std::fs::remove_dir_all(&self.0) } else { std::fs::remove_file(&self.0) };
+                }
+            }
+            let _gone = Gone(p.clone(), dir);
             if dir {
                 std::fs::remove_file(&p).unwrap();
                 std::fs::create_dir(&p).unwrap();
@@ -758,8 +766,14 @@ mod tests {
                 let line = format!(
                     "$a = {t}::GetAccessControl('{q}'); $a.SetSecurityDescriptorSddlForm('D:NO_ACCESS_CONTROL'); {t}::SetAccessControl('{q}', $a)"
                 );
-                let st = Command::new("powershell")
-                    .args(["-NoProfile", "-NonInteractive", "-Command", &line])
+                // (Windows PowerShell by its own path, never a PATH lookup, the line as UTF-16LE base64)
+                let ps = std::path::Path::new(&std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into()))
+                    .join("System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+                let utf16: Vec<u8> = line.encode_utf16().flat_map(u16::to_le_bytes).collect();
+                use base64::Engine;
+                let encoded = base64::engine::general_purpose::STANDARD.encode(utf16);
+                let st = Command::new(ps)
+                    .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded])
                     .status()
                     .unwrap();
                 assert!(st.success(), "{name}: the NULL DACL");
@@ -769,11 +783,6 @@ mod tests {
             }
             let got = if dir { trust::check_dir(&p) } else { trust::read_private(&p, 64).map(|_| ()) };
             let why = got.err().map(|e| e.why);
-            if dir {
-                let _ = std::fs::remove_dir_all(&p);
-            } else {
-                let _ = std::fs::remove_file(&p);
-            }
             assert_eq!(why.as_deref(), c["expect"].as_str(), "{name}");
         }
     }

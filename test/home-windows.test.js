@@ -293,3 +293,15 @@ test('the other refusals keep their words (an owner, an inherit-only rule)', () 
   assert.match(p.why, /^it is owned by S-1-5-21-1-2-3-1002/);
   assert.strictEqual(p.consequence, undefined);
 }));
+
+// A NULL DACL (no DACL: everyone has every right; what FAT32 and exFAT report), as win-acl.js's reader now reads it: a
+// rule other than a plain allow or deny, as the shim reads it, with .NET's synthesized Everyone rule beside it. The
+// refusal is the move-aside one: a folder anyone could write may already have been changed, and icacls can't put ACLs
+// on a volume that has none
+test('a home with a NULL DACL is refused with the move-aside advice, never the icacls lines', () => withHome((h) => {
+  const nullDacl = () => ({user: USER, owner: USER, otherAces: true, rules: [{sid: 'S-1-1-0', rights: 0x1f01ff, type: 'Allow', inheritOnly: false, inherits: false}]});
+  const p = homeOpenProblem(h, {platform: 'win32', fileAcl: nullDacl, env: ENV, principalNames: namesOf([])});
+  assert.ok(p != null);
+  assert.strictEqual(p.fix, MOVE, JSON.stringify(p));
+  assert.ok(!/icacls|powershell/i.test(JSON.stringify(p)), JSON.stringify(p));
+}));
