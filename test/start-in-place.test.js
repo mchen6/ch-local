@@ -3009,6 +3009,12 @@ test('M1, the real path: a callee whose code changed, held by a unit whose load 
     }
     assert.strictEqual(swaps(), before, 'the swap is not sent again');
     assert.strictEqual(s.f.err.split(line).length - 1, 1, 'said once');
+    // (the reviewer's re-check of #236, N2, accepted: my-a was unloaded for the swap before its callee's load came back
+    // kept -- the kept answer comes only with that load -- so it is not loaded in place again (it takes my-b's new code,
+    // which runs old), said once, until a restart; never a loop)
+    const dark = 'my-a not loaded in place: it takes my-b ';
+    assert.ok(!('my-a' in run().loaded), 'my-a not recorded as loaded');
+    assert.strictEqual(s.f.err.split('\n').filter((l) => l.includes(dark)).length, 1, s.f.err.slice(-1500));
   } finally {
     s.end();
     await s.done;
@@ -3136,6 +3142,180 @@ test('an unconfirmed load, then the unit changed and unconfirmed again: said aga
     const b2 = placeOwn(s.home, 'my-b', {body: '// edited\n'});
     writeOwnRecord(b.where, {v: 1, modules: {'my-b': b2.entry}});
     await until(() => s.f.err.split(line).length - 1 === 2);
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
+// The reviewer's re-check of #236, N1: a unit the runtime may run that ch-local couldn't record -- its load answered in a
+// way ch-local can't vouch for, or not answered at all -- is sent an unload when it is no longer wanted, so removing it
+// (or turning it off) is never lost; not loaded is done.
+for (const [how, first] of [['answered CONTROL_NOT_KNOWN', {ok: false, code: 'CONTROL_NOT_KNOWN', message: 'x'}], ['never answered', null]]) {
+  test(`N1: a load ${how}, then the module removed: an unload is sent, and not loaded ends it`, {skip: OWN_SKIP}, async () => {
+    let unloads = 0;
+    const s = await running({codes: NEW_CODES, timeoutMs: 300, answer: (m) => {
+      if (m.type === 'load' && named(m) === 'my-b') return first;
+      if (m.type === 'unload' && named(m) === 'my-b') { unloads += 1; return {ok: false, code: 'CONTROL_NOT_LOADED', message: 'my-b is not loaded'}; }
+      return {ok: true};
+    }});
+    try {
+      const run = () => JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8'));
+      const b = placeOwn(s.home, 'my-b');
+      const d = placeOwn(s.home, 'my-d');
+      writeOwnRecord(b.where, {v: 1, modules: {'my-b': b.entry, 'my-d': d.entry}});
+      await until(() => s.requests.some((m) => m.type === 'load' && named(m) === 'my-b') && run().loaded['my-d'] != null);
+      assert.ok(!('my-b' in run().loaded), 'premise: my-b not recorded as loaded');
+      writeOwnRecord(b.where, {v: 1, modules: {'my-d': d.entry}});
+      await until(() => unloads >= 1);
+      // (done: another apply sends it no unload again)
+      const e = placeOwn(s.home, 'my-e');
+      writeOwnRecord(b.where, {v: 1, modules: {'my-d': d.entry, 'my-e': e.entry}});
+      await until(() => run().loaded['my-e'] != null);
+      assert.strictEqual(unloads, 1, 'one unload, its not loaded taken as done');
+    } finally {
+      s.end();
+      await s.done;
+    }
+  });
+}
+
+// (the reviewer's re-check of #236, nit: a code that is no code is said as "failed", never as the runtime sent it)
+test('a load refused with a code that is no code: said as failed, the code never shown', async () => {
+  const s = await otherRefusedBy({ok: false, code: 'bad \u001b[2J code', message: 'x'});
+  try {
+    assert.strictEqual(await addPack({pack: 'other', from: s.r.from}, s.cmd(), s.r.allow), 0);
+    await until(() => s.f.err.includes('not applied in place ('));
+    assert.ok(s.f.err.includes('not applied in place (failed)'), s.f.err.slice(-800));
+    assert.ok(!s.f.err.includes('bad '), 'the code is never shown');
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
+// (N4: a unit kept, then unloaded: what was kept of it goes with it -- added again and kept again, the line is said again)
+test('N4: a unit kept with no holder known, removed, then added again and kept again: the line said again', {skip: OWN_SKIP}, async () => {
+  let firstDir = null;
+  let holding = false;
+  const s = await running({codes: NEW_CODES, answer: (m) => {
+    if (m.type === 'load' && named(m) === 'my-b' && firstDir == null) firstDir = m.dirs['my-b'];
+    return m.type === 'load' && named(m) === 'my-b' && holding ? {ok: true, kept: [{name: 'my-b', dir: realDir(firstDir), heldBy: null}]} : {ok: true};
+  }});
+  try {
+    const run = () => JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8'));
+    const b = placeOwn(s.home, 'my-b');
+    const d = placeOwn(s.home, 'my-d');
+    writeOwnRecord(b.where, {v: 1, modules: {'my-b': b.entry, 'my-d': d.entry}});
+    await until(() => run().loaded['my-b'] === b.tree);
+    holding = true;
+    const line = 'my-b keeps its earlier code for now: my-b is still in use in the running runtime, so the change takes effect at the next start; restart your client';
+    const b2 = placeOwn(s.home, 'my-b', {body: '// edited\n'});
+    writeOwnRecord(b.where, {v: 1, modules: {'my-b': b2.entry, 'my-d': d.entry}});
+    await until(() => s.f.err.includes(line));
+    writeOwnRecord(b.where, {v: 1, modules: {'my-d': d.entry}});
+    await until(() => !('my-b' in run().loaded));
+    writeOwnRecord(b.where, {v: 1, modules: {'my-b': b2.entry, 'my-d': d.entry}});
+    await until(() => s.f.err.split(line).length - 1 === 2);
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
+// (N3: two loads never answered -- the first at one add, the second after the module was added again -- then one
+// answered loaded-already as asked: what runs may be the first's, so it is adopted at the earliest add not known to have
+// failed, and the next apply swaps it to the later add, unasked)
+test('N3: two loads never answered, then loaded already: adopted at the earlier add, then swapped to the later one', {skip: OWN_SKIP}, async () => {
+  let loads = 0;
+  const s = await running({codes: NEW_CODES, timeoutMs: 300, answer: (m) => {
+    if (m.type === 'load' && named(m) === 'my-b') {
+      loads += 1;
+      if (loads <= 2) return null;
+      if (loads === 3) return {ok: false, code: 'CONTROL_LOADED_ALREADY', message: 'my-b is loaded already; reload it', modules: heldOf(m)};
+    }
+    return {ok: true};
+  }});
+  try {
+    const b = placeOwn(s.home, 'my-b');
+    writeOwnRecord(b.where, {v: 1, modules: {'my-b': b.entry}});
+    await until(() => loads >= 1);
+    // (added again: the same code, a later add; its load is not answered either)
+    const again = {...placeOwn(s.home, 'my-b').entry, addedAt: new Date(1000).toISOString()};
+    writeOwnRecord(b.where, {v: 1, modules: {'my-b': again}});
+    await until(() => loads >= 2);
+    // (another apply: the third load, answered loaded already)
+    const d = placeOwn(s.home, 'my-d');
+    writeOwnRecord(b.where, {v: 1, modules: {'my-b': again, 'my-d': d.entry}});
+    await until(() => loads >= 3);
+    await until(() => s.requests.some((m) => m.type === 'unload' && named(m) === 'my-b'));
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
+// (the reviewer's re-check of #236, nits: a kept list over 256 entries, or one naming an own copy whose package is
+// another module's, is not one ch-local can read -- unconfirmed, never recorded as loaded; and the clash line says an
+// own module's trees short)
+test('a kept answer over 256 entries, or naming an own copy that holds another package: unconfirmed', {skip: OWN_SKIP}, async () => {
+  for (const how of ['long', 'renamed']) {
+    let firstDir = null;
+    let held = false;
+    const s = await running({codes: NEW_CODES, answer: (m) => {
+      if (m.type === 'load' && named(m) === 'my-b' && firstDir == null) firstDir = m.dirs['my-b'];
+      if (!(m.type === 'load' && named(m) === 'my-b' && held)) return {ok: true};
+      const one = {name: 'my-b', dir: realDir(firstDir), heldBy: null};
+      return {ok: true, kept: how === 'long' ? Array.from({length: 257}, () => one) : [one]};
+    }});
+    try {
+      const run = () => JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8'));
+      const b = placeOwn(s.home, 'my-b');
+      writeOwnRecord(b.where, {v: 1, modules: {'my-b': b.entry}});
+      await until(() => run().loaded['my-b'] === b.tree);
+      if (how === 'renamed') {
+        // (the copy's package.json now names another module)
+        const pj = path.join(ownTree.copyDir(b.where, 'my-b', b.tree), 'package.json');
+        const mode = fs.statSync(path.dirname(pj)).mode;
+        fs.chmodSync(path.dirname(pj), 0o755); fs.chmodSync(pj, 0o644);
+        fs.writeFileSync(pj, JSON.stringify({name: 'my-x', version: '1.0.0'}));
+        fs.chmodSync(pj, 0o444); fs.chmodSync(path.dirname(pj), mode);
+      }
+      held = true;
+      const b2 = placeOwn(s.home, 'my-b', {body: '// edited\n'});
+      writeOwnRecord(b.where, {v: 1, modules: {'my-b': b2.entry}});
+      await until(() => s.f.err.includes("my-b not loaded in place: the running runtime didn't confirm the reload"));
+      assert.ok(run().loaded['my-b'] !== b2.tree, `${how}: never recorded at what was asked`);
+    } finally {
+      s.end();
+      await s.done;
+    }
+  }
+});
+
+test('the clash line says an own module\'s trees short', {skip: OWN_SKIP}, async () => {
+  const first = {};
+  const s = await running({codes: NEW_CODES, answer: (m) => {
+    if (m.type === 'load' && m.dirs != null) for (const n of ['my-b', 'my-x']) if (m.dirs[n] != null && first[n] == null) first[n] = realDir(m.dirs[n]);
+    const changed = m.type === 'load' && m.dirs != null && m.dirs['my-b'] != null && first['my-b'] != null && realDir(m.dirs['my-b']) !== first['my-b'];
+    if (changed && named(m) === 'my-h') return {ok: true, kept: ['my-b', 'my-x'].map((n) => ({name: n, dir: first[n], heldBy: null}))};
+    return {ok: true};
+  }});
+  try {
+    const b = placeOwn(s.home, 'my-b');
+    const x = placeOwn(s.home, 'my-x');
+    const h = placeOwn(s.home, 'my-h', {calls: ['my-b/toolService.run', 'my-x/toolService.run']});
+    const a = placeOwn(s.home, 'my-a', {calls: ['my-h/toolService.run', 'my-b/toolService.run', 'my-x/toolService.run']});
+    writeOwnRecord(b.where, {v: 1, modules: {'my-b': b.entry, 'my-x': x.entry, 'my-a': a.entry, 'my-h': h.entry}});
+    const run = () => JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8'));
+    await until(() => ['my-a', 'my-b', 'my-x', 'my-h'].every((n) => run().loaded[n] != null));
+    const b2 = placeOwn(s.home, 'my-b', {body: '// edited\n'});
+    const x2 = placeOwn(s.home, 'my-x', {body: '// edited\n'});
+    writeOwnRecord(b.where, {v: 1, modules: {'my-b': b2.entry, 'my-x': x2.entry, 'my-a': a.entry, 'my-h': h.entry}});
+    await until(() => s.f.err.includes('my-a not loaded in place: it takes '));
+    const line = s.f.err.split('\n').find((l) => l.includes('my-a not loaded in place: it takes '));
+    assert.ok(!/[0-9a-f]{13,}/.test(line), line);
+    assert.match(line, /it takes my-b [0-9a-f]{12}, which my-h keeps at [0-9a-f]{12} for now/);
   } finally {
     s.end();
     await s.done;
