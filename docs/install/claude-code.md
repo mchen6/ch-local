@@ -81,7 +81,7 @@ if it does, stop and tell the user.
    If one is, tell the user first: "This release of countinghouse does not
    work through an HTTP proxy, so it can't install or run on a network that
    reaches the internet only through one." Then ask whether to try anyway.
-2. Install the pack: `npx @countinghouse/ch-local install --pack ci-failure-triage`.
+2. Install the pack: `npx @countinghouse/ch-local@latest install --pack ci-failure-triage`.
    Before the first release, install from a prepared local release instead
    (below).
 3. For each line `<module> needs a credential: in your own terminal run ...`

@@ -39,15 +39,15 @@ jobs:
   # The profile end to end (reviewer, 2026-11-12): test/smoke.test.js installs
   # a no-remote fixture pack with --unreleased-pins and speaks MCP to it
   # through `ch-local start --stdio`, on countinghouse master. It runs on
-  # Linux and macOS; Windows is covered end to end by acceptance.yml's
-  # Windows leg, which gates.
+  # Linux, macOS and Windows; on Windows it is the only run of the upgrade
+  # path (a newer release installed over an older home).
   smoke:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
         node: ['24']
         # (Node 22.16, the floor, on Linux only: the maintainer's decision)
         include:

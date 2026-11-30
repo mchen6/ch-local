@@ -1,10 +1,14 @@
-# Release 1: the acceptance checklist
+# The release acceptance checklist
 
-What the maintainer checks before tagging release 1. Each line says what is
-checked, how, and where the evidence is. Nothing is tagged or published until
-every line is checked off. A line that can't be checked holds the release.
+What the maintainer checks for every release, before its tags and on the day.
+Each line says what is checked, how, and where the evidence is. Nothing is
+tagged or published until every line before "Release day" is checked off, and
+`latest` doesn't move until every line of "Release day" is. A line that can't
+be checked holds the release.
 
-The checks are grouped. Within a group, the order doesn't matter.
+The checks are grouped. Within a group, the order doesn't matter, except in
+"Release day", which is in order. Some lines were written for release 1 and
+say so; each release checks them again for what it changes.
 
 ## The code
 
@@ -96,7 +100,9 @@ The checks are grouped. Within a group, the order doesn't matter.
     - How: each repository's Settings → Environments.
     - Check: a protected environment that only the release workflow uses,
       requiring the maintainer's approval.
-    - Evidence: `gh api repos/<owner>/<repo>/environments` for each.
+    - Evidence: `gh api repos/<owner>/<repo>/environments` for each, and
+      each publish workflow (`publish.yml`, and ch-local's `shim.yml`)
+      naming it: `environment: npm-release` on its publish job.
 12. **The tag rulesets are in place.**
     - How: each repository's Settings → Rules.
     - Check: `v*` and `shim-v*` tags only on commits reachable from `main`,
@@ -107,20 +113,25 @@ The checks are grouped. Within a group, the order doesn't matter.
 13. **Trusted publishers are configured on npm for every package a release
     pins.**
     - Which packages: `@countinghouse/ch-local`, `countinghouse`, each pack
-      and part, and the shim's six `@countinghouse/ch-shim-<os>-<arch>`
-      packages.
+      and part, and the shim's seven: the meta package
+      `@countinghouse/ch-shim` and its six
+      `@countinghouse/ch-shim-<os>-<arch>` packages (shim.yml publishes all
+      seven).
     - Check: each is tied to its repository and its workflow (`publish.yml`,
-      or `shim.yml` for the shim's six), with "require two-factor
-      authentication and disallow tokens" on.
+      or `shim.yml` for the shim's seven) and environment `npm-release`,
+      with "require two-factor authentication and disallow tokens" on.
     - Evidence: each package's settings on npmjs.com.
     - Also: a published shim names no local home path (byte check); shim.yml remap in 1.1.
-14. **No tag and no publish has happened before.**
+14. **None of the release's tags or versions exists yet.**
     - How: `git ls-remote --tags` on each repository, and `npm view <name>
       versions` for each package.
-    - Check: no `v*` or `shim-v*` tag. No npm version, except the one-time
-      placeholder (a throwaway pre-release under a dist-tag other than
-      latest, deprecated once the real version is out). A release never
-      pins it.
+    - Check: no tag of this release's versions (`v<version>`,
+      `shim-v<version>`), and none of its versions on npm: npm never takes a
+      version number twice. A package npm has never seen holds only the
+      one-time placeholder (a throwaway pre-release under a dist-tag other
+      than latest, which a release never pins), with npm's own stub beside
+      it or not: version `0.0.0-stage`, marked `"stub": true`, which npm
+      adds to a new package on its first staged publish.
     - Evidence: the two commands' output, saved with the checklist.
 
 20. **The Claude Code plugin's marketplace entry is pinned to this
@@ -180,7 +191,7 @@ The checks are grouped. Within a group, the order doesn't matter.
       - ch-step-failure-signature 0.2.2, ch-step-dedupe 0.1.3,
         ch-step-owner-hint 0.1.3: their READMEs true of the release (#8, #7,
         #7);
-      - ch-pack-ci-failure-triage 0.7.4: step names go through redact before
+      - ch-pack-ci-failure-triage 0.7.6: step names go through redact before
         any part, the result or the cache (#18); runs are compared by their
         workflow's id where GitHub gives one (#28), a success that was re-run
         only when the attempt before it is known (#29), and an older run's
@@ -188,8 +199,11 @@ The checks are grouped. Within a group, the order doesn't matter.
         runs are listed a few at a time, a rate limit stops every GitHub
         call, a refusal of the runtime's own fails the call named, and the
         owner hint says when it was refused (#35); its README states the
-        known limits of the new-or-recurring verdict (#36). 0.7.4 is built
-        against its parts as its own repository pins them; the later
+        known limits of the new-or-recurring verdict (#36) and that a token
+        outside ASCII in a failed assertion's values or its own line is shown
+        as <withheld> (#38); its intro says one call does the GitHub reading
+        the model would otherwise do, within the default limits (#39). 0.7.6
+        is built against its parts as its own repository pins them; the later
         versions of redact, log-clean, dedupe and owner-hint change their
         READMEs only.
     - How: the machine check holds it. lib/release-pins.js refuses a pin
@@ -223,7 +237,8 @@ The checks are grouped. Within a group, the order doesn't matter.
 23. **The guide links point at the release's tag.**
     - Why: `countinghouse_overview` and the setup skill send the user to
       countinghouse's module guide; on `blob/master` it can describe what
-      this release doesn't have.
+      this release doesn't have. The module skill sends the model to the
+      same guide at a commit, which can fall behind it the same way.
     - How: at gating, change each link from `blob/master` to
       `blob/<the release tag>`: countinghouse `lib/overview.js` (`GUIDE`)
       and the setup skill's section 7
@@ -232,9 +247,21 @@ The checks are grouped. Within a group, the order doesn't matter.
       them, so change them in the same commit: countinghouse
       `test/mcp-contract/42-overview.js` (`GUIDE`) and ch-local
       `test/plugin.test.js` (the setup skill's checked sentences).
-    - Check: no `blob/master` link is left in either file, and both tests
-      pass.
-    - Evidence: the two commits.
+    - How, the module skill
+      (`clients/claude-code/skills/countinghouse-module/SKILL.md`): it is a
+      copy of countinghouse's own `.claude/skills/countinghouse-module/SKILL.md`,
+      its doc references at the commit it was copied from (its first comment
+      names it; `MODULE_SKILL` in `test/plugin.test.js` records that commit and
+      the copy's sha256). In countinghouse, run
+      `git diff <recorded commit> <the release tag> -- .claude/skills/countinghouse-module/SKILL.md <every docs/... file the copy links>`.
+      Empty: the copy stands. Otherwise re-copy it at the tag's commit (the
+      same header, its `docs/...` references as `blob/<that commit>/docs/...`
+      links) and move `MODULE_SKILL`'s source and sha256 in the same commit;
+      the test fails on a copy edited by hand.
+    - Check: no `blob/master` link is left in either file; the module skill's
+      diff is empty, or its re-copy is made; and both tests pass.
+    - Evidence: the two commits, and the module skill's diff output (or its
+      re-copy commit).
 
 24. **The pinned countinghouse knows every held-back reason this ch-local
     writes.**
@@ -297,6 +324,121 @@ The checks are grouped. Within a group, the order doesn't matter.
       security fixes since the previous published release, in one line
       (rollback shows it before going back), or null for the first release,
       which has no published release before it to roll back to.
+
+## Release day
+
+In order. Every package is published to npm's `next` dist-tag first, the
+bytes npm holds are checked, and only then does `latest` move. A failure
+found on `next` costs those version numbers: the fix is a new patch version,
+with the pins and floors moved to match.
+
+25. **Each repository's docs are merged before its tag, and the tag is
+    made on a green commit.**
+    - How: the repository's docs changes (READMEs, links to the release's
+      tag, item 23) merge first. Then its default branch's CI runs on the
+      merge commit.
+    - Check: the tag is made only once that CI is green on exactly that
+      full commit sha, on a written go that names the repository, the tag and
+      the sha. The tag goes on that sha, read from `origin`, never on a sha
+      expected in advance.
+    - A tag made before its docs merged has published the older README. It
+      stands, and the docs ship as a docs-only patch version, whose code
+      must be byte-for-byte the version before it (item 31 checks it).
+    - Evidence: the go, and the CI run on the tagged sha.
+26. **Each publish waits for approval, and shows on npm before the next
+    tag.**
+    - How: tags in dependency order: every part, each pack, countinghouse,
+      ch-local's `shim-v<version>`, ch-local's release commit (item 28), then
+      ch-local's `v<version>`. Each tag's publish job waits in `npm-release`
+      (item 11) for the maintainer's approval.
+    - Check: `npm view <package>@<version> version` prints the version and
+      `npm view <package> dist-tags` shows `next` at it, before the next
+      tag. npm can take 2 to 5 minutes to show a publish: ask again every
+      15 seconds, for up to 5 minutes, before calling it missing.
+    - Evidence: the approved runs and the two commands' output.
+27. **The shim's seven packages are published from one green run.**
+    - How: `shim.yml` on the `shim-v<version>` tag builds and tests all six
+      targets, then asks for the publish approval.
+    - Check: all six legs passed, and npm shows all seven packages at the
+      version. A leg that fails skips the publish. Read its log first: a
+      known timing-dependent test is re-run as that one failed job, on the
+      same tag; any other failure stops the release. The tag is never moved
+      or made again.
+    - Evidence: the run, with any re-run job.
+28. **The release commit pins exactly what npm holds, and the whole suite
+    passes on it.**
+    - How: once every package it pins is on `next`, the release commit fills
+      lib/release-pins.json: each pin's integrity is checked three ways (the
+      bytes' own sha512, `npm pack --json`, and `npm view <package>@<version>
+      dist.integrity`), then the runtime lockfile, the module descriptions
+      (items 21, 22, 24), and `release.security` (item 18). It removes any
+      before-a-release text.
+    - Check:
+      - the runtime lockfile's dependencies are the ones the release
+        candidate ran, and any that moved is a stop until it is ruled on;
+      - `describe-release --check` and the floors check pass;
+      - ch-local's whole `npm test` passes, not only the files that read the
+        pins most (a test that read the shipped pins and assumed them empty
+        failed only there);
+      - the commit merges through a PR whose CI passes on every leg.
+    - Evidence: the step's output, and the PR's CI.
+29. **A new or changed workflow has run before release day.**
+    - How: run it on a scratch branch, and after it merges, read the push
+      runs on the default branch.
+    - Check: a run with jobs, finished green. A workflow file GitHub
+      rejects never shows as a PR check: it fails only as a run with no jobs
+      on the push.
+    - Evidence: the scratch-branch run and the first push run.
+30. **The release's expected differences are written down before the
+    day.**
+    - How: the gates in item 31 compare npm's tarballs with the release
+      candidate's and refuse any difference not named in advance. Name each
+      one for this release (docs, links to the tag, the pins, a ruled
+      dependency move, a docs-only patch), in the gate's own list.
+    - Check: the gates pass with only those differences. A difference found
+      on the day is a stop, never a late addition to the list.
+    - Evidence: the list, with the reason for each line.
+31. **The gates pass on the bytes npm holds under `next`.**
+    - How, read-only:
+      - every package under `next` fetched, its integrity checked three ways;
+      - the release folder rebuilt from the release's tags, and compared:
+        the same tags give the same files (the shim binaries excepted, built
+        by CI on npm);
+      - `describe-release --check` on the pinned tarballs;
+      - each pack and part against the release candidate (the same code),
+        countinghouse and ch-local only by item 30's differences;
+      - no published shim names a local home path (item 13);
+      - a fresh install from npm in an empty home, then `status`.
+    - Check: every gate passes.
+    - Evidence: the gates' output, saved with the checklist.
+32. **A fresh install works on Linux, macOS and Windows.**
+    - How: `.github/workflows/latest-smoke.yml`, started by hand with the
+      version (`next` before `latest` moves, `latest` after). On each system
+      it installs `npx @countinghouse/ch-local@<version>` with the pack into
+      an empty home, gives the credential, and makes one real
+      `ci_failure_triage` call.
+    - Check: each system's call returns an answer and a receipt.
+    - Evidence: the run.
+33. **`latest` moves last, to exactly the gated versions.**
+    - How: the maintainer, with their own npm login and two-factor
+      authentication (trusted publishing can't move a dist-tag): `npm
+      dist-tag add <package>@<version> latest` for every package.
+    - Check: each package has its version on npm with provenance, `next`
+      names it, and afterwards `latest` does too.
+    - Evidence: `npm view <package> dist-tags` for every package.
+34. **Each placeholder is deprecated once `latest` names the release.**
+    - Why: a package npm had never seen before the release holds its
+      one-time placeholder (item 14) beside the release, and an install of
+      that version gets an empty package.
+    - How: the maintainer, with their own npm login: `npm deprecate
+      <package>@0.0.1-placeholder.0 "Placeholder for the first release;
+      install the latest version."` for each such package. Exactly that
+      version: never a range, never a release version, and never npm's own
+      `0.0.0-stage` stub, which isn't ours.
+    - Check: `latest` names the release version first (item 33), and
+      afterwards `npm view <package>@0.0.1-placeholder.0 deprecated` prints
+      the message for each.
+    - Evidence: that command's output for every such package.
 
 ## After the tag
 

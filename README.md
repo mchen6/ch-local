@@ -1,11 +1,35 @@
 # @countinghouse/ch-local
 
-The countinghouse client-pack launcher: installs pinned packs into ~/.countinghouse, starts the runtime over stdio for Claude Code, Cursor, VS Code and Codex, prints each client's config entry, upgrades on request and never silently.
+**Ready-made tools for your coding agent that do the data work on your
+machine, so the raw data never reaches the model.**
 
-**Status: preview.** Every command below is built, with the Claude Code
-plugin: `start`, `session` and the shared runtime, and installing from npm
-(`install --pack <name>` with no `--from`). Installing from npm works once a
-release pins the packages; until then, install from tarballs with `--from`.
+ch-local installs [countinghouse](https://github.com/mchen6/countinghouse)
+packs with one command, connects them to Claude Code, Cursor, VS Code
+(Copilot) and Codex in a step per client, and keeps them running; upgrades
+are one command, or automatic if you turn that on.
+
+The first pack, **CI failure triage**, answers "why did CI fail?". It reads
+the failed runs and their logs from GitHub, cleans and redacts them, compares
+the failure with recent runs, and hands the agent only the few lines that
+explain it, whether it is new, flaky or recurring, and a receipt of what was
+read. Thousands of log lines stay on your machine.
+On 9 recently failed CI runs in public Python projects, Claude Code using the CI triage pack through
+ch-local was fully correct at least as often as with GitHub's MCP server, the `gh` CLI or Code Mode,
+at a fifth to a third of their token cost ([results](https://github.com/mchen6/ch-pack-ci-failure-triage#how-it-compares)).
+
+## Quick start
+
+1. Node 24 (22.16 or later works): see [Before you start](docs/install/README.md#before-you-start).
+2. `npx @countinghouse/ch-local@latest install --pack ci-failure-triage`
+3. When it asks, add a read-only GitHub token. It stays on your machine, and
+   the pack talks only to GitHub.
+4. Connect your client: [Claude Code](docs/install/claude-code.md),
+   [Cursor](docs/install/cursor.md), [VS Code](docs/install/vscode.md) or
+   [Codex](docs/install/codex.md).
+
+Then ask your agent: *"Why did CI fail?"*
+
+Installs on Linux, macOS and Windows.
 
 ## What it does
 
@@ -84,8 +108,8 @@ One install page per client is in [docs/install](docs/install/README.md).
 
 | Command | What it does |
 |---|---|
-| `ch-local install --pack ci-failure-triage --from <dir>` | checks each tarball in `<dir>` against the version and sha512 integrity this launcher pins (a tarball not on the list, a wrong hash or a missing one stops it before anything runs). It builds `<home>/app` with the runtime (this launcher and countinghouse) as an npm project with its lockfile, pinned at release so every dependency's version and integrity is fixed too, by `npm ci --omit=optional --ignore-scripts`. The pack's own packages have no npm dependencies and are unpacked beside it by a strict tar reader (files and directories only, no links, size-capped); one that declares dependencies is refused. The new app is swapped in only when complete (the old one goes back if it cannot, and the one replaced is kept in `<home>/previous` for `rollback`). Install writes `<home>/bin/ch-local.js`, `<home>/modules.json` and `<home>/shim.json`, and places each module in `<home>/module-store/<package>/<version>/` (one already there at its pin is not placed again). Every other installed pack this release lists moves to its pins; one it no longer lists stays recorded, as withdrawn. From npm, or from a folder that holds this platform's shim, it also places that shim (below) |
-| `ch-local install [--from <dir>]` | with no `--pack`: installs again exactly what the home's record lists, at this ch-local's own release; it never adds a pack and never changes the release |
+| `ch-local install --pack ci-failure-triage` | fetches each package from npm and checks it against the version, sha512 integrity and provenance this launcher pins (a tarball not on the list, a wrong hash or a missing one stops it before anything runs). It builds `<home>/app` with the runtime (this launcher and countinghouse) as an npm project with its lockfile, pinned at release so every dependency's version and integrity is fixed too, by `npm ci --omit=optional --ignore-scripts`. The pack's own packages have no npm dependencies and are unpacked beside it by a strict tar reader (files and directories only, no links, size-capped); one that declares dependencies is refused. The new app is swapped in only when complete (the old one goes back if it cannot, and the one replaced is kept in `<home>/previous` for `rollback`). Install writes `<home>/bin/ch-local.js`, `<home>/modules.json` and `<home>/shim.json`, and places each module in `<home>/module-store/<package>/<version>/` (one already there at its pin is not placed again). Every other installed pack this release lists moves to its pins; one it no longer lists stays recorded, as withdrawn. From npm, or from a folder that holds this platform's shim, it also places that shim (below). `--from <dir>` takes only a prepared development release, with `--unreleased-pins` under `CH_LOCAL_DEV=1`. |
+| `ch-local install` | with no `--pack`: installs again exactly what the home's record lists, at this ch-local's own release; it never adds a pack and never changes the release |
 | `ch-local add-pack <name> --from <dir>` | adds another pack this release pins beside the installed ones, checked the same way; a part another pack already uses is shared at its pinned version, and one installed at another version stops it (run `upgrade` first). No client file changes: the entry runs `start`, which loads every pack |
 | `ch-local remove-pack <name>` | removes the pack and each of its parts no other installed pack uses |
 | `ch-local status` | lists each installed module, its version and what it is: on with its tools (one of your own may be taken up only when the runtime restarts: it says so), a part, or why it is not loaded (and, for one of your own, that it is still on in the running runtime, when it is), with the command that fixes it, and the credential it uses; then each pack and its module count, and a running client still on another ch-local; with a shared runtime, its shim, its log and how it is (serving, restarting, gave up with why, or not running) |
@@ -178,10 +202,13 @@ the real version is published (publishing the real version without
 `--tag` moves `latest` to it), so publish the real version before the
 package's name is given to anyone. Then **Settings → Trusted publishing → GitHub
 Actions** with owner `mchen6`, repository `ch-local`, workflow
-`publish.yml`, allowing `npm publish` as well as `npm stage publish`;
+`publish.yml`, environment `npm-release`, allowing `npm publish` as well as
+`npm stage publish`;
 then **Settings → Publishing access → Require two-factor authentication
 and disallow tokens**. A new trusted-publisher configuration must publish
-once within two days or it expires.
+once within two days or it expires. The publish job runs in the
+repository's `npm-release` environment and waits there for the
+maintainer's approval before it publishes.
 
 ## The shim (ch-shim)
 
@@ -241,9 +268,9 @@ contract 2; 2026-11-15, the main branch's release build):
   dependencies, which `--omit=optional` drops by design. An install from
   npm fetches only this platform's `@countinghouse/ch-shim-<os>-<arch>`, at
   the version this launcher pins, checked by its integrity and provenance as
-  each pack's tarballs are, and places it at `<home>/shim/ch-shim`. An
-  install with `--from` places and records the folder's shim the same way,
-  checked by the sha512 its pins name; a folder with no shim for this
+  each pack's tarballs are, and places it at `<home>/shim/ch-shim`. A
+  development install with `--from` places and records the folder's shim
+  the same way, checked by the sha512 its pins name; a folder with no shim for this
   platform leaves the shim aside. Client entries never name it:
   `session` runs it. A source checkout uses `shim/target/release/ch-shim`
   (cargo's build), else the platform package in its own `node_modules`
@@ -323,8 +350,10 @@ binaries:
    to anyone.
 4. On npmjs.com, for each of the seven packages: **Settings → Trusted
    publishing → GitHub Actions**, with owner `mchen6`, repository
-   `ch-local` and workflow `shim.yml`. Then **Settings → Publishing access
-   → Require two-factor authentication and disallow tokens**.
+   `ch-local`, workflow `shim.yml` and environment `npm-release`. Then
+   **Settings → Publishing access → Require two-factor authentication and
+   disallow tokens**. shim.yml's publish job waits in `npm-release` for the
+   maintainer's approval.
 5. Tag the next version within two days, so each new trusted-publisher
    configuration publishes once before it expires.
 

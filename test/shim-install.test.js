@@ -43,7 +43,8 @@ const io = {env: {}, fetch: (u, o) => globalThis.fetch(u, o)};
 const root = testRoot();
 const trust = provenance.trustMaterial(root.trustedRoot, root.npmKeys);
 const at = new Date(Date.now() - 100 * 3600e3);
-const shipped = () => JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'lib', 'release-pins.json'), 'utf8'));
+// (a test release pinning a shim: built on the release base, test/release-base.js)
+const shipped = () => require('./release-base').releaseBase();
 const hex = (b) => crypto.createHash('sha512').update(b).digest('hex');
 
 // a release pinning the <platform>-<arch> shim at `version`, published with its provenance

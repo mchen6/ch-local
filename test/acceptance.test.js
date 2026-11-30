@@ -627,9 +627,12 @@ test('shared: (b-latched) with no tested client a latched session is refused as 
   const refusal = (code, text) => ({result: {isError: true, _meta: {'countinghouse/code': code}, content: [{type: 'text', text}]}});
   const TEXT = 'Changing requestTimeout to 60s loosens a guarding setting, so it needs your own confirmation; nothing was changed. To allow this, run `' + COMMAND + '` in a terminal yourself. That change is kept, not just for this session, and a value above what this runtime started with takes effect when it next starts.';
   const good = refusal('SETTING_NEEDS_CONFIRMATION', TEXT);
+  // (the first session holds its own lower 10 s: its refusal ends with the runtime's own-lower sentence, countinghouse #601)
+  const OWN = `This session keeps its own lower value (10s), so that command alone won't change requestTimeout here: after it, run \`node "${LAUNCHER}" restart\`, then restart your client: this session keeps its own lower value across that restart.`;
+  const goodFirst = refusal('SETTING_NEEDS_CONFIRMATION', `${TEXT} ${OWN}`);
   const LOCKED = 'not confirmed (locked in this session)';
   const history = (...changes) => changes.map((change) => ({setting: 'requestTimeout', change}));
-  const failed = async (loosening, {firstValue = 10000, handed = why, unlatched = loosening, second: mine = history(LOCKED), first: theirs = history('not confirmed (not tested yet)'), tightened = 20000} = {}) => {
+  const failed = async (loosening, {firstValue = 10000, handed = why, unlatched = goodFirst, second: mine = history(LOCKED), first: theirs = history('not confirmed (not tested yet)'), tightened = 20000} = {}) => {
     const checks = [];
     const check = (name, ok, detail) => { checks.push({name, ok: ok === true, detail}); return ok === true; };
     const session = (loosen, settings, lines) => async (a) => (a.action === 'get' ? {result: {structuredContent: {settings, history: lines}}}
@@ -637,22 +640,29 @@ test('shared: (b-latched) with no tested client a latched session is refused as 
     const second = session(loosening, [], mine);
     const first = session(unlatched, [{name: 'requestTimeout', value: firstValue}], theirs);
     await shared.latchedChecks({second, first, why: handed, reason: 'client hook present', launcher: LAUNCHER, check});
-    assert.strictEqual(checks.length, 7);
+    assert.strictEqual(checks.length, 9);
     return checks.filter((c) => !c.ok).map((c) => c.name.replace('(b-latched) ', ''));
   };
   const REFUSED = 'a loosening is refused with the terminal command; never as a decline';
   const SAME = 'word for word as the first session\'s, which is not latched';
+  const FIRST_OWN = 'the first session, holding its own lower value, ends with the own-lower sentence word for word';
+  const SECOND_NONE = 'the second session, with no value of its own, has no own-lower sentence';
   assert.deepStrictEqual(await failed(good), []);
-  assert.deepStrictEqual(await failed(refusal('SETTING_DECLINED_THIS_SESSION', TEXT)), [REFUSED]);
-  assert.deepStrictEqual(await failed(refusal('SETTING_CLIENT_NOT_CONFIRMED', TEXT)), [REFUSED], 'the latch\'s own refusal, while no client is tested');
+  assert.deepStrictEqual(await failed(refusal('SETTING_DECLINED_THIS_SESSION', TEXT)), [REFUSED, SAME]);
+  assert.deepStrictEqual(await failed(refusal('SETTING_CLIENT_NOT_CONFIRMED', TEXT)), [REFUSED, SAME], 'the latch\'s own refusal, while no client is tested');
+  // (the own-lower sentence: the first's, word for word, and never the second's)
+  // (here the whole answers are alike, so only FIRST_OWN catches it: SAME alone would not)
+  assert.deepStrictEqual(await failed(good, {unlatched: good}), [FIRST_OWN], 'a first session whose refusal lacks the sentence');
+  assert.deepStrictEqual(await failed(good, {unlatched: refusal('SETTING_NEEDS_CONFIRMATION', `${TEXT} ${OWN.replace('restart your client', 'restart')}`)}), [FIRST_OWN, SAME], 'other words');
+  assert.deepStrictEqual(await failed(refusal('SETTING_NEEDS_CONFIRMATION', `${TEXT} ${OWN}`)), [SAME, SECOND_NONE], 'a second session given the sentence');
   // (any word of its client's configuration, anywhere in the answer)
   const leaks = [`${TEXT} (client hook present: ~/x/.claude/settings.json)`, `${TEXT} This client's configuration could answer forms by itself.`, `${TEXT} (~/x/.claude/settings.json)`];
-  for (const text of leaks) assert.deepStrictEqual(await failed(refusal('SETTING_NEEDS_CONFIRMATION', text), {unlatched: good}), [SAME], text);
-  assert.deepStrictEqual(await failed({result: {...good.result, structuredContent: {why}}}, {unlatched: good}), [SAME]);
+  for (const text of leaks) assert.deepStrictEqual(await failed(refusal('SETTING_NEEDS_CONFIRMATION', text)), [SAME], text);
+  assert.deepStrictEqual(await failed({result: {...good.result, structuredContent: {why}}}), [SAME]);
   // (the bare command is on no PATH, and another home's launcher is not this run's)
   const other = (form) => refusal('SETTING_NEEDS_CONFIRMATION', TEXT.replace(COMMAND, form));
-  assert.deepStrictEqual(await failed(other('ch-local settings set requestTimeout 60s')), [REFUSED], 'the bare command');
-  assert.deepStrictEqual(await failed(other('node "/elsewhere/bin/ch-local.js" settings set requestTimeout 60s')), [REFUSED], 'another home\'s launcher');
+  assert.deepStrictEqual(await failed(other('ch-local settings set requestTimeout 60s')), [REFUSED, SAME], 'the bare command');
+  assert.deepStrictEqual(await failed(other('node "/elsewhere/bin/ch-local.js" settings set requestTimeout 60s')), [REFUSED, SAME], 'another home\'s launcher');
   assert.deepStrictEqual(await failed(good, {second: history('not confirmed (not tested yet)')}), ['the second session\'s history says it is locked'], 'a second session that never latched');
   assert.deepStrictEqual(await failed(good, {first: history(LOCKED)}), ['the first session\'s does not'], 'a first session that latched');
   assert.deepStrictEqual(await failed(good, {first: []}), ['the first session\'s does not'], 'a first session that was never asked');
