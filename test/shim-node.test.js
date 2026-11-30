@@ -194,7 +194,7 @@ test('on Windows the installed shim is used only when its directory and file pas
     assert.strictEqual(r.shim, 'C:\\x\\ch-shim.exe');
     // the home's own ACL: one that can't be read, or that Users can reach, refuses the install
     r = run({home: new Error('powershell failed'), dir: mine, file: mine});
-    assert.match(r.note, /installed shim is not used: .*its ACL could not be read \(powershell failed\)/, 'an unreadable home ACL fails closed');
+    assert.match(r.note, /installed shim is not used: .*its access list could not be read \(powershell failed\)/, 'an unreadable home ACL fails closed');
     assert.strictEqual(r.shim, 'C:\\x\\ch-shim.exe');
     r = run({home: open, dir: mine, file: mine});
     assert.match(r.note, /installed shim is not used: .*is accessible by S-1-5-32-545/, 'a home Users can reach');

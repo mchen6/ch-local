@@ -131,7 +131,7 @@ test('Windows: a folder read as a file, or a file read as a folder, is refused w
     (e) => e.code === 'NOT_PRIVATE' && e.message === `${dir} was read as a file, not as the folder it should be; ${AGAIN}`);
   assert.throws(() => checkPathWindows(file, false, {privateProblem, fileAcl: () => ({...open, reader: 'directory'})}),
     (e) => e.code === 'NOT_PRIVATE' && e.message === `${file} was read as a folder, not as the file it should be; ${AGAIN}`);
-  // (a reader not said: the ACL could not be read, as before)
+  // (a reader not said: the access list could not be read, as before)
   assert.throws(() => checkPathWindows(dir, true, {privateProblem, fileAcl: () => mine}), (e) => e.message.startsWith(`${dir}'s access list could not be read`));
 });
 

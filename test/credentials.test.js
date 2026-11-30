@@ -425,6 +425,13 @@ test('Windows (win-acl stubbed): a directory or file whose DACL fails is refused
   let made_ = 0;
   const acl = (dirAcl) => ({privateProblem, fileAcl: () => asDir(dirAcl), makePrivateDirs: (dirs) => { made_ += 1; return dirs.map(() => asDir(mine)); }});
   assert.strictEqual(store.checkDir(path.join(h, 'credentials'), {platform: 'win32', acl: acl(mine), create: true}), 'ok');
+  // (a new folder that doesn't read back private: the check's line, its path said once)
+  const h2 = tmp('ch-cred-win-');
+  const madeOpen = path.join(h2, 'credentials');
+  assert.throws(() => store.checkDir(madeOpen, {platform: 'win32', create: true, acl: {privateProblem, fileAcl: () => asDir(open), makePrivateDirs: (dirs) => dirs.map((d) => { fs.mkdirSync(d, {recursive: true}); return asDir(open); })}}), (e) => {
+    assert.strictEqual(e.message, `${madeOpen} is accessible by S-1-5-32-545`);
+    return true;
+  });
   assert.strictEqual(made_, 1, 'a new directory is made private');
   assert.throws(() => store.checkDir(path.join(h, 'credentials'), {platform: 'win32', acl: acl(open)}), (e) => /accessible by S-1-5-32-545/.test(e.message) && /in Windows PowerShell \(powershell\.exe\):\n  icacls '.*credentials' \/inheritance:r/.test(e.message));
   // (its words exactly, then the shared lines, one to a line under them)
