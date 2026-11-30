@@ -28,9 +28,10 @@ const cli = async (home, ...argv) => {
 const history = (home) => fs.readFileSync(path.join(home, 'history.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
 
 // On Windows the sandbox setting has only audit (countinghouse#195), so
-// these use another guarding setting as the loosening there.
+// these use another guarding setting as the loosening there (a raised
+// timeout: autoUpgrade, on by default, is no loosening from unset).
 const WIN = process.platform === 'win32';
-const LOOSEN = WIN ? ['autoUpgrade', 'on'] : ['moduleSandbox', 'audit'];
+const LOOSEN = WIN ? ['requestTimeout', '120s'] : ['moduleSandbox', 'audit'];
 
 test('settings get lists every setting with its default and bounds; set stays within them, and is recorded', async () => {
   const home = tmp('ch-home-');
@@ -61,7 +62,7 @@ test('the CLI may loosen a guarding setting (the user at a terminal), and says s
   assert.strictEqual(r.code, 0);
   assert.match(r.io.out, /this loosens a guarding setting/);
   assert.throws(() => setSetting(where, 'maxOutputBytes', '32MiB', {by: 'settings tool'}), {code: 'SETTING_LOOSENS_A_GUARD'});
-  assert.strictEqual(setSetting(where, LOOSEN[0], WIN ? 'off' : 'enforce', {by: 'settings tool'}).loosened, false, 'tightening is anyone\'s');
+  assert.strictEqual(setSetting(where, LOOSEN[0], WIN ? '10s' : 'enforce', {by: 'settings tool'}).loosened, false, 'tightening is anyone\'s');
 });
 
 test('loosens: raising a cap or a timeout, audit, automatic upgrades on and a pack on loosen; the reverse never does', () => {
@@ -85,6 +86,8 @@ test('start: a pack turned off is not loaded; the runtime\'s settings are passed
   const r = release();
   const cmd = () => fakeIo({env: {COUNTINGHOUSE_HOME: home}, exec: npm()});
   assert.strictEqual(await install({pack: 'ci-failure-triage', from: r.from}, cmd(), r.allow), 0);
+  // (told, as a 1.1 `install --pack` leaves a home: bin/ch-local.js's offerAuto, which install() itself doesn't run)
+  require('../lib/auto-default').markTold(home);
   assert.strictEqual(await addPack({pack: 'other', from: r.from}, cmd(), r.allow), 0);
   assert.strictEqual((await cli(home, 'settings', 'set', 'enabled.@countinghouse/ch-pack-other', 'off')).code, 0);
   assert.strictEqual((await cli(home, 'settings', 'set', 'maxOutputBytes', '32MiB')).code, 0);

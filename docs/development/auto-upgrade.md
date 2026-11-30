@@ -9,10 +9,10 @@ of them adds around it.
 
 - `ch-local upgrade` and automatic upgrades really install from npm, through
   one shared install step.
-- `ch-local install` asks once whether to turn automatic upgrades on.
-  - Only the user's own yes at a terminal turns them on. They're never on by
-    default.
-  - With no terminal to ask, they stay off.
+- Automatic upgrades are on by default (1.1), once the person has been told
+  so (below, "On by default"). A stored value always wins: a home that
+  answered no keeps off. *Which homes count as never set is pending the
+  maintainer's ruling; this is drafted on one reading of it.*
 - When on, only allowlisted, integrity-pinned, provenance-checked versions
   are installed. Each one is announced to the session and written to
   history, and `ch-local rollback` undoes it.
@@ -402,27 +402,69 @@ included (as the acceptance run's security review showed). So:
   - That lookup's `powershell.exe` is found under `SystemRoot`, which is on
     the allowlist and a client's config can set. That's a residual, below.
 
-## Turning it on
+## On by default
 
-- `ch-local install --pack <name>` asks once, after a successful install,
-  with the setting unset, at a terminal only (stdin a TTY). It says on
-  stdout: `Automatic upgrades install a new version of ch-local and
-  its packs, checked by its pin and its provenance, at the first check 72
-  hours or more after it was published and first seen here; a major or
-  breaking version, or one that adds to what you have or changes its
-  identity, always waits for your own <upgrade>. <rollback> returns to the
-  version before, while it is kept.` It then asks, on stderr, as every
-  loosening is asked: `Loosen autoUpgrade from off to on? This is kept until
-  you change it back. [y/N]`.
-  - `y` or `yes` turns them on, through `cliSet`, under the operator's
-    ceiling.
-  - Any other answer stores off, never asked again (so does a settings
-    file busy or unreadable at that moment). A refusal by the operator's
-    ceiling leaves it unset, so the next install asks again. With
-    no terminal, the install says: `automatic upgrades are off (no terminal
-    to ask); ch-local upgrade --auto on turns them on`, and leaves it unset.
-- A bare `install` and `add-pack` never ask.
-- `ch-local upgrade --auto on|off` stays as it is.
+*Drafted on one reading, pending the maintainer's ruling:* a home whose
+`autoUpgrade` was never set (a new install, and a 1.0 home that was never
+asked, or was installed with no terminal) is told once before anything
+changes for it. `autoUpgrade`'s default is on (`lib/settings.js`), so every
+comparison of an old and a new value sees it as on: `settings reset` of a
+stored off is a loosening, asked as every loosening is; an outside edit
+that removes a stored off is an outside loosening; `upgrade --auto off` on
+an unset home is a tightening; `settings list` shows on. One helper
+(`lib/auto-default.js`) then gates the automatic machinery, for start's
+check, the child and install:
+
+- A stored value wins, and nothing is said: on is on, and off (a 1.0 home
+  that answered no) is never turned on.
+- Never set, and not yet told: off. The notice is given once, in the
+  words approved for 1.1 ("on", never "on by default": what happens to the
+  person, not the default).
+  - `ch-local install --pack <name>` gives it after a successful install,
+    on stdout, at a terminal or without one, and never asks a question:
+    `automatic upgrades are on: ch-local checks for a new release at most
+    once a day and installs it 72 hours or more after it's published, once
+    its pins and provenance check out. A major version, or one that adds to
+    what you have or changes its identity, waits for you to run <upgrade>.
+    <rollback> returns to the version before while it's kept. They begin at
+    the next check; to turn them off: <upgrade --auto off>`.
+  - Start's line, a session notice within the runtime's 200-character cut,
+    counted with the home's own command, the first that fits: `automatic
+    upgrades are now on: a new release installs 72 h after it's published;
+    a major version or anything that adds or changes what you have waits
+    for you. To turn them off: <upgrade --auto off>`; else the same without
+    "or changes what you have" (a default home's fits so); else `automatic
+    upgrades are now on; a major version or an addition waits for you. To
+    turn them off: <upgrade --auto off>` (a home named by
+    COUNTINGHOUSE_HOME); its explanation cut, the command whole, only where
+    even that won't fit.
+  - Otherwise start's first check gives it, within the runtime's notice
+    cut, records `told` in history, and checks nothing that time. It tells
+    under the check's lock, so two starts at once tell once, and never in a
+    home another user could change.
+  - Its time is kept in `upgrade-check.json` (`defaultOnTold`). Nothing is
+    stored in `settings.json`: the default stays a default. A stamp that is
+    reset (not private, or a time after now) loses it: the notice is given
+    again, and nothing runs until then.
+  - Install says it only once it is recorded, and a stamp that can't be
+    written never fails the install: start's check tells instead.
+- Never set, and told: on, from the next check. The child
+  (`upgrade --apply-auto`) never tells: unset and not told is off there.
+- Settings that can't be read are off, and nothing is said.
+- The operator's ceiling is checked first: forbidden, nothing is said, and
+  they are off.
+- The countinghouse runtime's settings tool shows `autoUpgrade` as start
+  passes it (`--autoUpgrade on|off`, from countinghouse 8.1.0): on only where
+  ch-local runs them, never under a development override or a ceiling that
+  forbids them or can't be trusted. A home never set stays off, told
+  nothing, while the installed runtime is older than that
+  (lib/auto-default.js AUTO_FLAG_RUNTIME), since an older one shows the
+  file's value, else off.
+- A bare `install` and `add-pack` say nothing.
+- `ch-local upgrade --auto on|off`: on is asked at a terminal as a
+  loosening (from never set too, while automatic upgrades aren't on yet:
+  the person not told, or a runtime that can't show it), off is a
+  tightening.
 
 ## Rollback
 
