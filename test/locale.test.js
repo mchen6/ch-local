@@ -199,3 +199,32 @@ test('the language comes from the home the command runs on, when it names one', 
   const io = {env: {COUNTINGHOUSE_HOME: b}, homedir: () => '/nonexistent', stdoutTTY: true};
   assert.deepStrictEqual([locale.forIo(io).language('stdout'), locale.forIo(io, {where: layout({COUNTINGHOUSE_HOME: a}, () => '/nonexistent')}).language('stdout')], ['en', 'zh-CN']);
 });
+
+// The questions a command asks at a terminal (phase 1's sites common to both lists under review): each in the table,
+// each translatable, and one end to end through a real command.
+const EN = require('../lib/messages/en');
+const pseudoAll = () => Object.fromEntries(Object.entries(EN).map(([id, t]) => [id, {en: locale.englishHash(t), text: pseudo(t)}]));
+const pseudoDir = () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-locale-'));
+  fs.writeFileSync(path.join(dir, 'zh-CN.json'), JSON.stringify(pseudoAll()));
+  return dir;
+};
+test('every template in the table passes its own checks as a translation of the same shape', () => {
+  const got = locale.load('zh-CN', {dir: pseudoDir()});
+  assert.deepStrictEqual([got.dropped, got.stale, got.texts.size], [[], [], Object.keys(EN).length]);
+  for (const id of Object.keys(EN)) assert.ok(id.startsWith('ask.') || id.startsWith('value.'), id);
+});
+
+test('uninstall asks in the language set, at a terminal; in English with CH_LOCAL_ENGLISH, or on a pipe', async () => {
+  const home = tmp('ch-locale-home-');
+  await cli(home, ['settings', 'set', 'language', 'zh-CN']);
+  const dir = pseudoDir();
+  const ask = async (extra) => {
+    const r = await cli(home, ['uninstall'], {localesDir: dir, ...extra});
+    return r.io.asked[0];
+  };
+  const english = `Remove the client entries and ch-local's files in ${home}? (yes/no) `;
+  assert.strictEqual(await ask({stdoutTTY: true, stderrTTY: true}), pseudo(EN['ask.uninstall']).replace('{home}', home));
+  assert.strictEqual(await ask({stdoutTTY: true, stderrTTY: true, env: {COUNTINGHOUSE_HOME: home, CH_LOCAL_ENGLISH: '1'}}), english);
+  assert.strictEqual(await ask({stdoutTTY: true}), english, 'stderr, where the question goes, is a pipe');
+});
