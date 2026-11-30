@@ -794,7 +794,7 @@ test('an upgrade installs with an allow that carries the release\'s shim', async
 // an upgrade that changes the shared runtime's shim: the client sessions open now keep the shim they started with until
 // they restart, so the closing line says so (business's words, 11-30); one that leaves the shim as it was says nothing
 test('an upgrade that changes the shim closes with the open sessions\' line; one that keeps it does not', async () => {
-  const OPEN = 'client sessions already open keep the old version until they restart: restart them, or reconnect countinghouse in each (in Claude Code, /mcp)';
+  const OPEN = 'client sessions already open may not be able to use countinghouse until they restart: restart them, or reconnect countinghouse in each (in Claude Code, /mcp)';
   const {editHome} = require('./store-helpers');
   const inst = require('../lib/install');
   const real = inst.install;

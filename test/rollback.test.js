@@ -394,6 +394,7 @@ test('a running daemon is told: a rollback appends an upgrade request, after the
 // the native shim (lib/shim-install.js): rollback brings it in line with the
 // release it restores, by the restored record's shim version and which
 // binary on disk is that version (versions.json, by content)
+const OPEN_SESSIONS = 'client sessions already open may not be able to use countinghouse until they restart: restart them, or reconnect countinghouse in each (in Claude Code, /mcp)';
 test('rollback swaps the shim with the release: the restored record\'s shim comes back, and again forward', async () => {
   const s = await upgraded();
   const patch = (file, shim) => { const rec = JSON.parse(fs.readFileSync(file, 'utf8')); if (shim == null) delete rec.shim; else rec.shim = shim; fs.writeFileSync(file, JSON.stringify(rec)); };
@@ -408,10 +409,15 @@ test('rollback swaps the shim with the release: the restored record\'s shim come
   const sha = (t) => require('node:crypto').createHash('sha512').update(t).digest('hex');
   fs.writeFileSync(path.join(dir, 'versions.json'), JSON.stringify({[sha('new')]: '0.6.0', [sha('old')]: '0.5.0'}), {mode: 0o600});
   if (process.platform !== 'win32') fs.chmodSync(path.join(dir, 'versions.json'), 0o600);
-  assert.strictEqual(await rollback({}, rio(s.home)), 0);
+  // (the shim changed back: the client sessions open now are told to restart, business's words, 11-30)
+  const back = rio(s.home);
+  assert.strictEqual(await rollback({}, back), 0);
+  assert.ok(back.out.endsWith(`\n${OPEN_SESSIONS}\n`), back.out);
   assert.strictEqual(fs.readFileSync(path.join(dir, exe), 'utf8'), 'old');
   assert.strictEqual(record(s.home).shim.version, '0.5.0');
-  assert.strictEqual(await rollback({}, rio(s.home)), 0);
+  const forward = rio(s.home);
+  assert.strictEqual(await rollback({}, forward), 0);
+  assert.ok(forward.out.endsWith(`\n${OPEN_SESSIONS}\n`), forward.out);
   assert.strictEqual(fs.readFileSync(path.join(dir, exe), 'utf8'), 'new');
   // a rollback finished twice (interrupted, then resumed) aligns by what is
   // there: the second pass moves nothing
@@ -423,7 +429,10 @@ test('rollback swaps the shim with the release: the restored record\'s shim come
 test('the review of #48: the version rolled back from is declined, so the automatic upgrade never installs it again', async () => {
   const s = await upgraded();
   const left = record(s.home).runtime.versions['@countinghouse/ch-local'];
-  assert.strictEqual(await rollback({}, rio(s.home)), 0);
+  const io = rio(s.home);
+  assert.strictEqual(await rollback({}, io), 0);
+  // (no shim on either side: nothing for open sessions is said)
+  assert.ok(!io.out.includes('client sessions already open'), io.out);
   const {stamp, problem} = require('../lib/upgrade-stamp').readStamp(s.home);
   assert.strictEqual(problem, null);
   assert.deepStrictEqual(stamp.declined, [left]);
