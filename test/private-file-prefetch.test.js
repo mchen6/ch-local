@@ -113,7 +113,7 @@ test('Windows: a folder another account could change is never repaired; one it c
   assert.throws(() => checkPathWindows(dir, true, {privateProblem, fileAcl: (p) => readAs(p, owned)}),
     (e) => e.message.endsWith('; it may already have been changed: move it aside, then install ch-local again (`npx @countinghouse/ch-local@latest install`)') && !e.message.includes('PowerShell'));
   const reads = {owner: me, user: me, otherAces: false, rules: [{sid: me, type: 'Allow', rights: 2032127}, {sid: 'S-1-5-32-545', type: 'Allow', rights: 0x120089, inheritOnly: true}]};
-  const hint = fixHint(dir, reads, {directory: true});
+  const hint = fixHint(dir, readAs(dir, reads), {directory: true});
   assert.ok(hint != null && hint.includes('PurgeAccessRules') && hint.includes('S-1-5-32-545'), hint);
   assert.throws(() => checkPathWindows(dir, true, {privateProblem, fileAcl: (p) => readAs(p, reads)}),
     (e) => e.message.endsWith(`; to make it this user's alone, in Windows PowerShell (powershell.exe):\n  ${hint}`) && /inherit-only rule for S-1-5-32-545/.test(e.message));
