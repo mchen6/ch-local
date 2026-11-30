@@ -335,6 +335,17 @@ test('the stand-in answers one recorded success as cancelled, and one listing of
   fs.writeFileSync(path.join(dir, 'list_workflow_runs.json'), env({content: [{type: 'text', text: JSON.stringify({total_count: runs.length, workflow_runs: runs})}]}));
   const listed = JSON.parse(acceptance.recordedAnswer(dir, 'actions_list', {method: 'list_workflow_runs'}).content[0].text).workflow_runs;
   assert.deepStrictEqual(listed.map((r) => [r.id, r.conclusion]), [[42775507169, 'failure'], [42954667398, 'cancelled'], [42774486556, 'cancelled']]);
+  // (served as pushes: the window the checks are about; the recording as
+  // recorded to its own repository's name, the window-trust check's)
+  assert.ok(listed.every((r) => r.event === 'push'), JSON.stringify(listed));
+  const asRecorded = acceptance.recordedAnswer(dir, 'actions_list', {method: 'list_workflow_runs', owner: 'mchen6', repo: 'countinghouse-as-recorded'});
+  assert.deepStrictEqual(JSON.parse(asRecorded.content[0].text).workflow_runs, runs, 'the recording as recorded');
+  // (a recording no run of which changes comes back as it is, its own text)
+  const pushes = [{id: 1, conclusion: 'failure', event: 'push'}];
+  const text = JSON.stringify({total_count: 1, workflow_runs: pushes}, null, 2);
+  fs.writeFileSync(path.join(dir, 'list_workflow_runs.json'), env({content: [{type: 'text', text}]}));
+  assert.strictEqual(acceptance.recordedAnswer(dir, 'actions_list', {method: 'list_workflow_runs'}).content[0].text, text);
+  fs.writeFileSync(path.join(dir, 'list_workflow_runs.json'), env({content: [{type: 'text', text: JSON.stringify({total_count: runs.length, workflow_runs: runs})}]}));
   const jobs = (owner, repo, id) => acceptance.recordedAnswer(dir, 'actions_list', {method: 'list_workflow_jobs', owner, repo, resource_id: id});
   assert.deepStrictEqual(jobs('mchen6', 'countinghouse', '42954667398'), {content: [{type: 'text', text: '{"jobs":{"total_count":0,"jobs":[]}}'}]}, 'answered as cancelled: no jobs');
   const limited = jobs('mchen6', 'countinghouse-limited', '42774486556');
