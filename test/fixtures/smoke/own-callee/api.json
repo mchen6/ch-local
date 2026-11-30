@@ -1,0 +1,23 @@
+{
+  "device": {
+    "friendlyName": "own-callee",
+    "manufacturer": "ch-local-test",
+    "modelDescription": "Test fixture for ch-local's smoke test: an own module another own module calls; its answer says which code runs.",
+    "serviceList": {
+      "urn:ch-local-test:serviceID:calleeService": {
+        "actionList": [
+          {
+            "name": "callee_which",
+            "description": "Says which code of the callee runs.",
+            "input": {
+              "schema": "/calleeService/callee_which/input"
+            },
+            "output": {
+              "schema": "/calleeService/callee_which/output"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

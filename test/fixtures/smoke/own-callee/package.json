@@ -1,0 +1,11 @@
+{
+  "name": "own-callee",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Test fixture for ch-local's smoke test: an own module another own module calls; its answer says which code runs.",
+  "license": "Apache-2.0",
+  "countinghouse": {
+    "role": "scenario",
+    "calls": []
+  }
+}

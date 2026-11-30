@@ -32,7 +32,8 @@ const repoOf = (name) => `mchen6/${name.split('/').pop()}`;
 // each published to `reg` with its provenance; ch-local at `selfVersion`
 async function world({selfVersion = '0.4.0', lie = {}} = {}) {
   const reg = await fakeRegistry();
-  const shipped = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'lib', 'release-pins.json'), 'utf8'));
+  // (the shipped document as a base, what only a release writes cleared: test/release-base.js)
+  const shipped = require('./release-base').releaseBase();
   // (version 2: a pack lists its modules, and each is described; the
   // shipped floors name modules this one-module pack leaves out)
   delete shipped.floors;
