@@ -31,7 +31,8 @@ Object.assign(io, {terminal: false, stdinIsTTY: false, pid: process.pid, hostnam
       if (!paused && fs.existsSync(path.join(args.home, 'credentials.lock'))) { paused = true; pause(); }
       return rmSync.apply(this, a);
     };
-    code = await require('../lib/uninstall').uninstall({keepData: args.keepData === true}, io);
+    // (at a terminal: uninstall is confirmed at one)
+    code = await require('../lib/uninstall').uninstall({keepData: args.keepData === true}, Object.assign(io, {interactive: true}));
   } else {
     // (lib/credential-store.js writes through the own-file module object:
     // the seam its tests stub)

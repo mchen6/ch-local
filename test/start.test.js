@@ -73,7 +73,7 @@ function io(home, {env = {GITHUB_TOKEN: 'secret'}, origin = 'https://github.com/
   // there is no PowerShell here to read it; on Windows the real one is read)
   if (platform === 'win32' && process.platform !== 'win32') {
     const ME = 'S-1-5-21-1-2-3-1001';
-    f.winAcl = {fileAcl: () => ({user: ME, owner: ME, otherAces: false, rules: [{sid: ME, rights: 2032127, type: 'Allow', inheritOnly: false}]})};
+    f.winAcl = {fileAcl: () => ({user: ME, owner: ME, otherAces: false, reader: 'directory', rules: [{sid: ME, rights: 2032127, type: 'Allow', inheritOnly: false}]})};
   }
   f.pid = 4242;
   f.hostname = 'box-1';

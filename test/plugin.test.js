@@ -1,5 +1,6 @@
 'use strict';
 require('./tmp-dirs');
+const {readAs} = require('./win-acl-reader');
 // The Claude Code plugin: marketplace at the repo root, the plugin under
 // clients/claude-code, its .mcp.json, the skill, and launch.js.
 const test = require('node:test');
@@ -353,29 +354,50 @@ test('launch.js\'s home check on Windows (its ACL check, with ACLs given): a pri
   const h = homeWithLauncher();
   // (the three read in one run: one call, three ACLs)
   let calls = 0;
-  const ok = homeProblem(h, path.join(h, 'bin', 'ch-local.js'), {platform: 'win32', fileAcls: (ps) => { calls++; return ps.map(() => PRIVATE); }});
+  const ok = homeProblem(h, path.join(h, 'bin', 'ch-local.js'), {platform: 'win32', fileAcls: (ps) => { calls++; return ps.map((p) => readAs(p, PRIVATE)); }});
   assert.strictEqual(ok.problem, undefined);
   assert.strictEqual(ok.launcher, fs.realpathSync.native(path.join(h, 'bin', 'ch-local.js')), 'the path checked is the one to run');
   assert.strictEqual(calls, 1, 'one PowerShell run for the three');
   // (another able to change it: it may already have been changed, so moved aside, no lines that set its access)
-  assert.match(String(homeProblem(h, path.join(h, 'bin', 'ch-local.js'), {platform: 'win32', fileAcls: (ps) => ps.map(() => OPEN)}).problem), / can be changed by S-1-1-0, so another account could change what runs from it; it may already have been changed: move the home aside and install again$/);
-  assert.match(String(homeProblem(h, path.join(h, 'bin', 'ch-local.js'), {platform: 'win32', fileAcls: () => [PRIVATE, PRIVATE, OPEN]}).problem), /move the home aside and install again$/);
+  assert.match(String(homeProblem(h, path.join(h, 'bin', 'ch-local.js'), {platform: 'win32', fileAcls: (ps) => ps.map((p) => readAs(p, OPEN))}).problem), / can be changed by S-1-1-0, so another account could change what runs from it; it may already have been changed: move the home aside and install again$/);
+  assert.match(String(homeProblem(h, path.join(h, 'bin', 'ch-local.js'), {platform: 'win32', fileAcls: (ps) => [PRIVATE, PRIVATE, OPEN].map((a, i) => readAs(ps[i], a))}).problem), /move the home aside and install again$/);
   // (read only: the lines, for Windows PowerShell; the launcher's own ACL: "a file", never "a folder")
   const READABLE = {user: ME, owner: ME, otherAces: false, rules: [{sid: 'S-1-1-0', rights: 1179817, type: 'Allow', inheritOnly: false}]};
-  assert.match(String(homeProblem(h, path.join(h, 'bin', 'ch-local.js'), {platform: 'win32', fileAcls: (ps) => ps.map(() => READABLE)}).problem), / is readable by S-1-1-0, so another account could read what is stored in it, its credentials included; make it a folder only you can read, in Windows PowerShell \(powershell\.exe\): icacls '/);
-  assert.match(String(homeProblem(h, path.join(h, 'bin', 'ch-local.js'), {platform: 'win32', fileAcls: () => [PRIVATE, PRIVATE, READABLE]}).problem), /ch-local\.js is readable by S-1-1-0, so it is not yours alone; make it a file only you can read, in Windows PowerShell \(powershell\.exe\): /);
+  assert.match(String(homeProblem(h, path.join(h, 'bin', 'ch-local.js'), {platform: 'win32', fileAcls: (ps) => ps.map((p) => readAs(p, READABLE))}).problem), / is readable by S-1-1-0, so another account could read what is stored in it, its credentials included; make it a folder only you can read, in Windows PowerShell \(powershell\.exe\): icacls '/);
+  assert.match(String(homeProblem(h, path.join(h, 'bin', 'ch-local.js'), {platform: 'win32', fileAcls: (ps) => [PRIVATE, PRIVATE, READABLE].map((a, i) => readAs(ps[i], a))}).problem), /ch-local\.js is readable by S-1-1-0, so it is not yours alone; make it a file only you can read, in Windows PowerShell \(powershell\.exe\): /);
   // (each form's words exactly, the lines the shared fixHint's, as every refusal prints them)
   const {fixHint} = require('../lib/win-acl');
   const [rh, rb, rl] = [h, path.join(h, 'bin'), path.join(h, 'bin', 'ch-local.js')].map((p) => fs.realpathSync.native(p));
-  const lines = (p, directory) => fixHint(p, READABLE, {directory}).split('\n').map((l) => l.trim()).join(', then ');
-  const said = (acls) => homeProblem(h, path.join(h, 'bin', 'ch-local.js'), {platform: 'win32', fileAcls: () => acls}).problem;
+  const lines = (p, directory) => fixHint(p, readAs(p, READABLE), {directory}).split('\n').map((l) => l.trim()).join(', then ');
+  const said = (acls) => homeProblem(h, path.join(h, 'bin', 'ch-local.js'), {platform: 'win32', fileAcls: (ps) => acls.map((a, i) => readAs(ps[i], a))}).problem;
+  // (read by the other reader -- a folder read as a file, the launcher as a folder: it changed kind since its lstat, what a swap
+  // looks like): moved aside as one another account could change, never the lines
+  const kinds = (readers) => homeProblem(h, path.join(h, 'bin', 'ch-local.js'), {platform: 'win32', fileAcls: () => readers.map((r) => Object.assign({}, PRIVATE, {reader: r}))}).problem;
+  const MOVED = 'it may already have been changed: move the home aside and install again';
+  assert.strictEqual(kinds(['file', 'directory', 'file']), `${rh} was read as a file, not as the folder it should be; ${MOVED}`);
+  assert.strictEqual(kinds(['directory', 'file', 'file']), `${rb} was read as a file, not as the folder it should be; ${MOVED}`);
+  assert.strictEqual(kinds(['directory', 'directory', 'directory']), `${rl} was read as a folder, not as the file it should be; ${MOVED}`);
+  assert.strictEqual(kinds(['directory', 'directory', 'file']), undefined, 'each read as its kind: no problem');
+  // (whoever it names as owner: the kind change is said, never the owner's "remove it")
+  const theirs = homeProblem(h, path.join(h, 'bin', 'ch-local.js'), {platform: 'win32', fileAcls: () => [Object.assign({}, PRIVATE, {reader: 'file', owner: 'S-1-5-21-1-2-3-1002'}), Object.assign({}, PRIVATE, {reader: 'directory'}), Object.assign({}, PRIVATE, {reader: 'file'})]}).problem;
+  assert.strictEqual(theirs, `${rh} was read as a file, not as the folder it should be; ${MOVED}`);
+  // (and with no access list as well: the kind change before the no-access-list line)
+  const both = homeProblem(h, path.join(h, 'bin', 'ch-local.js'), {platform: 'win32', fileAcls: () => [Object.assign({}, PRIVATE, {reader: 'file', otherAces: true, noDacl: true}), Object.assign({}, PRIVATE, {reader: 'directory'}), Object.assign({}, PRIVATE, {reader: 'file'})]}).problem;
+  assert.strictEqual(both, `${rh} was read as a file, not as the folder it should be; ${MOVED}`);
+  // (no access list at all, as on a FAT32 or exFAT drive: said plainly, moved aside, never the lines; with .NET's stand-in
+  // Everyone rule or without it)
+  const NODACL = {user: ME, owner: ME, otherAces: true, noDacl: true, rules: [{sid: 'S-1-1-0', rights: -1, type: 'Allow', inheritOnly: false, inherits: true}]};
+  // (and owned by Everyone, as a FAT32 or exFAT volume may report it: the no-access-list line before the owner's)
+  for (const none of [NODACL, Object.assign({}, NODACL, {rules: []}), Object.assign({}, NODACL, {owner: 'S-1-1-0'})]) {
+    assert.strictEqual(said([none, PRIVATE, PRIVATE]), `${rh} has no access list (as on a FAT32 or exFAT drive), so anyone could change what runs from it; it may already have been changed: move the home aside and install again`);
+  }
   assert.strictEqual(said([OPEN, PRIVATE, PRIVATE]), `${rh} can be changed by S-1-1-0, so another account could change what runs from it; it may already have been changed: move the home aside and install again`);
   assert.strictEqual(said([READABLE, PRIVATE, PRIVATE]), `${rh} is readable by S-1-1-0, so another account could read what is stored in it, its credentials included; make it a folder only you can read, in Windows PowerShell (powershell.exe): ${lines(rh, true)}`);
   assert.strictEqual(said([PRIVATE, READABLE, PRIVATE]), `${rb} is readable by S-1-1-0, so it is not yours alone; make it a folder only you can read, in Windows PowerShell (powershell.exe): ${lines(rb, true)}`);
   assert.strictEqual(said([PRIVATE, PRIVATE, READABLE]), `${rl} is readable by S-1-1-0, so it is not yours alone; make it a file only you can read, in Windows PowerShell (powershell.exe): ${lines(rl, false)}`);
   // (every SID holding the strongest right, the verb by that right; one able only to read beside one able to change: changeable)
   const TWO = {user: ME, owner: ME, otherAces: false, rules: [{sid: 'S-1-5-32-545', rights: 1179817, type: 'Allow', inheritOnly: false}, {sid: 'S-1-1-0', rights: 1245631, type: 'Allow', inheritOnly: false}, {sid: 'S-1-5-11', rights: 1245631, type: 'Allow', inheritOnly: false}]};
-  assert.match(String(homeProblem(h, path.join(h, 'bin', 'ch-local.js'), {platform: 'win32', fileAcls: (ps) => ps.map(() => TWO)}).problem), / can be changed by S-1-1-0 and S-1-5-11, so another account could change what runs from it; /);
+  assert.match(String(homeProblem(h, path.join(h, 'bin', 'ch-local.js'), {platform: 'win32', fileAcls: (ps) => ps.map((p) => readAs(p, TWO))}).problem), / can be changed by S-1-1-0 and S-1-5-11, so another account could change what runs from it; /);
 });
 
 test('the plugin carries lib/win-acl.js unchanged (launch.js checks a Windows home with it, never with the home\'s own code)', () => {
@@ -447,7 +469,7 @@ test('launch.js prints a path only by lib\'s exact rule (L8): the same UNSAFE ch
   const PRIVATE = {user: ME, owner: ME, otherAces: false, rules: [{sid: ME, rights: 2032127, type: 'Allow', inheritOnly: false}]};
   const THEIRS = {user: ME, owner: 'S-1-5-21-1-2-3-1002', otherAces: false, rules: [{sid: ME, rights: 2032127, type: 'Allow', inheritOnly: false}]};
   const h = homeWithLauncher();
-  const p = homeProblem(h, path.join(h, 'bin', 'ch-local.js'), {platform: 'win32', fileAcls: () => [PRIVATE, PRIVATE, THEIRS]}).problem;
+  const p = homeProblem(h, path.join(h, 'bin', 'ch-local.js'), {platform: 'win32', fileAcls: (ps) => [PRIVATE, PRIVATE, THEIRS].map((a, i) => readAs(ps[i], a))}).problem;
   assert.match(String(p), /is owned by S-1-5-21-1-2-3-1002.*; remove it and install again/);
   assert.doesNotMatch(String(p), /setowner/);
 });

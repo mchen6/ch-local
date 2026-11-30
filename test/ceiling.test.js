@@ -540,7 +540,7 @@ test('the review of #18: uninstall --keep-data keeps settings.json with the hist
   assert.strictEqual(await install({pack: 'ci-failure-triage', from: r.from}, cmd(), r.allow), 0);
   const where = layout({COUNTINGHOUSE_HOME: home});
   setSetting(where, 'maxOutputBytes', '4MiB', {by: 'cli'});
-  const io = fakeIo({env: {COUNTINGHOUSE_HOME: home}, answers: ['yes'], homedir: '/nowhere'});
+  const io = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: home}, answers: ['yes'], homedir: '/nowhere'}), {interactive: true});
   assert.strictEqual(await uninstall({keepData: true}, io), 0, io.err);
   assert.strictEqual(readSettings(where).values.maxOutputBytes, 4 * MiB);
   assert.deepStrictEqual(outsideEdits(where, readSettings(where)), [], 'the history and the file still agree');
