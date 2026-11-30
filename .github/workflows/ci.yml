@@ -88,3 +88,54 @@ jobs:
           node --test --test-reporter=spec test/upgrade-path.test.js 2>&1 | tee upgrade-path.log
           # (one test per older release it upgrades from: every one passed, none skipped)
           grep -qE '^ℹ pass [1-9][0-9]*$' upgrade-path.log && grep -q '^ℹ fail 0$' upgrade-path.log && grep -q '^ℹ skipped 0$' upgrade-path.log || { echo 'the upgrade path test did not pass (skipped or failed)'; exit 1; }
+
+  # The upgrade chain (test/upgrade-chain.test.js): a home installed from a
+  # fake registry as npx installs it, upgraded by its own installed ch-local,
+  # manually and automatically, through a running daemon and a live session,
+  # on countinghouse master. npm runs offline against a cache this job primes
+  # first (online), so a registry blip mid-test can't turn it red.
+  upgrade-chain:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        node: ['24']
+    steps:
+      # (no token left in .git/config: the job runs this repo's own test code)
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: mchen6/countinghouse
+          ref: master
+          path: countinghouse-src
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Pack countinghouse master
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/runtime"
+          (cd countinghouse-src && npm pack --pack-destination "$RUNNER_TEMP/runtime")
+          echo "CH_SMOKE_RUNTIME_TGZ=$(ls "$RUNNER_TEMP"/runtime/countinghouse-*.tgz)" >> "$GITHUB_ENV"
+          echo "CH_CHAIN_NPM_CACHE=$RUNNER_TEMP/chain-npm-cache" >> "$GITHUB_ENV"
+          rm -rf countinghouse-src
+      - name: Install ch-local's dependencies (as a release build does)
+        shell: bash
+        run: npm ci --ignore-scripts
+      - name: Prime the chain's npm cache (online)
+        shell: bash
+        run: |
+          test -f "$CH_SMOKE_RUNTIME_TGZ" || { echo "CH_SMOKE_RUNTIME_TGZ is not a file: '$CH_SMOKE_RUNTIME_TGZ'"; exit 1; }
+          CH_CHAIN_PRIME=1 node --test --test-reporter=spec test/upgrade-chain.test.js 2>&1 | tee chain-prime.log
+          grep -q '^ℹ fail 0$' chain-prime.log || { echo 'priming the chain cache failed'; exit 1; }
+      - name: Upgrade chain test (offline)
+        shell: bash
+        run: |
+          # Never green by skipping: the test skips without the tarball or the cache.
+          node --test --test-reporter=spec test/upgrade-chain.test.js 2>&1 | tee chain.log
+          grep -qE '^ℹ pass [1-9][0-9]*$' chain.log && grep -q '^ℹ fail 0$' chain.log && grep -q '^ℹ skipped 0$' chain.log || { echo 'the upgrade chain test did not pass (skipped or failed)'; exit 1; }
