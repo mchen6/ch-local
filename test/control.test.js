@@ -17,7 +17,7 @@ function fakeRuntime() {
   const sent = [];
   return {
     sent,
-    ready: () => listener({type: 'ready'}),
+    ready: (codes) => listener(codes === undefined ? {type: 'ready'} : {type: 'ready', codes}),
     child: {send: (m) => { sent.push(m); setImmediate(() => listener({id: m.id, ok: m.type !== 'refuse', code: m.type === 'refuse' ? 'CONTROL_UNKNOWN' : undefined})); }, onMessage: (fn) => { listener = fn; }}
   };
 }
@@ -157,3 +157,23 @@ test('the teller: a line past the cut with no command, or told as it is, reaches
   await tick(50);
   assert.deepStrictEqual(rt.sent.filter((m) => m.type === 'notice').map((m) => m.text), [plain, upgraded]);
 });
+
+// The codes the runtime answers with, as THIS runtime said them in its ready
+// (countinghouse's control channel): never read from what is installed on
+// disk, which an upgrade changes under a runtime still running. Anything but
+// a bounded list of CONTROL_ names is not knowing them, and an older runtime
+// that sends none, or no ready at all, does not speak them.
+test('speaks: the codes of this runtime\'s ready, a bounded list of CONTROL_ names; none, or anything else, is not knowing them', async () => {
+  const said = async (codes) => { const rt = fakeRuntime(); const c = controlClient(rt.child, {readyMs: 5000}); rt.ready(codes); await tick(); return c; };
+  const c = await said(['CONTROL_FAILED', 'CONTROL_LOADED_ALREADY', 'CONTROL_NOT_LOADED']);
+  assert.deepStrictEqual([c.speaks('CONTROL_LOADED_ALREADY'), c.speaks('CONTROL_NOT_LOADED'), c.speaks('CONTROL_STILL_UNLOADING')], [true, true, false]);
+  for (const codes of [undefined, null, 'CONTROL_LOADED_ALREADY', [7], ['loaded-already'], Array.from({length: 65}, (x, i) => `CONTROL_X${i}`)]) {
+    assert.strictEqual((await said(codes)).speaks('CONTROL_LOADED_ALREADY'), false, String(JSON.stringify(codes)).slice(0, 60));
+  }
+  // (no ready: an older runtime still, gone past readyMs)
+  const rt = fakeRuntime();
+  const old = controlClient(rt.child, {readyMs: 10});
+  await tick(40);
+  assert.strictEqual(old.speaks('CONTROL_LOADED_ALREADY'), false);
+});
+
