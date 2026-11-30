@@ -1,5 +1,6 @@
 'use strict';
 require('./tmp-dirs');
+const {readAs, asDir} = require('./win-acl-reader');
 // The stored credentials' lock (post-rel cred-race): every change to the
 // store (credentials add, credentials remove, uninstall's removal) is made
 // under <home>/credentials.lock, lib/lock.js's protocol with its started
@@ -277,7 +278,7 @@ test('Windows (win-acl stubbed): a lock taken over before the rename leaves the 
   const me = 'S-1-5-21-1-2-3-1001';
   const mine = {owner: me, user: me, otherAces: false, rules: [{sid: me, type: 'Allow', rights: 2032127}, {sid: 'S-1-5-18', type: 'Allow', rights: 2032127}]};
   const {privateProblem} = require('../lib/win-acl');
-  const acl = {privateProblem, fileAcl: () => mine, makePrivateDirs: (dirs) => dirs.map(() => mine), createPrivate: (file, data) => fs.writeFileSync(file, data, {flag: 'wx'})};
+  const acl = {privateProblem, fileAcl: (p) => readAs(p, mine), makePrivateDirs: (dirs) => dirs.map(() => asDir(mine)), createPrivate: (file, data) => fs.writeFileSync(file, data, {flag: 'wx'})};
   const lost = () => { throw Object.assign(new Error('gone'), {code: 'LOCK_LOST'}); };
   // lost from the start: nothing made, the directory included
   assert.throws(() => store.bind(h, OTHER, 'OTHER_TOKEN', {origin: OTHER_ORIGIN, source: 'stored', value: made()}, {platform: 'win32', acl, held: store.testOnlyHeld(lost)}),
