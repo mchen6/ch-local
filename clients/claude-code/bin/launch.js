@@ -161,6 +161,12 @@ function homeProblem(home, launcher, {platform = process.platform, fileAcls = nu
       // (owned by another: never /setowner, which would take what is theirs:
       // remove it and install again, L8)
       const a = acls[i];
+      // (read by the other reader: it changed kind since its lstat, what a swap looks like: the line alone, since a changed
+      // kind is no proof of another user, and moved aside, never repaired, whoever it names as owner)
+      if (winAcl.readerMismatch(a, directory)) return {problem: `${why}; it may already have been changed: move the home aside and install again`};
+      // (no access list at all, as on a FAT32 or exFAT drive, whoever it names as owner -- such a volume may name Everyone: said
+      // plainly, as lib/home.js says it, and moved aside, never repaired)
+      if (a != null && a.noDacl === true) return {problem: `${reals[i]} has no access list (as on a FAT32 or exFAT drive), so anyone could change what runs from it; it may already have been changed: move the home aside and install again`};
       if (a != null && typeof a.owner === 'string' && ![a.user, winAcl.SYSTEM, winAcl.ADMINISTRATORS].includes(a.owner)) return {problem: `${why}, ${OPEN}; remove it and install again`};
       // another account holding more than it may (privateProblem's "accessible by"): every one holding the strongest right, by SID
       // (no name lookup on the way to a start), and the verb that right takes, as lib/home.js says it: changeable, or readable
@@ -169,15 +175,12 @@ function homeProblem(home, launcher, {platform = process.platform, fileAcls = nu
       const change = said && open.some((p) => p.change);
       const who = said ? open.filter((p) => p.change === change).map((p) => p.sid) : [];
       const list = who.length <= 1 ? who.join('') : `${who.slice(0, -1).join(', ')} and ${who[who.length - 1]}`;
-      // (read by the other reader: the line alone, since a changed kind is no proof of another user)
-      const lead = winAcl.readerMismatch(a, directory) ? why
-        : !said ? `${why}, ${OPEN}`
+      const lead = !said ? `${why}, ${OPEN}`
         : change ? `${reals[i]} can be changed by ${list}, so another account could change what runs from it`
           : `${reals[i]} is readable by ${list}, ${i === 0 ? 'so another account could read what is stored in it, its credentials included' : 'so it is not yours alone'}`;
       // (anyone else able to change it, or what was made in it: it may already have been changed, so the home is moved aside, never
       // repaired, as lib/home.js has it)
-      // (or read by the other reader: it changed kind since its lstat, what a swap looks like)
-      if (winAcl.foreignChange(a) || winAcl.readerMismatch(a, directory)) return {problem: `${lead}; it may already have been changed: move the home aside and install again`};
+      if (winAcl.foreignChange(a)) return {problem: `${lead}; it may already have been changed: move the home aside and install again`};
       const hint = plain(reals[i], 'win32') ? winAcl.fixHint(reals[i], acls[i], {directory}) : null;
       return {problem: `${lead}; make it a ${directory ? 'folder' : 'file'} only you can ${said ? 'read' : 'change'}${hint != null ? `, in Windows PowerShell (powershell.exe): ${hint.split('\n').map((l) => l.trim()).join(', then ')}` : ''}`};
     }

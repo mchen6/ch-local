@@ -18,6 +18,15 @@ const WIN = process.platform === 'win32';
 // A rule case as the .NET reader gives it: the plain allow and deny ACEs as rules (type, rights, inheritOnly from IO,
 // inherits from OI or CI, left out where the case says the reader did not give it: "?"), any other ACE type as
 // otherAces
+// A case's expectation: "expect" is required, a problem's words or null (private); a case without it, or with anything
+// else there, is a mistake in the table, never "no problem"
+function expectOf(c) {
+  if (c == null || !Object.prototype.hasOwnProperty.call(c, 'expect') || (c.expect !== null && typeof c.expect !== 'string')) {
+    throw new Error(`a vector without "expect" (a string or null): ${JSON.stringify(c)}`);
+  }
+  return c.expect;
+}
+
 function asRead(c) {
   const flags = (f) => new Set(String(f).split(/\s+/).filter(Boolean));
   const plain = c.aces.filter((a) => a.type === 'A' || a.type === 'D');
@@ -35,11 +44,20 @@ function asRead(c) {
   };
 }
 
+test('a vector without "expect", or with one that is neither words nor null, is refused, never read as no problem', () => {
+  assert.throws(() => expectOf({name: 'x', dir: true}), /without "expect"/);
+  assert.throws(() => expectOf({name: 'x', expected: null}), /without "expect"/);
+  assert.throws(() => expectOf({name: 'x', expect: undefined}), /without "expect"/);
+  assert.throws(() => expectOf({name: 'x', expect: false}), /without "expect"/);
+  assert.strictEqual(expectOf({expect: null}), null);
+  assert.strictEqual(expectOf({expect: 'is accessible by S-1-1-0'}), 'is accessible by S-1-1-0');
+});
+
 test('the shared vectors: every rule case, as both copies of privateProblem judge it', () => {
-  assert.ok(VECTORS.rule.length >= 20);
+  assert.strictEqual(VECTORS.rule.length, 26);
   for (const c of VECTORS.rule) {
     for (const [whose, lib] of LIBS) {
-      assert.strictEqual(lib.privateProblem('X', asRead(c), {directory: c.dir}), c.expect, `${whose}: ${c.name}`);
+      assert.strictEqual(lib.privateProblem('X', asRead(c), {directory: c.dir}), expectOf(c), `${whose}: ${c.name}`);
     }
   }
 });
@@ -49,20 +67,26 @@ test('an inherits that is anything but a boolean is taken as inheriting (fail cl
   for (const odd of [undefined, null, 'false', 0]) {
     const acl = asRead(c);
     for (const r of acl.rules) if (r.inheritOnly) r.inherits = odd;
-    for (const [whose, lib] of LIBS) assert.strictEqual(lib.privateProblem('X', acl, {directory: true}), c.expect, `${whose}: ${JSON.stringify(odd)}`);
+    for (const [whose, lib] of LIBS) assert.strictEqual(lib.privateProblem('X', acl, {directory: true}), expectOf(c), `${whose}: ${JSON.stringify(odd)}`);
   }
 });
 
 const SYS32 = path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32');
 const icacls = (p, args) => execFileSync(path.win32.join(SYS32, 'icacls.exe'), [p, ...args], {windowsHide: true});
-const powershell = (line) => execFileSync(path.win32.join(SYS32, 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
-  ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(line, 'utf16le').toString('base64')], {encoding: 'utf8'});
-const q = (p) => `'${p.replace(/'/g, "''")}'`;
+// (the path in an environment variable, as ACL_FN takes it, never inside a quoted string: PowerShell takes U+2018-U+201B
+// as quotes too)
+const powershell = (line, p) => execFileSync(path.win32.join(SYS32, 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+  ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(line, 'utf16le').toString('base64')],
+  {encoding: 'utf8', env: Object.assign({}, process.env, {CH_ACL_PATH: p})});
 
 test('the shared vectors: every windows case, made with icacls and read by fileAcl', {skip: !WIN && 'the Windows legs only'}, () => {
+  assert.strictEqual(VECTORS.windows.length, 7);
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-acl-vectors-'));
+  // (every case runs, and every mismatch is said at the end: one CI round shows them all)
+  const wrong = [];
   try {
     VECTORS.windows.forEach((c, i) => {
+      const expect = expectOf(c);
       const p = path.join(root, `case-${i}`);
       if (c.dir) fs.mkdirSync(p); else fs.writeFileSync(p, 'x');
       const me = LIBS[0][1].fileAcl(p).user;
@@ -70,15 +94,22 @@ test('the shared vectors: every windows case, made with icacls and read by fileA
       icacls(p, ['/inheritance:r', '/grant:r', c.dir ? `*${me}:(OI)(CI)F` : `*${me}:F`, c.dir ? '*S-1-5-18:(OI)(CI)F' : '*S-1-5-18:F']);
       if (c.nullDacl) {
         const T = c.dir ? '[System.IO.Directory]' : '[System.IO.File]';
-        powershell(`$a = ${T}::GetAccessControl(${q(p)}); $a.SetSecurityDescriptorSddlForm('D:NO_ACCESS_CONTROL'); ${T}::SetAccessControl(${q(p)}, $a)`);
+        // (the Access section only: writing the SACL needs a privilege a developer's shell lacks)
+        powershell(`$a = ${T}::GetAccessControl($env:CH_ACL_PATH); $a.SetSecurityDescriptorSddlForm('D:NO_ACCESS_CONTROL', 'Access'); ${T}::SetAccessControl($env:CH_ACL_PATH, $a)`, p);
       }
       for (const g of c.grant || []) icacls(p, ['/grant', g]);
       for (const [whose, lib] of LIBS) {
         const acl = lib.fileAcl(p);
-        assert.strictEqual(lib.privateProblem('X', acl, {directory: c.dir}), c.expect == null ? null : `X ${c.expect}`, `${whose}: ${c.name}: ${JSON.stringify(acl)}`);
+        const got = lib.privateProblem('X', acl, {directory: c.dir});
+        if (got !== (expect == null ? null : `X ${expect}`)) wrong.push(`${whose}: ${c.name}: ${JSON.stringify(got)} for ${JSON.stringify(acl)}`);
+        // (noDacl gives a NULL DACL home its own words and the move-aside advice; foreignChange, through .NET's stand-in rule,
+        // is the fallback were noDacl missing)
+        if (acl.noDacl !== (c.nullDacl === true)) wrong.push(`${whose}: ${c.name}: noDacl is ${JSON.stringify(acl.noDacl)}`);
+        if (c.nullDacl && lib.foreignChange(acl) !== true) wrong.push(`${whose}: ${c.name}: foreignChange is not true for ${JSON.stringify(acl)}`);
       }
     });
   } finally {
     fs.rmSync(root, {recursive: true, force: true});
   }
+  assert.deepStrictEqual(wrong, []);
 });

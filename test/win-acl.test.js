@@ -84,6 +84,18 @@ test('on Windows: the reader says which ran, and a folder judged as a file (or a
   }
 });
 
+// noDacl (no DACL at all) only chooses a refusal's advice (lib/home.js, the plugin's launch.js): the refusal itself is
+// privateProblem's, from otherAces, whatever noDacl says, missing or odd included
+test('privateProblem: noDacl never decides; a NULL DACL is refused by otherAces whatever noDacl says', () => {
+  const nullDacl = (noDacl) => ({user: USER, owner: USER, otherAces: true, noDacl, reader: 'directory', rules: [ace('S-1-1-0', -1, {inherits: true})]});
+  for (const [whose, lib] of COPIES) {
+    for (const noDacl of [true, false, undefined, null, 'yes', 0]) {
+      assert.strictEqual(lib.privateProblem('X', nullDacl(noDacl), {directory: true}), 'X has an access rule other than a plain allow or deny, or its rules could not all be read', `${whose}: ${JSON.stringify(noDacl)}`);
+      assert.strictEqual(lib.privateProblem('X', Object.assign(priv(), {noDacl}), {directory: true}), null, `${whose}: a private ACL, noDacl ${JSON.stringify(noDacl)}`);
+    }
+  }
+});
+
 test('makePrivateDirs and fileAcls take one or more paths, none with a line break', () => {
   assert.throws(() => winAcl.fileAcls([]), /one or more paths/);
   assert.throws(() => winAcl.makePrivateDirs(['C:\\a\nb'], ['C:\\a']), /line break/);
