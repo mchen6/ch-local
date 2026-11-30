@@ -71,7 +71,11 @@ test('the child\'s open sessions\' line after its upgrade line: both said and re
   setSetting(where, 'autoUpgrade', 'on', {by: 'cli', mayLoosen: true});
   const now = Date.now();
   const up = 'upgraded ch-local 0.2.0 -> 0.3.0; ch-local rollback undoes it';
-  const both = await run(where, {status: 0, stdout: `${up}\n${OPEN_SESSIONS}\n`}, now);
+  // (the child prints the restart line FIRST, so a parent of the old rule -- the last line only, as 1.0.1's and every
+  // start from before -- keeps the upgrade line; this parent says them in the passed order: the Reviewer on #262)
+  const childOut = `${OPEN_SESSIONS}\n${up}\n`;
+  assert.strictEqual(childOut.split('\n').filter(Boolean).slice(-1)[0], up, 'an old parent keeps the upgrade line');
+  const both = await run(where, {status: 0, stdout: childOut}, now);
   assert.deepStrictEqual(both.said, [up, OPEN_SESSIONS]);
   const notices = fs.readFileSync(path.join(where.home, 'history.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l))
     .filter((e) => e.by === 'auto-upgrade' && e.change === 'upgrade check').map((e) => e.notice);
@@ -84,8 +88,8 @@ test('the child\'s open sessions\' line after its upgrade line: both said and re
   const alone = await run(where, {status: 0, stdout: `${OPEN_SESSIONS}\n`}, now + 50 * 60 * 60 * 1000);
   assert.deepStrictEqual(alone.said, [OPEN_SESSIONS], 'the last line is said as before');
   // (the pair only after an upgrade line: a stray line before it is never said -- the code review's finding 2)
-  const stray = await run(where, {status: 0, stdout: `a diagnostic\n${OPEN_SESSIONS}\n`}, now + 75 * 60 * 60 * 1000);
-  assert.deepStrictEqual(stray.said, [OPEN_SESSIONS]);
+  const stray = await run(where, {status: 0, stdout: `${OPEN_SESSIONS}\na diagnostic\n`}, now + 75 * 60 * 60 * 1000);
+  assert.deepStrictEqual(stray.said, ['a diagnostic']);
 });
 
 test('the stamp keeps what the child wrote: lastCheck is merged in, never written over', async () => {

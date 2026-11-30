@@ -378,9 +378,11 @@ included (as the acceptance run's security review showed). So:
   child, so it trusts nothing its parent decided. It re-reads `autoUpgrade`
   and the operator's ceiling, the overrides above, and the 72-hour wait, and
   stops if any says no.
-- **It prints one line**, the outcome's announcement, and after an upgrade
-  line that moved the shim, the open sessions' line. Start's check says that
-  pair only when the second follows an `upgraded ch-local` line. The install
+- **It prints one line**, the outcome's announcement, and before an upgrade
+  line that moved the shim, the open sessions' line (first, so a start of an
+  older release, which keeps only the last line, keeps the upgrade line).
+  Start's check says that pair only when the upgrade line follows it, and in
+  the passed order: the upgrade line, then the open sessions' line. The install
   it runs says nothing of its own: its lines name paths and credentials.
 - **It never writes `shim.json`.** Its environment is the session's (a
   client config's `PATH`, `HOME`, `TMPDIR`), which the shared daemon would
