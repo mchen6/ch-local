@@ -402,6 +402,39 @@ test('a change whose write failed and whose "not made" could not be recorded eit
   assert.deepStrictEqual(e.report(), []);
 });
 
+// (the high review of #234, 1 and 2) A module value set from not-set whose write failed: the file has no such key. Start says it
+// once; its line, which carries no new value, settles it (read back as the value gone), so it is never said again. And a removal
+// start saw itself, then the value put back by hand: an outside change, never "its removal may not have been made".
+test('a module value set from not-set, its write lost: said once, then settled; a removal start saw, put back by hand: an outside change', async () => {
+  const {outsideEdits, reportOutsideEdits} = require('../lib/outside-edits');
+  const home = tmp('ch-home-');
+  const where = layout({COUNTINGHOUSE_HOME: home});
+  assert.strictEqual((await cli(home, 'settings', 'set', 'requestTimeout', '20s')).code, 0);
+  const setting = 'module.@acme/p.k';
+  const at = new Date().toISOString();
+  fs.appendFileSync(path.join(home, 'history.jsonl'), JSON.stringify({at, by: 'cli', setting, new: 'X'}) + '\n');
+  const report = () => {
+    const said = [];
+    reportOutsideEdits(where, readSettings(where), {say: (text) => said.push(text)});
+    return said;
+  };
+  const first = report();
+  assert.strictEqual(first.length, 1, JSON.stringify(first));
+  assert.deepStrictEqual(outsideEdits(where, readSettings(where)), [], 'its line settles it');
+  assert.deepStrictEqual(report(), [], 'never said again');
+  // (start saw a removal itself: the value put back by hand is an outside change)
+  const h2 = tmp('ch-home-');
+  const w2 = layout({COUNTINGHOUSE_HOME: h2});
+  assert.strictEqual((await cli(h2, 'settings', 'set', 'requestTimeout', '20s')).code, 0);
+  fs.appendFileSync(path.join(h2, 'history.jsonl'), [{at, by: 'cli', setting, new: 'X'}, {at, by: 'start', setting, old: 'X', change: 'removed with an outside edit'}].map((l) => JSON.stringify(l)).join('\n') + '\n');
+  const raw = JSON.parse(fs.readFileSync(settingsFile(h2), 'utf8'));
+  raw.values[setting] = 'X';
+  fs.writeFileSync(settingsFile(h2), JSON.stringify(raw));
+  const said = [];
+  reportOutsideEdits(w2, readSettings(w2), {say: (text) => said.push(text)});
+  assert.ok(said.length === 1 && !/may not have been made/.test(said[0]) && /was changed outside ch-local/.test(said[0]), JSON.stringify(said));
+});
+
 test('the line of a change that may not have been made, too long for the client\'s notice: the client is told its first sentence, the terminal both', async () => {
   const {reportOutsideEdits} = require('../lib/outside-edits');
   const {NOTICE_MAX} = require('../lib/command-line');
