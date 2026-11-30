@@ -119,13 +119,24 @@ One install page per client is in [docs/install](docs/install/README.md).
 | `ch-local restart` | the shared runtime takes what is stored now, as any start reads it, the ceiling's bounds applied: a changed ch-local handed over to, else drained and started again, its sessions asked to resume. A client's own restart only attaches to the shared runtime again. With no shared runtime running, it says to restart the client |
 | `ch-local session [--home <abs>]` | what a client's entry runs: the shared runtime through the installed shim, or else `start --stdio` (below) |
 | `ch-local start --stdio [options]` | a session's own runtime: the installed runtime over stdio, in one per-user store under `<home>/store`, the sandbox enforced (on Windows too, with a runtime that has [countinghouse#195](https://github.com/mchen6/countinghouse/issues/195); with an older one, `audit`, said, until `ch-local upgrade`), no port. It loads each installed module that is on, allowed by the operator's ceiling, at its pins and with its credential in ch-local's store (never the environment), and your own modules under `enforce`; each one it doesn't load is said, with why. Each module's credential goes in a slot of its own, for its declared address only, and start names the variable it sends, never the value. Only `--moduleSandbox enforce` or `audit` (to diagnose: under audit, countinghouse logs what a pack reads and refuses its file writes outside its own area; it does not stop a module that starts a process, a thread or native code: enforce refuses those; start says so) may be passed; every other option is refused. What one start writes is in `<home>/run/<host>-<pid>-<random>/`, removed when it ends |
-| `ch-local rollback [--yes]` | returns, in one step, to the release the last install replaced, which install keeps in `<home>/previous`: the runtime, packs and parts only; caches, usage records, settings, the identity secret and client entries are untouched. Running it again returns to the newer release. A pack the older release lacks stays recorded but is not loaded, and `status` says it needs the newer release. Undoing a release marked as a security fix names it, says what it fixed and asks, and without a terminal needs `--yes`. If one pack got worse, `remove-pack` it on the current release instead |
+| `ch-local rollback` | returns, in one step, to the release the last install replaced, which install keeps in `<home>/previous`: the runtime, packs and parts only; caches, usage records, settings, the identity secret and client entries are untouched. Running it again returns to the newer release. A pack the older release lacks stays recorded but is not loaded, and `status` says it needs the newer release. Undoing a release marked as a security fix names it, says what it fixed and asks, at a terminal. If one pack got worse, `remove-pack` it on the current release instead |
 | `ch-local credentials [list \| add <module> [--to <origin>] \| remove <module>]` | a module's key, in ch-local's store: `add` asks for it at a terminal without showing it, after saying where it will be sent (for GitHub it can offer your `gh` login); with `--to <origin>` it reads the key from stdin, and the origin must be the one the module declares. `list` shows each variable, its origin and its source, never a value; `remove` deletes one. A running shared runtime restarts to use the change |
 | `ch-local settings [get \| set <name> <value> \| reset]` | ch-local's settings; `settings modules [<module>]`, `settings set <module>.<setting> [<value>]` and `settings reset <module>[.<setting>]` for each module's own. A loosening is confirmed at a terminal, and every change is written to `<home>/history.jsonl` |
 | `ch-local add-module <dir>` | adds a module of your own, after showing what it declares and the modules it calls and asking at a terminal; copied into the home under its code's hash |
 | `ch-local remove-module <name>` | removes one of your own modules; its data and its key are kept |
 | `ch-local upgrade --check` | shows what `upgrade` would show up to its question, then the line to run in your own terminal; it asks nothing, installs nothing and needs no terminal |
-| `ch-local upgrade [--auto on\|off]` | shows installed and available versions from the npm registry (ch-local's only network call besides install and the opt-in automatic check; a running module reaches its own declared server), the release's security marking and its own change notes, and asks once. A release is installed as one: every installed pack it lists moves to its pins, whichever way each module's version moves, with no version asked; it shows each module that moves (saying when one moves back), each it no longer lists, and what it adds, judged against the modules this home has installed. `--auto` stores the opt-in automatic-upgrade setting, off by default |
+| `ch-local upgrade [--yes \| --auto on\|off]` | shows installed and available versions from the npm registry (ch-local's only network call besides install and the automatic check, on by default once told; a running module reaches its own declared server), the release's security marking and its own change notes, and asks once. A release is installed as one: every installed pack it lists moves to its pins, whichever way each module's version moves, with no version asked; it shows each module that moves (saying when one moves back), each it no longer lists, and what it adds, judged against the modules this home has installed. `--auto` stores the automatic-upgrade setting, on by default once told (unset, they run from the check after one notice) |
+
+Some changes weaken what protects you: loosening a guarding setting,
+resetting settings to looser defaults, rolling back past a security fix,
+and uninstalling. ch-local asks for these at a terminal rather than in your
+conversation with the agent, so an agent doesn't make them by accident. If
+you'd rather confirm them in your conversation with the agent (which lets
+an agent make them for you), `ch-local settings set confirmAtTerminal off`
+(asked at a terminal); `ch-local settings set confirmAtTerminal on` turns
+it back from anywhere. An upgrade to a newer version that isn't marked as
+breaking and adds no modules needs no terminal: `ch-local upgrade --yes`
+confirms it.
 
 A module that calls a module of another pack needs that pack installed
 first. `install` and `add-pack` check each module against this release's
@@ -134,6 +145,10 @@ holds, so a call into a pack not installed is refused, naming the pack to
 install first; a module of a withdrawn or held pack does not count. Two
 packs whose modules call each other cannot be installed in release 1 (each
 needs the other first). No pack in this release calls outside itself.
+
+## Troubleshooting
+
+If a request answers "Device is not responding", it ran past its time limit (`ch-local settings get` lists it as requestTimeout, in milliseconds), which a first look at a large CI run can do. Ask again, or raise the limit (up to 120 seconds), for example `ch-local settings set requestTimeout 90s`, and answer y when it asks to confirm; if your client has its own limit for a tool call, that one applies too.
 
 ## Verify it yourself
 

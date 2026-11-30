@@ -15,7 +15,7 @@ require('./tmp-dirs');
 // handoff is test/daemon-upgrade.test.js's). It must keep every data file
 // byte for byte, read the home as the older release read it, and start: the
 // pack's tool answers with the setting the older release stored. Then
-// `ch-local rollback --yes`: the older launcher is current again, the data
+// `ch-local rollback`: the older launcher is current again, the data
 // files are as they were, and it starts.
 //
 // The older formats themselves, on every run and offline, are
@@ -97,7 +97,7 @@ for (const {commit, own} of FROM) {
         started(upgraded, 'started after the upgrade, with the setting the older release stored');
 
         // the rollback, by this tree's own command, as a user runs it
-        h.run(process.execPath, [path.join(home, 'bin', 'ch-local.js'), 'rollback', '--yes'], {env, timeout: 300000});
+        h.run(process.execPath, [path.join(home, 'bin', 'ch-local.js'), 'rollback'], {env, timeout: 300000});
         assert.strictEqual(h.launcherVersion(home), relOld.version, 'the older release is the launcher again');
         // (every data file as it was, but the upgrade check's record: rollback
         // says there that the release it left is declined, so an automatic

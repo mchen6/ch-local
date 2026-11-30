@@ -9,8 +9,9 @@
 //! then opened with O_NOFOLLOW, then fstat'ed on the open descriptor, and
 //! both stats must name the same file (device and inode): what was checked
 //! is what is read. Windows: countinghouse's lib/win-acl.js privateProblem
-//! rule (private_problem, in safe code, tested everywhere), on the owner and
-//! DACL read from the open handle through win_ffi; reparse points refused.
+//! rule (private_problem, in safe code, tested everywhere; a directory's
+//! with its directory option), on the owner and DACL read from the open
+//! handle through win_ffi; reparse points refused.
 
 use std::fmt;
 use std::io::Read;
@@ -178,6 +179,10 @@ pub fn read_private_in(dir: &Path, name: &str, max: usize) -> Result<Vec<u8>, Tr
         let fd = posix::open_dir(dir)?;
         posix::open_in(&fd, name, &shown)?
     };
+    // (Windows: what is read is checked, the folder and then the file, each through its own handle, owner and
+    // every rule; not the folder's parent, whose check is the runtime's: it makes things there, which would take
+    // the parent's inherit-only rules, while a reader meets only what is already made, and a folder or file
+    // swapped in through the parent is owned by whoever made it, which the owner rule refuses)
     #[cfg(windows)]
     let file = {
         windows::check_dir(dir)?;
@@ -207,6 +212,8 @@ fn read_bounded(file: std::fs::File, path: &Path, max: usize) -> Result<Vec<u8>,
 /// SYSTEM (S-1-5-18) and Administrators (S-1-5-32-544), as SID bytes.
 pub const SYSTEM: &[u8] = &[1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0];
 pub const ADMINISTRATORS: &[u8] = &[1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 0x20, 2, 0, 0];
+/// CREATOR OWNER (S-1-3-0), never CREATOR GROUP (S-1-3-1).
+pub const CREATOR_OWNER: &[u8] = &[1, 1, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0];
 /// What an allow ACE may grant someone else without letting them read or
 /// change the file: SYNCHRONIZE, READ_CONTROL, FILE_READ_ATTRIBUTES.
 pub const HARMLESS: u32 = 0x10_0000 | 0x2_0000 | 0x80;
@@ -229,15 +236,31 @@ pub struct Ace<'a> {
     pub sid: &'a [u8],
     pub allow: bool,
     pub inherit_only: bool,
+    /// OI or CI set: it flows into what is made in the folder; an
+    /// inherit-only rule with neither is inert (.NET drops it)
+    pub inherits: bool,
     pub mask: u32,
 }
 
-/// countinghouse's lib/win-acl.js privateProblem, exactly: the owner must be
-/// this user, SYSTEM or Administrators; every ACE a plain allow or deny
-/// (`other_aces` otherwise, or for one unreadable); deny and inherit-only
-/// ACEs skipped; an allow ACE for anyone else may grant nothing beyond
-/// HARMLESS. -> a problem, or None.
-pub fn private_problem(what: &str, user: &[u8], owner: &[u8], aces: &[Ace<'_>], other_aces: bool) -> Option<String> {
+/// ch-local's lib/win-acl.js privateProblem (and the plugin's copy of it),
+/// exactly, as the shared vectors pin (test/fixtures/win-acl-vectors.json;
+/// countinghouse's own copy has yet to take the inherits rule and the NULL
+/// DACL reading): the owner must be this user, SYSTEM or Administrators; every ACE a plain allow or deny (`other_aces`
+/// otherwise, or for one unreadable); deny ACEs skipped; an allow ACE for
+/// anyone else may grant nothing beyond HARMLESS. `dir`: the ACL is a
+/// directory's, whose inherit-only allow ACEs are read too: they flow into
+/// the files made there, so one granting anyone else more than HARMLESS fails
+/// (CREATOR OWNER's is admitted: it grants only to whoever makes a child
+/// there). A file's inherit-only ACEs are skipped, and so is a folder's that
+/// inherits into nothing (IO without OI or CI). -> a problem, or None.
+pub fn private_problem(
+    what: &str,
+    user: &[u8],
+    owner: &[u8],
+    aces: &[Ace<'_>],
+    other_aces: bool,
+    dir: bool,
+) -> Option<String> {
     if other_aces {
         return Some(format!(
             "{what} has an access rule other than a plain allow or deny, or its rules could not all be read"
@@ -248,7 +271,20 @@ pub fn private_problem(what: &str, user: &[u8], owner: &[u8], aces: &[Ace<'_>], 
         return Some(format!("{what} is owned by {}, not this user, Administrators or SYSTEM", sid_string(owner)));
     }
     for a in aces {
-        if !a.allow || a.inherit_only {
+        if !a.allow {
+            continue;
+        }
+        if a.inherit_only {
+            // (inherit-only and inheriting into nothing: inert, skipped, as .NET and win-acl.js read it)
+            if !a.inherits {
+                continue;
+            }
+            if dir && a.sid != CREATOR_OWNER && !own(a.sid) && a.mask & !HARMLESS != 0 {
+                return Some(format!(
+                    "{what} has an inherit-only rule for {}, which the files made in it would take",
+                    sid_string(a.sid)
+                ));
+            }
             continue;
         }
         if !own(a.sid) && a.mask & !HARMLESS != 0 {
@@ -290,9 +326,15 @@ mod windows {
         let aces: Vec<Ace<'_>> = acl
             .rules
             .iter()
-            .map(|r| Ace { sid: &r.sid, allow: r.allow, inherit_only: r.inherit_only, mask: r.mask })
+            .map(|r| Ace {
+                sid: &r.sid,
+                allow: r.allow,
+                inherit_only: r.inherit_only,
+                inherits: r.inherits,
+                mask: r.mask,
+            })
             .collect();
-        match private_problem("it", &user, &acl.owner, &aces, acl.other_aces) {
+        match private_problem("it", &user, &acl.owner, &aces, acl.other_aces, dir) {
             Some(p) => Err(refuse(path, p.trim_start_matches("it ").to_string())),
             None => Ok(()),
         }
@@ -331,7 +373,7 @@ mod windows {
 }
 
 #[cfg(test)]
-mod rule_tests {
+pub(crate) mod rule_tests {
     use super::*;
 
     const ME: &[u8] = &[1, 5, 0, 0, 0, 0, 0, 5, 21, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 0xe9, 3, 0, 0];
@@ -339,7 +381,7 @@ mod rule_tests {
     const EVERYONE: &[u8] = &[1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0];
 
     fn allow(sid: &[u8], mask: u32) -> Ace<'_> {
-        Ace { sid, allow: true, inherit_only: false, mask }
+        Ace { sid, allow: true, inherit_only: false, inherits: false, mask }
     }
 
     #[test]
@@ -353,40 +395,205 @@ mod rule_tests {
     fn private_problem_s_rule() {
         let full = 0x1f_01ff;
         assert_eq!(
-            private_problem("f", ME, ME, &[allow(ME, full), allow(SYSTEM, full), allow(ADMINISTRATORS, full)], false),
+            private_problem(
+                "f",
+                ME,
+                ME,
+                &[allow(ME, full), allow(SYSTEM, full), allow(ADMINISTRATORS, full)],
+                false,
+                false
+            ),
             None
         );
-        assert_eq!(private_problem("f", ME, SYSTEM, &[allow(ME, full)], false), None, "SYSTEM may own it");
+        assert_eq!(private_problem("f", ME, SYSTEM, &[allow(ME, full)], false, false), None, "SYSTEM may own it");
         assert_eq!(
-            private_problem("f", ME, ME, &[allow(ME, full), allow(EVERYONE, HARMLESS)], false),
+            private_problem("f", ME, ME, &[allow(ME, full), allow(EVERYONE, HARMLESS)], false, false),
             None,
             "harmless rights only"
         );
         assert!(
-            private_problem("f", ME, OTHER, &[allow(ME, full)], false)
+            private_problem("f", ME, OTHER, &[allow(ME, full)], false, false)
                 .unwrap()
                 .contains("owned by S-1-5-21-1-2-3-1002")
         );
         assert!(
-            private_problem("f", ME, ME, &[allow(EVERYONE, 0x1)], false).unwrap().contains("accessible by S-1-1-0")
+            private_problem("f", ME, ME, &[allow(EVERYONE, 0x1)], false, false)
+                .unwrap()
+                .contains("accessible by S-1-1-0")
         );
         assert_eq!(
             private_problem(
                 "f",
                 ME,
                 ME,
-                &[Ace { sid: EVERYONE, allow: false, inherit_only: false, mask: full }],
+                &[Ace { sid: EVERYONE, allow: false, inherit_only: false, inherits: false, mask: full }],
+                false,
                 false
             ),
             None,
             "a deny is skipped"
         );
         assert_eq!(
-            private_problem("f", ME, ME, &[Ace { sid: EVERYONE, allow: true, inherit_only: true, mask: full }], false),
+            private_problem(
+                "f",
+                ME,
+                ME,
+                &[Ace { sid: EVERYONE, allow: true, inherit_only: true, inherits: true, mask: full }],
+                false,
+                false
+            ),
             None,
             "inherit-only is skipped"
         );
-        assert!(private_problem("f", ME, ME, &[], true).unwrap().contains("other than a plain allow or deny"));
+        assert!(private_problem("f", ME, ME, &[], true, false).unwrap().contains("other than a plain allow or deny"));
+    }
+
+    // Users (S-1-5-32-545), as SID bytes
+    const USERS: &[u8] = &[1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 0x21, 2, 0, 0];
+
+    fn inherit_only(sid: &[u8], mask: u32) -> Ace<'_> {
+        Ace { sid, allow: true, inherit_only: true, inherits: true, mask }
+    }
+
+    #[test]
+    fn an_inherit_only_rule_that_inherits_into_nothing_is_inert() {
+        let full = 0x1f01ff;
+        let inert = Ace { sid: USERS, allow: true, inherit_only: true, inherits: false, mask: full };
+        assert_eq!(private_problem("d", ME, ME, &[allow(ME, full), allow(SYSTEM, full), inert], false, true), None);
+    }
+
+    #[test]
+    fn a_directory_s_inherit_only_allow_rules_are_read_as_win_acl_reads_them() {
+        let full = 0x1f_01ff;
+        let write_data = 0x2;
+        let with = |a: Ace<'static>| vec![allow(ME, full), allow(SYSTEM, full), a];
+        // (the repro: a run\daemon folder carrying an inherit-only Allow of write data for Users)
+        assert_eq!(
+            private_problem("d", ME, ME, &with(inherit_only(USERS, write_data)), false, true).as_deref(),
+            Some("d has an inherit-only rule for S-1-5-32-545, which the files made in it would take")
+        );
+        assert!(private_problem("d", ME, ME, &with(inherit_only(EVERYONE, full)), false, true).is_some());
+        assert_eq!(
+            private_problem("d", ME, ME, &with(inherit_only(CREATOR_OWNER, full)), false, true),
+            None,
+            "CREATOR OWNER's is admitted"
+        );
+        // (CREATOR GROUP, S-1-3-1: it becomes a grant to the creator's primary group, so never admitted)
+        assert!(
+            private_problem("d", ME, ME, &with(inherit_only(&[1, 1, 0, 0, 0, 0, 0, 3, 1, 0, 0, 0], full)), false, true)
+                .unwrap()
+                .contains("inherit-only rule for S-1-3-1")
+        );
+        assert_eq!(private_problem("d", ME, ME, &with(inherit_only(ME, full)), false, true), None, "this user's own");
+        assert_eq!(
+            private_problem("d", ME, ME, &with(inherit_only(ADMINISTRATORS, full)), false, true),
+            None,
+            "Administrators'"
+        );
+        assert_eq!(
+            private_problem("d", ME, ME, &with(inherit_only(USERS, HARMLESS)), false, true),
+            None,
+            "harmless rights only"
+        );
+        assert_eq!(
+            private_problem(
+                "d",
+                ME,
+                ME,
+                &with(Ace { sid: USERS, allow: false, inherit_only: true, inherits: true, mask: full }),
+                false,
+                true
+            ),
+            None,
+            "an inherit-only deny is skipped"
+        );
+        assert_eq!(
+            private_problem("f", ME, ME, &with(inherit_only(USERS, write_data)), false, false),
+            None,
+            "a file's inherit-only rules are skipped, as before"
+        );
+    }
+
+    // The shared vectors (test/fixtures/win-acl-vectors.json, which win-acl.js's
+    // test reads too): every rule case, its exact problem or none.
+    fn sid_of(s: &str) -> Vec<u8> {
+        let parts: Vec<&str> = s.split('-').collect();
+        assert!(parts.len() >= 3 && parts[0] == "S" && parts[1] == "1", "{s}");
+        let auth: u64 = parts[2].parse().unwrap();
+        let subs: Vec<u32> = parts[3..].iter().map(|x| x.parse().unwrap()).collect();
+        let mut b = vec![1u8, u8::try_from(subs.len()).unwrap()];
+        b.extend_from_slice(&auth.to_be_bytes()[2..]);
+        for x in subs {
+            b.extend_from_slice(&x.to_le_bytes());
+        }
+        b
+    }
+
+    #[test]
+    fn the_shared_vectors_rule_cases() {
+        let v: serde_json::Value =
+            serde_json::from_str(include_str!("../../test/fixtures/win-acl-vectors.json")).unwrap();
+        let user = sid_of(v["user"].as_str().unwrap());
+        assert_eq!(user, ME);
+        let cases = v["rule"].as_array().unwrap();
+        assert_eq!(cases.len(), 27);
+        for c in cases {
+            let name = c["name"].as_str().unwrap();
+            let expect = expect_of(c);
+            let owner = sid_of(c["owner"].as_str().unwrap());
+            let given = c["aces"].as_array().unwrap();
+            let sids: Vec<Vec<u8>> = given.iter().map(|a| sid_of(a["sid"].as_str().unwrap())).collect();
+            let mut other = c["otherAces"].as_bool().unwrap();
+            let mut aces = Vec::new();
+            for (a, sid) in given.iter().zip(&sids) {
+                let t = a["type"].as_str().unwrap();
+                if t != "A" && t != "D" {
+                    other = true;
+                    continue;
+                }
+                let flags: Vec<&str> = a["flags"].as_str().unwrap().split_whitespace().collect();
+                // ("?": an inheritance the reader did not give -- taken as
+                // inheriting, as win-acl.js takes it; the shim always reads one)
+                let inherits = flags.contains(&"?") || flags.contains(&"OI") || flags.contains(&"CI");
+                let mask = u32::try_from(a["mask"].as_u64().unwrap()).unwrap();
+                aces.push(Ace {
+                    sid: sid.as_slice(),
+                    allow: t == "A",
+                    inherit_only: flags.contains(&"IO"),
+                    inherits,
+                    mask,
+                });
+            }
+            let got = private_problem("X", &user, &owner, &aces, other, c["dir"].as_bool().unwrap());
+            assert_eq!(got.as_deref(), expect, "{name}");
+        }
+    }
+
+    // A vector's "expect" is required, a problem's words or null (private): a
+    // case without it, or with anything else there, is a mistake in the table,
+    // never "no problem"
+    pub(crate) fn expect_of(c: &serde_json::Value) -> Option<&str> {
+        match c.get("expect") {
+            Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::String(s)) => Some(s.as_str()),
+            _ => panic!("a vector without \"expect\" (a string or null): {c}"),
+        }
+    }
+
+    #[test]
+    fn a_vector_without_expect_is_refused() {
+        assert_eq!(expect_of(&serde_json::json!({"expect": null})), None);
+        assert_eq!(
+            expect_of(&serde_json::json!({"expect": "is accessible by S-1-1-0"})),
+            Some("is accessible by S-1-1-0")
+        );
+        for bad in [
+            serde_json::json!({"name": "x"}),
+            serde_json::json!({"expected": null}),
+            serde_json::json!({"expect": false}),
+        ] {
+            assert!(std::panic::catch_unwind(|| expect_of(&bad)).is_err(), "{bad}");
+        }
     }
 }
 

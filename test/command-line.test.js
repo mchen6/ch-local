@@ -221,9 +221,13 @@ test('every ch-local command a hint prints parses as the command line takes it',
   assert.deepStrictEqual(unread, [], 'every chLocal call is read');
   assert.deepStrictEqual(bad, [], `hints that do not parse:\n${bad.join('\n')}`);
   // and the parser refuses what it should (the pin is not vacuous)
-  for (const argv of [['install', 'extra'], ['nope'], ['status', 'x'], ['credentials', 'add']]) {
+  for (const argv of [['install', 'extra'], ['nope'], ['status', 'x'], ['credentials', 'add'],
+    // (--yes confirms installing a newer version: never with --check, --auto or --apply-auto)
+    ['upgrade', '--yes', '--check'], ['upgrade', '--yes', '--apply-auto'], ['upgrade', '--yes', '--auto', 'on']]) {
     assert.strictEqual(parseCommand(argv), null, argv.join(' '));
   }
+  assert.strictEqual(parseCommand(['upgrade', '--yes']).yes, true);
+  assert.strictEqual(parseCommand(['upgrade']).yes, false);
 });
 
 // the final pass's ch-local part, A11: before any install nothing puts

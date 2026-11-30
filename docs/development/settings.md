@@ -90,7 +90,9 @@ A reset is recorded as `{"setting": "*", "change": "reset"}`.
 More lines, from countinghouse part 3 (guarding settings by conversation):
 
 - `confirmed: "cli"` on a loosening made at a terminal, after the user
-  answered yes. (Conversation's own confirmation is recorded by the runtime.)
+  answered yes; `confirmed: "conversation"` on one made without a terminal
+  while `confirmAtTerminal` is off (below). (The settings tool's own
+  confirmation is recorded by the runtime.)
 - `{"setting", "change": "not made", "problem"}` when the file could not be
   written after the change's line was appended: the change before it, for
   that setting, did not happen.
@@ -104,9 +106,11 @@ More lines, from countinghouse part 3 (guarding settings by conversation):
   written: that change did not happen.
 - `{"by": "start", "setting", "old", "new", "change": "changed outside
   ch-local"}`: see below.
+- `{"by": "start", "setting", "old", "new", "change": "not made, or changed
+  back outside ch-local"}`: see below.
 
-A line with `new` and a `change` label other than `changed outside ch-local`
-or `all sessions` (such as a change for this start only, a session's own
+A line with `new` and a `change` label other than `changed outside ch-local`,
+`not made, or changed back outside ch-local` or `all sessions` (such as a change for this start only, a session's own
 value, or a change for all sessions until the runtime restarts) does not
 change what the file is expected to hold.
 
@@ -120,7 +124,9 @@ at once. A loosening is:
    cannot be trusted;
 2. asked at the terminal: `Loosen <name> from <old> to <new>? ... [y/N]`.
    Only `y` or `yes` makes it. There is no `--yes`. Without a terminal (stdin
-   is not a TTY) it is refused. This stops accidents; an agent with a shell
+   is not a TTY) it is refused, unless the user turned `confirmAtTerminal`
+   off (below): then the client's own approval of the command is the yes,
+   and nothing is asked. This stops accidents; an agent with a shell
    answers through its client's own command approval, which is the user's;
 3. made under the lock, only if the setting still holds the value it had
    when the user was asked.
@@ -136,6 +142,41 @@ kept. Each is checked against the
 ceiling, then one question at the terminal lists them all. A reset that only
 tightens is made at once. A settings file that is not valid is reset only at
 a terminal: what it held cannot be known.
+
+## Where a change is confirmed
+
+One rule, `lib/confirm-rule.js` `confirmBy(op, {settings, setting, next})`,
+says where each gate's change is confirmed: `terminal` or `conversation`.
+
+| Change | `confirmAtTerminal` on (default) | off |
+|---|---|---|
+| upgrade to a newer version (semver precedence, after provenance) that nothing holds back (`heldBack`: not a major, not a 0.x minor or 0.0.x patch, adds nothing, no identity change) | conversation: `upgrade --yes`, or the question at a terminal | the same |
+| upgrade to a newer version held back | terminal | conversation |
+| upgrade to any other version | terminal | conversation |
+| a loosening setting, a loosening reset | terminal | conversation |
+| rollback past a security fix | terminal | conversation |
+| uninstall | terminal | conversation |
+
+- `--yes` is taken by `upgrade` only for a newer version; it never covers
+  another change in the same run. `rollback` takes no `--yes`: it only ever
+  answered the security-fix question.
+- With `confirmAtTerminal` off, a newer version outside a terminal needs no
+  `--yes` either: the client's approval of the command is the yes, as for
+  every other change the setting moves.
+- Turning `confirmAtTerminal` off is a loosening judged before it applies:
+  always at a terminal, and bound by the ceiling. Turning it on is a
+  tightening, refused nowhere.
+- `off` counts only as the history records it (`settingsAt`): a
+  `settings.json` edited by hand to off, which start only reports, leaves
+  every gate at a terminal, as does an operator's ceiling that forbids it (or
+  can't be trusted), read at each gate. The ceiling key that does this today
+  is `"conversation": false` (it forbids conversational loosening entirely);
+  countinghouse's ceiling doesn't accept `confirmAtTerminal` in `forbid` yet.
+  `uninstall --keep-data` keeps `settings.json` and `history.jsonl`, so a
+  counted off stays counted across a reinstall. An unknown change or settings that
+  can't be read: a terminal. This stops accidents, and an edited file
+  passing as the user's choice; it is no barrier to a shell that can write
+  any file in the home.
 
 ## The operator's ceiling
 
@@ -176,7 +217,23 @@ runtime with #195 runs enforce on Windows as everywhere (lib/sandbox-support.js)
 Each `start` replays the history to the last value recorded for each
 setting and compares `settings.json` with it, under the lock. Each
 difference is said on stderr and recorded as `changed outside ch-local`, once.
-The file is the user's: the edit still applies, unless it is a loosening the
+One whose file holds exactly the value from before the setting's last change
+(ch-local's own, or the settings tool's `all sessions`) is said instead as
+`<setting> is <value>; the change to <new> at <time> may not have been made.
+To set it, run \`ch-local settings set ...\`.` and recorded as `not made, or
+changed back outside ch-local`: a change whose write and whose `not made`
+line both failed leaves the file just so, as a hand edit back to that value
+does, and the history cannot tell the two apart. `<time>` is the line's, in
+local time. A removal's line (a leftover `pack.*`, a module value's reset) is
+written before the file too, and is said as `<setting> is still <value>; its
+removal at <time>, with the change to <parent setting>, may not have been
+made. Setting <parent setting> again removes it too.`: a leftover `pack.*` is
+removed with its `enabled.*` turned on, and turning that on again removes it,
+whatever it holds. A module value's reset is said as `<setting> is still
+<value>; its reset at <time> may not have been made. To reset it, run
+\`ch-local settings reset <setting>\`.`: while the file still holds the
+value, that command removes it. The client is told the second
+sentence too when both fit its notice. The file is the user's: the edit still applies, unless it is a loosening the
 ceiling forbids, which is said and recorded at every start and not applied.
 A settings lock held by another writer, or kept fresh on purpose, never
 turns the checks off: a loosening the history has not recorded is not

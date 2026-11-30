@@ -1,5 +1,6 @@
 'use strict';
 require('./tmp-dirs');
+const {readAs} = require('./win-acl-reader');
 // `ch-local session` (lib/session.js): every client entry's one decision
 // between the shared runtime's shim and the session's own runtime, made in
 // the home's code at each start (the reviewer's high on #120, 1 (a)).
@@ -455,7 +456,7 @@ test('Windows: session reads its home\'s ACL once for its owner and its DACL che
   // (no shim: the C probe is built on POSIX only, and this is a home check)
   const h = home({placed: false});
   const ME = 'S-1-5-21-1-2-3-1001';
-  const OPEN = {user: ME, owner: ME, otherAces: false, rules: [{sid: 'S-1-1-0', rights: 1245631, type: 'Allow', inheritOnly: false}]};
+  const OPEN = {user: ME, owner: ME, otherAces: false, reader: 'directory', rules: [{sid: 'S-1-1-0', rights: 1245631, type: 'Allow', inheritOnly: false}]};
   let reads = 0;
   const said = [];
   const io = {env: {}, homedir: os.homedir, platform: 'win32', winAcl: {fileAcl: () => { reads++; return OPEN; }}, stderr: {write: (s) => said.push(s)}, stdout: {write: () => true}};
@@ -478,7 +479,7 @@ test('A2: the session\'s ACL object carries win-acl\'s checks whatever io gives;
   const me = 'S-1-5-21-1-2-3-1001';
   const PRIVATE = {user: me, owner: me, otherAces: false, rules: [{sid: me, rights: 2032127, type: 'Allow', inheritOnly: false}, {sid: 'S-1-5-18', rights: 2032127, type: 'Allow', inheritOnly: false}]};
   let read = 0;
-  const acl = sessionAcl({platform: 'win32', winAcl: {fileAcl: () => { read += 1; return PRIVATE; }}}, layout({COUNTINGHOUSE_HOME: h}, os.homedir));
+  const acl = sessionAcl({platform: 'win32', winAcl: {fileAcl: (p) => { read += 1; return readAs(p, PRIVATE); }}}, layout({COUNTINGHOUSE_HOME: h}, os.homedir));
   assert.strictEqual(typeof acl.privateProblem, 'function', 'win-acl\'s own check');
   const here = require('../lib/shim-binary').installedShim(h, {platform: 'win32', acl});
   assert.deepStrictEqual(here, {file: path.join(h, 'shim', 'ch-shim.exe')});

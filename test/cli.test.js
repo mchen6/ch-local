@@ -100,14 +100,23 @@ test('the usage says what install with no --pack does, and what it never does', 
 // The real io's question (bin/ch-local.js realIo.ask): the answer is resolved
 // before readline closes, since close() fires the 'close' listener at once.
 // Every yes/no answer was read as empty, on a terminal and over a pipe alike.
-test('a yes answered on stdin reaches the command: uninstall over a pipe removes the home', () => {
+test('a yes answered on stdin reaches the asker: realIo.ask resolves the line read', () => {
+  const r = spawnSync(process.execPath, ['-e', `require(${JSON.stringify(BIN)}).realIo().ask('Go? ').then((a) => process.stdout.write(JSON.stringify(a)))`],
+    {encoding: 'utf8', input: 'yes\n'});
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(r.stdout, '"yes"');
+});
+
+// uninstall is confirmed at a terminal (lib/confirm-rule.js): a yes piped in removes nothing
+test('uninstall over a pipe is refused, a piped yes notwithstanding: exit 2, the home kept', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-local-ask-'));
   fs.mkdirSync(path.join(home, 'bin'));
   fs.writeFileSync(path.join(home, 'settings.json'), '{}');
   const r = spawnSync(process.execPath, [BIN, 'uninstall'], {encoding: 'utf8', input: 'yes\n', env: {...process.env, COUNTINGHOUSE_HOME: home}});
   try {
-    assert.strictEqual(r.status, 0, r.stdout + r.stderr);
-    assert.ok(!fs.existsSync(home), 'removed on yes');
+    assert.strictEqual(r.status, 2, r.stdout + r.stderr);
+    assert.match(r.stdout + r.stderr, /uninstall is confirmed at a terminal: run .*uninstall in one; nothing was removed/);
+    assert.ok(fs.existsSync(path.join(home, 'bin')), 'kept');
   } finally {
     fs.rmSync(home, {recursive: true, force: true});
   }
@@ -207,7 +216,7 @@ test('a command acting on a home another user could change refuses it, exit 2, n
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-local-open-'));
   fs.chmodSync(home, 0o777);
   try {
-    for (const args of [['status'], ['rollback', '--yes'], ['settings', 'set', 'requestTimeout', '30000'], ['credentials', 'list'], ['uninstall'], ['upgrade', '--check'], ['remove-pack', 'x']]) {
+    for (const args of [['status'], ['rollback'], ['settings', 'set', 'requestTimeout', '30000'], ['credentials', 'list'], ['uninstall'], ['upgrade', '--check'], ['remove-pack', 'x']]) {
       const r = run(args, {COUNTINGHOUSE_HOME: home});
       assert.strictEqual(r.status, 2, `${args.join(' ')}: ${r.stderr}`);
       assert.match(r.stderr, /so another user could change what runs from it/, args.join(' '));
