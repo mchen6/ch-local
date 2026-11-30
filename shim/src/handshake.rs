@@ -14,7 +14,9 @@ use crate::mac;
 use crate::secret::Secret;
 
 /// The protocol this shim speaks: HELLO's `protocol`, and `p` in both MACs.
-pub const PROTOCOL: u8 = 1;
+/// 2: the runtime replaces the records whole (control `replace`; no `forget`), and the shim replays after every settle,
+/// an empty list when it holds none.
+pub const PROTOCOL: u8 = 2;
 
 /// Before WELCOME no M frame may arrive; read_frame refuses one anyway.
 const PRE_WELCOME: Caps = Caps { message: 0 };
