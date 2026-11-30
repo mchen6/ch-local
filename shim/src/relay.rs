@@ -257,6 +257,9 @@ pub struct Relay {
     /// runtime is unreachable (its held requests answered) instead of
     /// retried every deadline for ever.
     settle_losses: u32,
+    /// The reason last said on stderr for being unreachable, until an attach: a background retry that fails the same way
+    /// says nothing again (an older runtime refusing for hours would fill the client's log otherwise)
+    said_unreachable: Option<String>,
     /// What each request of a refused session is answered with: the
     /// cant-fall-back answer, or, for a lost tightening, its own.
     refused_with: fn(&[u8]) -> Vec<u8>,
@@ -386,6 +389,7 @@ impl Relay {
             child_queue: std::collections::VecDeque::new(),
             stdout_gone: false,
             settle_losses: 0,
+            said_unreachable: None,
             refused_with: answer::cant_fall_back,
             give_up: None,
         }
@@ -463,6 +467,10 @@ impl Relay {
             Ev::Stdin(lines::Read::Chunk(_)) => {}
             Ev::Attached(Ok(a)) => return self.attached(a),
             Ev::Attached(Err(AttachError::SharedFailed(r))) => return self.shared_failed(r),
+            // (said by its own reason, the constant the answers test for, never by how the error displays)
+            Ev::Attached(Err(AttachError::DifferentReleases)) => {
+                return self.unreachable_or_end(crate::attach::UNPROVEN_PROTOCOL.to_string());
+            }
             Ev::Attached(Err(e)) => return self.unreachable_or_end(e.to_string()),
             Ev::Retry => {
                 if matches!(self.state, State::Unreachable(_)) {
@@ -766,6 +774,7 @@ impl Relay {
         }
         self.generation += 1;
         self.retries = 0;
+        self.said_unreachable = None;
         self.to_runtime = a.welcome.to_runtime;
         self.limit.set((a.welcome.to_runtime.message as usize).saturating_sub(4096));
         self.resume = Some(a.welcome.resume_token.clone());
@@ -888,7 +897,8 @@ impl Relay {
                 self.state = State::Live;
                 self.settle_losses = 0;
                 // the records go back first, on every settled connection
-                // while any are held, a new session or a resumed one: the
+                // (protocol 2: an empty list when none are held), a new
+                // session or a resumed one: the
                 // runtime takes a replay only once settled, and a session
                 // lost after its settle (announced, so resumed) may never
                 // have read the one sent before. The runtime applies an
@@ -1144,7 +1154,8 @@ impl Relay {
         if matches!(self.state, State::Closing(_)) {
             return;
         }
-        if !matches!(self.state, State::Unreachable(_)) {
+        if !matches!(self.state, State::Unreachable(_)) && self.said_unreachable.as_deref() != Some(why.as_str()) {
+            self.said_unreachable = Some(why.clone());
             if why == crate::attach::UNPROVEN_PROTOCOL {
                 let root = self.setup.home.root();
                 let line =

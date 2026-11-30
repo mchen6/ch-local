@@ -107,6 +107,8 @@ enum Next {
     Poll(String),
     /// Wait 100 ms to 2 s, then try again.
     Later(String),
+    /// A peer that proved nothing refused the protocol: as Later, and the budget's end is said as different releases
+    Unproven,
     Stop(String),
     /// A fresh, valid failed.json.
     Failed(crate::failed::Reason),
@@ -200,6 +202,9 @@ fn attach_until(
     let mut resume = resume.map(String::from);
     let mut spawned: Option<daemon::Started> = None;
     let mut last = String::from("not tried");
+    // (an unproven protocol refusal met in this budget: its end is said as different releases, whatever a later try met --
+    // a runtime restarting, the socket gone -- never the generic "no answer")
+    let mut unproven = false;
     while Instant::now() < deadline {
         let tried = try_once(home, resume.as_deref(), deadline, &mut spawned);
         if let (Some(child), Some(c)) = (spawned.as_ref(), cold) {
@@ -240,6 +245,11 @@ fn attach_until(
                 last = why;
                 pause(jitter());
             }
+            Err(Next::Unproven) => {
+                unproven = true;
+                last = UNPROVEN_PROTOCOL.into();
+                pause(jitter());
+            }
         }
     }
     if let Some(r) = failed_at_the_end(home, spawned.is_some()) {
@@ -251,8 +261,8 @@ fn attach_until(
     } else {
         budget.as_secs()
     };
-    // (the last reason an unproven protocol refusal: said as different releases, still retried by the relay)
-    if last == UNPROVEN_PROTOCOL {
+    // (said as different releases, still retried by the relay)
+    if unproven {
         return Err(AttachError::DifferentReleases);
     }
     Err(AttachError::GaveUp(format!("{waited} s ({last})")))
@@ -345,7 +355,7 @@ fn try_once(
             Err(Next::Reread("the runtime's proof did not check".into()))
         }
         // fixed text only: the peer proved nothing
-        Err(HandshakeError::UnprovenProtocol) => Err(Next::Later(UNPROVEN_PROTOCOL.into())),
+        Err(HandshakeError::UnprovenProtocol) => Err(Next::Unproven),
         Err(HandshakeError::Refused { refusal, message }) => Err(match refusal {
             Refusal::BadProof => Next::Reread(format!("the runtime refused the proof ({message})")),
             Refusal::ResumeRefused => Next::NewSession,
@@ -421,6 +431,8 @@ mod tests {
     enum Reply {
         Welcome,
         Refuse(&'static str),
+        /// REFUSED right after HELLO, before any PROVE: a peer that proves nothing (an older runtime, or a squatter)
+        RefuseUnproven(&'static str),
         /// PROVE made with this other secret; the runtime then writes it to
         /// the secret file, as a restarted runtime would
         RestartedWith([u8; 32]),
@@ -441,6 +453,12 @@ mod tests {
                 let hello: Value = serde_json::from_slice(&hello).unwrap();
                 assert_eq!(hello["protocol"], crate::handshake::PROTOCOL);
                 let nc: [u8; 32] = B64.decode(hello["nc"].as_str().unwrap()).unwrap().try_into().unwrap();
+                if let Reply::RefuseUnproven(code) = reply {
+                    let refused = format!(r#"{{"code":"{code}","message":"m"}}"#);
+                    frame::write_frame(&mut s, Kind::Refused, refused.as_bytes(), CAPS).unwrap();
+                    let _ = s.flush();
+                    continue;
+                }
                 let mut ns = [0u8; 32];
                 getrandom::fill(&mut ns).unwrap();
                 let prove_key = match &reply {
@@ -476,7 +494,7 @@ mod tests {
                 let answer = match reply {
                     Reply::Welcome => (Kind::Welcome, r#"{"session":"s1","resumeToken":"rt_next","runtimeVersion":"8.0.0","maxToRuntime":8392704,"maxToShim":537919488}"#.to_string()),
                     Reply::Refuse(code) => (Kind::Refused, format!(r#"{{"code":"{code}","message":"m"}}"#)),
-                    Reply::RestartedWith(_) => unreachable!(),
+                    Reply::RestartedWith(_) | Reply::RefuseUnproven(_) => unreachable!(),
                 };
                 frame::write_frame(&mut s, answer.0, answer.1.as_bytes(), CAPS).unwrap();
                 let _ = s.flush();
@@ -526,6 +544,17 @@ mod tests {
         assert!(started.elapsed() >= Duration::from_millis(100), "after the jitter");
         let (t, _rx) = ready(vec![Reply::Refuse("PROTOCOL")]);
         assert!(matches!(attach(&t.home, None), Err(AttachError::Stop(w)) if w.contains("different releases")));
+    }
+
+    // an unproven PROTOCOL refusal met in the budget is said as different releases whatever the last try met (here: the
+    // peer stops listening after it), never the generic "could not reach" (the code review of the shim PR)
+    #[test]
+    fn an_unproven_protocol_refusal_in_the_budget_is_different_releases_whatever_the_last_try_met() {
+        let (t, _rx) = ready(vec![Reply::RefuseUnproven("PROTOCOL")]);
+        let got = attach_until(&t.home, None, Instant::now() + Duration::from_secs(6), None);
+        let said = got.as_ref().err().map(|e| e.to_string());
+        // (a budget long enough for tries after the refusal: the jitter is at most 2 s)
+        assert!(matches!(got, Err(AttachError::DifferentReleases)), "{said:?}");
     }
 
     #[test]

@@ -125,25 +125,18 @@ fn launcher_command(root: &std::path::Path, verb: &str) -> Option<String> {
 /// The line for a runtime of another release (an unproven PROTOCOL refusal: which side is behind can't be trusted from
 /// it, so `status`, which reads trusted local files, says which): business's words, 11-30.
 pub fn different_releases_line(status: &Option<String>, restart: &Option<String>) -> String {
-    match (restart, status) {
-        (Some(r), Some(s)) => format!(
-            "countinghouse's runtime and this session are different releases: restart the shared runtime (`{r}`) and this client; `{s}` says which one is behind"
-        ),
-        _ => "countinghouse's runtime and this session are different releases: restart the shared runtime (ch-local restart) and this client; ch-local status says which one is behind".to_string(),
-    }
+    // (each command in its runnable form when it resolves, else its bare name: one that resolves never lost for the other)
+    let restart = restart.as_ref().map_or_else(|| "ch-local restart".to_string(), |r| format!("`{r}`"));
+    let status = status.as_ref().map_or_else(|| "ch-local status".to_string(), |s| format!("`{s}`"));
+    format!(
+        "countinghouse's runtime and this session are different releases: restart the shared runtime ({restart}) and this client; {status} says which one is behind"
+    )
 }
 
 /// The answer to a request while a runtime of another release refuses this shim (still retried: an unproven refusal never
 /// ends a session).
 pub fn different_releases(id: &[u8], status: &Option<String>, restart: &Option<String>) -> Vec<u8> {
-    let message = serde_json::to_string(&different_releases_line(status, restart)).unwrap_or_else(|_| "\"\"".into());
-    let mut out = Vec::with_capacity(400);
-    out.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":");
-    out.extend_from_slice(id);
-    out.extend_from_slice(b",\"error\":{\"code\":-32603,\"message\":");
-    out.extend_from_slice(message.as_bytes());
-    out.extend_from_slice(b"}}");
-    out
+    error(id, -32603, &different_releases_line(status, restart))
 }
 
 /// A character a terminal would not read plainly in a printed command:
@@ -245,5 +238,28 @@ mod tests {
             assert!(unsafe_in_command(c), "{c:?}");
         }
         assert!(!unsafe_in_command('a') && !unsafe_in_command('/'));
+    }
+
+    // each command in its runnable form when it resolves, whatever the other does (the code review of the shim PR)
+    #[test]
+    fn the_different_releases_line_keeps_each_command_that_resolves() {
+        let (st, rs) = (
+            Some("node \"/h/bin/ch-local.js\" status".to_string()),
+            Some("node \"/h/bin/ch-local.js\" restart".to_string()),
+        );
+        let both = different_releases_line(&st, &rs);
+        assert!(
+            both.contains("(`node \"/h/bin/ch-local.js\" restart`)")
+                && both.contains("; `node \"/h/bin/ch-local.js\" status` says"),
+            "{both}"
+        );
+        let one = different_releases_line(&st, &None);
+        assert!(
+            one.contains("(ch-local restart)") && one.contains("; `node \"/h/bin/ch-local.js\" status` says"),
+            "{one}"
+        );
+        let answer: serde_json::Value = serde_json::from_slice(&different_releases(b"7", &None, &None)).unwrap();
+        assert_eq!((answer["id"].as_i64(), answer["error"]["code"].as_i64()), (Some(7), Some(-32603)));
+        assert_eq!(answer["error"]["message"].as_str(), Some(different_releases_line(&None, &None).as_str()));
     }
 }

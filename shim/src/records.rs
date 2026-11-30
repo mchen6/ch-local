@@ -1,10 +1,11 @@
 //! What the shim keeps for replay (contract 2, section 1, control `record`,
-//! `forget`, `replay`): the runtime's opaque entries, as it sent them, at
+//! `replace`, `replay`): the runtime's opaque entries, as it sent them, at
 //! most 64 and 16 KiB in all, the oldest going first. In memory only. An
 //! entry too big to keep, or one pushed out by those bounds, is remembered
 //! as lost: the tightening it carried
 //! exists, and no replay can give it back, so the session counts as holding
-//! records (never looser after a restart or a loss) until `forget`.
+//! records (never looser after a restart or a loss) until a `replace` that
+//! fits.
 
 use std::collections::VecDeque;
 
@@ -73,7 +74,7 @@ impl Records {
         !self.entries.is_empty() || self.lost
     }
 
-    /// An entry too big to keep came since the last `forget`: a replay
+    /// An entry too big to keep came since the last `replace` that fit: a replay
     /// would give back less than the runtime was told.
     pub fn lost(&self) -> bool {
         self.lost
