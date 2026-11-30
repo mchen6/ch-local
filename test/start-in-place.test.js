@@ -3401,3 +3401,26 @@ test('a pack turned on while running, its optional part without a credential: ad
     await s.done;
   }
 });
+
+// the Fable high on #250, 3: a credential removed while running, its part reached only optionally: the pack stays up, loaded
+// again without the part's old slot (no credential keeps the caller), said once
+test('an optional part\'s credential removed while running: its pack is loaded again without it, never left down', async () => {
+  const s = await running({deep: true, beforeStart: optionalPart});
+  try {
+    await until(() => s.args() != null);
+    require('../lib/credential-store').unbind(s.home, ACCESS, {held: require('./store-helpers').FIXTURE_HELD});
+    const scenario = '@countinghouse/ch-pack-ci-failure-triage';
+    await until(() => s.requests.some((m) => m.type === 'load' && named(m) === scenario));
+    const unload = s.requests.find((m) => m.type === 'unload' && named(m) === scenario);
+    assert.ok(unload != null && /ch-access-github's credential was removed while running; loading it again without it/.test(unload.notice || ''), JSON.stringify(unload));
+    const load = s.requests.find((m) => m.type === 'load' && named(m) === scenario);
+    assert.ok(load.credentials == null || load.credentials[ACCESS] == null, `no slot for the part: ${JSON.stringify(load.credentials)}`);
+    // (and once: a later change sends no second unload)
+    fs.writeFileSync(path.join(s.home, 'settings.json'), JSON.stringify({version: 1, values: {requestTimeout: 20000}}));
+    await until(() => s.requests.some((m) => m.type === 'set' && m.name === 'requestTimeout'));
+    assert.strictEqual(s.requests.filter((m) => m.type === 'unload').length, 1, JSON.stringify(s.requests.map((m) => m.type)));
+  } finally {
+    s.end();
+    await s.done;
+  }
+});

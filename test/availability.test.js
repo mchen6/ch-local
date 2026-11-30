@@ -311,14 +311,18 @@ test('optional calls: what the pack loses is said for each optional call; one no
 });
 
 // /code-review medium on the optional-calls change, findings 1 to 4 and three nits
-test('optional calls: availability waives only no credential; a credential added while running is the applier\'s to judge', () => {
+test('optional calls: availability waives no credential, and one removed or changed while running; new only for a part start waived', () => {
   const {where, record} = home({packs: {a: PACKS.a}, calls: {[A]: ['scenario', ['ch-step-x/s.go'], ['ch-step-x/s.go']]}});
-  // (state new on its own -- a credential the running runtime has no slot for -- is a restart's: the applier maps a
-  // part that start waived back to its start state, lib/in-place.js asRunning; tested in start-in-place)
-  for (const state of ['new', 'removed', 'changed']) {
+  // (state new on its own -- a credential the running runtime has no slot for -- is a restart's)
+  const fresh = availability(where, record, {release: releaseOf({a: PACKS.a}), seams: {...NONE, credential: (m) => (m === X ? {state: 'new', reason: 'restart'} : null)}});
+  assert.deepStrictEqual(fresh.units, [], 'new');
+  // (removed or changed while running: no usable credential now -- waived, the applier loading the unit again without the
+  // part's old slot: the Fable high on #250, 3, moved on purpose)
+  for (const state of ['removed', 'changed']) {
     const r = availability(where, record, {release: releaseOf({a: PACKS.a}), seams: {...NONE, credential: (m) => (m === X ? {state, reason: 'it changed'} : null)}});
-    assert.deepStrictEqual(r.units, [], state);
-  }  // (new for a part this start loaded without its credential: still run without it, so still waived)
+    assert.deepStrictEqual(r.units.map((u) => u.name), [A], state);
+  }
+  // (new for a part this start loaded without its credential: still run without it, so still waived)
   const added = {...NONE, credential: (m) => (m === X ? {state: 'new', reason: 'restart your client to load it'} : null)};
   const kept = availability(where, record, {release: releaseOf({a: PACKS.a}), seams: added, waivedAtStart: new Set([X])});
   assert.deepStrictEqual(kept.units.map((u) => u.name), [A]);
@@ -345,8 +349,8 @@ test('optional calls: each pack says its own phrase for a part two packs call op
   const noCred = {...NONE, credential: (m) => (m === X ? {state: 'none', reason: 'it needs a credential'} : null)};
   const av = availability(where, record, {release: releaseOf(PACKS), seams: noCred});
   assert.deepStrictEqual(av.units.map((u) => u.name).sort(), [A, B].sort());
-  assert.match(optionalLines(av, A).join('\n'), /so no run is read/);
-  assert.match(optionalLines(av, B).join('\n'), /so commits are not checked/);
+  assert.match(optionalLines(av, A).join('\n'), /no run is read, since/);
+  assert.match(optionalLines(av, B).join('\n'), /commits are not checked, since/);
   assert.doesNotMatch(optionalLines(av, B).join('\n'), /no run is read/);
 });
 
