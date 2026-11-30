@@ -3412,7 +3412,7 @@ test('an optional part\'s credential removed while running: its pack is loaded a
     const scenario = '@countinghouse/ch-pack-ci-failure-triage';
     await until(() => s.requests.some((m) => m.type === 'load' && named(m) === scenario));
     const unload = s.requests.find((m) => m.type === 'unload' && named(m) === scenario);
-    assert.ok(unload != null && /ch-access-github's credential was removed while running; loading it again without it/.test(unload.notice || ''), JSON.stringify(unload));
+    assert.strictEqual(unload != null ? unload.notice : null, 'ch-pack-ci-failure-triage: ch-access-github\'s credential was removed, so no run is read from now on; the pack goes on working without it', JSON.stringify(unload));
     const load = s.requests.find((m) => m.type === 'load' && named(m) === scenario);
     assert.ok(load.credentials == null || load.credentials[ACCESS] == null, `no slot for the part: ${JSON.stringify(load.credentials)}`);
     // (and once: a later change sends no second unload)
