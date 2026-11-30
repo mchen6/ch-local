@@ -39,10 +39,21 @@ function defaultHome(env, platform = process.platform, homedir = os.homedir) {
   }
   return path.win32.join(local, 'countinghouse');
 }
+// A home on a network share (\\server\share, //server/share, \\?\UNC\..., any path a Windows process reads through two
+// leading separators) runs code another computer can change: refused (the 1.1 trust must-fix (b); business's words).
+// lib/home.js's rule, repeated here (the plugin is copied on its own): test/plugin.test.js holds both to the same words.
+function shareProblem(set, platform) {
+  if (platform !== 'win32' || !/^[\\/]{2}/.test(set)) return null;
+  const err = new Error(`COUNTINGHOUSE_HOME is on a network share ("${set}"): countinghouse runs code from its home, so the home must be on this computer. Point COUNTINGHOUSE_HOME at a local folder, or unset it.`);
+  err.code = 'HOME_ON_SHARE';
+  return err;
+}
 function whereIs(env, platform = process.platform, homedir = os.homedir) {
   const set = env.COUNTINGHOUSE_HOME;
   const p = platform === 'win32' ? path.win32 : path;
   if (typeof set !== 'string' || set === '') return p.join(defaultHome(env, platform, homedir), 'bin', 'ch-local.js');
+  const share = shareProblem(set, platform);
+  if (share != null) throw share;
   if (!isFullPath(set, platform)) return null;
   return p.join(p.normalize(set), 'bin', 'ch-local.js');
 }

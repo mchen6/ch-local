@@ -327,7 +327,7 @@ async function main(argv, io) {
     }
   } catch (err) {
     // (a home that can't be placed: COUNTINGHOUSE_HOME relative, or on Windows no absolute LOCALAPPDATA: one line, exit 2)
-    if (err.code === 'HOME_RELATIVE' || err.code === 'HOME_NO_LOCALAPPDATA') { io.stderr.write(`ch-local: ${err.message}\n`); return 2; }
+    if (err.code === 'HOME_RELATIVE' || err.code === 'HOME_NO_LOCALAPPDATA' || err.code === 'HOME_ON_SHARE') { io.stderr.write(`ch-local: ${err.message}\n`); return 2; }
     throw err;
   }
   return usage();

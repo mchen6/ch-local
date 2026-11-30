@@ -203,6 +203,21 @@ test('launch.js and lib/home.js agree on Windows too: the default under %LOCALAP
   assert.strictEqual(words(() => launch.whereIs({}, 'win32', homedir))[0], 'HOME_NO_LOCALAPPDATA');
 });
 
+// the 1.1 trust must-fix (b): a home on a network share runs code another computer can change -- refused alike by both
+// copies of the rule, in business's words, every form of a share (\\server\share, //server/share, \\?\UNC\...)
+test('launch.js and lib/home.js refuse a COUNTINGHOUSE_HOME on a network share alike, in one rule\'s words', () => {
+  const homedir = () => 'C:\\Users\\dev';
+  const words = (fn) => { try { fn(); return null; } catch (e) { return [e.code, e.message]; } };
+  for (const share of ['\\\\server\\share\\ch', '//server/share/ch', '\\\\?\\UNC\\server\\share\\ch']) {
+    const env = {LOCALAPPDATA: 'C:\\x', COUNTINGHOUSE_HOME: share};
+    const got = words(() => launcherPath(env, homedir, 'win32'));
+    assert.deepStrictEqual(got, [`HOME_ON_SHARE`, `COUNTINGHOUSE_HOME is on a network share ("${share}"): countinghouse runs code from its home, so the home must be on this computer. Point COUNTINGHOUSE_HOME at a local folder, or unset it.`], share);
+    assert.deepStrictEqual(words(() => launch.whereIs(env, 'win32', homedir)), got, share);
+  }
+  // (a local absolute path still goes through)
+  assert.strictEqual(launch.whereIs({COUNTINGHOUSE_HOME: 'E:\\ch'}, 'win32', homedir), 'E:\\ch\\bin\\ch-local.js');
+});
+
 test('launch.js refuses a relative COUNTINGHOUSE_HOME in one line', () => {
   const r = spawnSync(process.execPath, [LAUNCH, 'start'], {encoding: 'utf8', env: {...process.env, COUNTINGHOUSE_HOME: '.countinghouse'}});
   assert.strictEqual(r.status, 1);
