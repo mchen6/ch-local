@@ -168,7 +168,7 @@ test('a change is recorded before it is made: an unwritable history refuses it; 
   assert.deepStrictEqual((({setting, loosened, by}) => ({setting, loosened, by}))(history(home)[0]), {setting: LOOSEN[0], loosened: true, by: 'cli'});
 });
 
-// English-only product rule: ch-local has no language to choose
+// The old name: `locale` is no setting (the language is `language`, test/locale.test.js)
 test('locale is no setting: get does not list it, and a set is refused and stores nothing', async () => {
   const home = tmp('ch-home-');
   assert.doesNotMatch((await cli(home, 'settings', 'get')).io.out, /^locale\b/m);

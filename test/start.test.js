@@ -238,7 +238,7 @@ test('start removes its run directory when it fails after creating it', async ()
   assert.deepStrictEqual(fs.readdirSync(path.join(home, 'run')), []);
 });
 
-// English-only product rule: ch-local has no language to choose
+// The old option: --locale is no option of start (the language is the `language` setting, test/locale.test.js)
 test('locale is no option of start: refused by name, nothing started; a stored one is ignored and never passed', async () => {
   const home = installedHome();
   for (const passThrough of [['--locale', 'en-US'], ['--locale=en-US']]) {

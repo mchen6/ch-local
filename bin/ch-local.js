@@ -180,8 +180,10 @@ async function main(argv, io) {
     return 1;
   }
   const usage = () => { io.stderr.write(USAGE); return 2; };
-  // (--english, anywhere: what this command shows stays English, whatever `language` says)
-  if (argv.includes('--english')) { io.english = true; argv = argv.filter((a) => a !== '--english'); }
+  // (--english, before the command: what it shows stays English, whatever
+  // `language` says; anywhere else it is the command's to read, never taken
+  // from among its arguments or a value)
+  if (argv[0] === '--english') { io.english = true; argv = argv.slice(1); }
   const p = parseCommand(argv);
   if (p == null) return usage();
   const {command} = p;

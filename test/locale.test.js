@@ -1,4 +1,5 @@
 'use strict';
+require('./tmp-dirs');
 // The language of what a person reads at a terminal (1.1 phase 1): one
 // English table, one renderer, a language data file beside it. English is
 // the default and every pipe stays English (an agent's tool reads a pipe);
@@ -105,7 +106,11 @@ test('ch-local ships its language data: zh-CN, empty until its words are written
   const pkg = require('../package.json');
   assert.ok(pkg.files.includes('locales/'), JSON.stringify(pkg.files));
   const got = locale.load('zh-CN');
-  assert.deepStrictEqual([got.broken, got.texts.size], [false, 0]);
+  assert.deepStrictEqual([got.broken, got.dropped, got.stale], [false, [], []], 'every entry shipped passes its checks');
+  // (every English id is translated or not yet: an entry in the data is never one the table lacks, never failing)
+  const data = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'locales', 'zh-CN.json'), 'utf8'));
+  const table = require('../lib/messages/en');
+  assert.ok(Object.keys(data).every((id) => Object.prototype.hasOwnProperty.call(table, id) && got.texts.has(id)));
   assert.deepStrictEqual(fs.readdirSync(path.join(__dirname, '..', 'locales')), ['zh-CN.json'], 'the folder holds language data only');
 });
 
@@ -129,16 +134,67 @@ test('language is a setting the user sets at their terminal: en or zh-CN, record
   assert.notStrictEqual(bad.code, 0);
 });
 
-test('--english, anywhere in a command, keeps it English; each stream by its own terminal claim', async () => {
+test('--english, before the command, keeps it English; each stream by its own terminal claim', async () => {
   const home = tmp('ch-locale-home-');
   await cli(home, ['settings', 'set', 'language', 'zh-CN']);
-  for (const argv of [['--english', 'settings', 'get'], ['settings', 'get', '--english']]) {
+  for (const argv of [['--english', 'settings', 'get']]) {
     const r = await cli(home, argv, {stdoutTTY: true, stderrTTY: true});
     assert.deepStrictEqual([r.code, r.io.english], [0, true], argv.join(' '));
     assert.strictEqual(locale.forIo(r.io).language('stdout'), 'en');
   }
+  // (after the command it is the command's to read, never taken from its arguments: here, refused as one it doesn't take)
+  const after = await cli(home, ['settings', 'get', '--english']);
+  assert.deepStrictEqual([after.code, after.io.english], [2, undefined]);
   const plain = await cli(home, ['settings', 'get'], {stdoutTTY: true});
   assert.deepStrictEqual([locale.forIo(plain.io).language('stdout'), locale.forIo(plain.io).language('stderr')], ['zh-CN', 'en']);
   // (no claim, as a test's io: a pipe)
   assert.strictEqual(locale.forIo((await cli(home, ['settings', 'get'])).io).language('stdout'), 'en');
+});
+
+
+// From /code-review medium on the infrastructure.
+test('a stream that is neither stdout nor stderr is a programming error in every language, never a crash only a zh-CN user meets', async () => {
+  const home = tmp('ch-locale-home-');
+  for (const language of ['en', 'zh-CN']) {
+    await cli(home, ['settings', 'set', 'language', language]);
+    const {io} = await cli(home, ['settings', 'get'], {stdoutTTY: true, stderrTTY: true});
+    assert.throws(() => locale.forIo(io).language('stdin'), /no stream stdin/, language);
+  }
+});
+
+test('a translation keeps the commands in their order, and every backtick', () => {
+  const T = {'two.steps': 'run `ch-local uninstall` then `ch-local install`'};
+  const hash = locale.englishHash(T['two.steps']);
+  const swapped = {'two.steps': {en: hash, text: 'r\u00fcn `ch-local install` th\u00ebn `ch-local uninstall`'}};
+  const stray = {'two.steps': {en: hash, text: 'r\u00fcn `ch-local uninstall` th\u00ebn `ch-local install` `'}};
+  const kept = {'two.steps': {en: hash, text: 'r\u00fcn `ch-local uninstall` th\u00ebn `ch-local install`'}};
+  for (const [data, n] of [[swapped, 0], [stray, 0], [kept, 1]]) {
+    assert.strictEqual(locale.load('xx-TEST', {dir: dirWith(data), table: T}).texts.size, n, JSON.stringify(data));
+  }
+  // (placeholders may move: word order differs between languages)
+  const P = {'moved': '{a} before {b}'};
+  assert.strictEqual(locale.load('xx-TEST', {dir: dirWith({moved: {en: locale.englishHash(P.moved), text: '{b} \u00e4ft\u00ebr {a}'}}), table: P}).texts.size, 1);
+});
+
+test('columns: a combining mark takes none, an emoji two', () => {
+  assert.deepStrictEqual([locale.columns('e\u0301'), locale.columns('\u{1F600}'), locale.columns('ab')], [1, 2, 2]);
+});
+
+test('the languages are one list: the setting takes exactly the ones the renderer knows', () => {
+  assert.deepStrictEqual(require('../lib/settings').ALLOWLIST.language.values, locale.LANGUAGES);
+});
+
+test('one renderer per stream, and the data read once', () => {
+  const io = {env: {COUNTINGHOUSE_HOME: tmp('ch-locale-home-')}, homedir: () => '/nonexistent', stdoutTTY: true};
+  const ctx = locale.forIo(io);
+  assert.ok(ctx.say('stdout') === ctx.say('stdout'));
+});
+
+test('the language comes from the home the command runs on, when it names one', async () => {
+  const a = tmp('ch-locale-home-');
+  const b = tmp('ch-locale-home-');
+  await cli(a, ['settings', 'set', 'language', 'zh-CN']);
+  const {layout} = require('../lib/home');
+  const io = {env: {COUNTINGHOUSE_HOME: b}, homedir: () => '/nonexistent', stdoutTTY: true};
+  assert.deepStrictEqual([locale.forIo(io).language('stdout'), locale.forIo(io, {where: layout({COUNTINGHOUSE_HOME: a}, () => '/nonexistent')}).language('stdout')], ['en', 'zh-CN']);
 });
