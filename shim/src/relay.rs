@@ -1681,6 +1681,29 @@ mod tests {
         auth.get("resume").and_then(Value::as_str).map(String::from)
     }
 
+    /// `welcome`, on a connection that may already be gone (one the shim abandoned, still in the listener's backlog):
+    /// None when the handshake could not be completed, else Some(the AUTH's resume)
+    fn try_welcome(s: &mut UnixStream, token: &str) -> Option<Option<String>> {
+        let sk = secret::parse(format!("{}\n", "07".repeat(32)).as_bytes()).unwrap();
+        let (_, hello) = frame::read_frame(s, BIG).ok()?;
+        let hello: Value = serde_json::from_slice(&hello).ok()?;
+        let nc: [u8; 32] = B64.decode(hello["nc"].as_str()?).ok()?.try_into().ok()?;
+        let ns = [9u8; 32];
+        let prove = format!(
+            "{{\"ns\":\"{}\",\"ms\":\"{}\"}}",
+            B64.encode(ns),
+            B64.encode(mac::server_proof(&sk, crate::handshake::PROTOCOL, &nc, &ns))
+        );
+        frame::write_frame(s, Kind::Prove, prove.as_bytes(), BIG).ok()?;
+        let (_, auth) = frame::read_frame(s, BIG).ok()?;
+        let auth: Value = serde_json::from_slice(&auth).ok()?;
+        let w = format!(
+            r#"{{"session":"s","resumeToken":"{token}","runtimeVersion":"8.0.0","maxToRuntime":65536,"maxToShim":65536}}"#
+        );
+        frame::write_frame(s, Kind::Welcome, w.as_bytes(), BIG).ok()?;
+        Some(auth.get("resume").and_then(Value::as_str).map(String::from))
+    }
+
     /// Reads frames until a control frame with this op; the M lines seen.
     fn until_op(s: &mut UnixStream, op: &str) -> Vec<(Option<u64>, Vec<u8>)> {
         let mut ms = Vec::new();
@@ -2414,6 +2437,102 @@ mod tests {
         assert_eq!(sink.lines(), [want]);
     }
 
+    /// The vectors' frame for a control entry, as bytes (its `hex`: kind, length, payload).
+    fn vector_frame(name: &str) -> Vec<u8> {
+        let v: Value = serde_json::from_str(include_str!("../tests/vectors/contract-2.json")).unwrap();
+        let h = v["control"][name]["hex"].as_str().unwrap();
+        (0..h.len()).step_by(2).map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap()).collect()
+    }
+
+    /// The next control frame, whole (kind, length, payload), as sent.
+    fn raw_control(s: &mut UnixStream) -> Vec<u8> {
+        loop {
+            let (kind, len) = frame::read_head(s, BIG).unwrap();
+            let mut p = vec![0u8; len as usize];
+            s.read_exact(&mut p).unwrap();
+            if kind == Kind::Control {
+                let mut whole = vec![b'C'];
+                whole.extend_from_slice(&len.to_be_bytes());
+                whole.extend_from_slice(&p);
+                return whole;
+            }
+        }
+    }
+
+    // the relay's own `replace` arm, fed the vectors' frames byte for byte (the Reviewer's M1 on #255): the set replaced
+    // whole is what the next settle replays, and an empty replace leaves an empty replay
+    #[test]
+    fn the_vectors_replace_and_replace_none_are_what_the_next_settle_replays() {
+        let (home, sock) = home();
+        let listener = UnixListener::bind(&sock).unwrap();
+        let (client_in, _sink, done) = start(home);
+        let (mut s, _) = listener.accept().unwrap();
+        welcome(&mut s, "rt1");
+        until_op(&mut s, "client");
+        frame::write_frame(&mut s, Kind::Control, br#"{"op":"settled"}"#, BIG).unwrap();
+        assert_eq!(raw_control(&mut s), vector_frame("replayNone"), "nothing held yet");
+        s.write_all(&vector_frame("replace")).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        drop(s);
+        let (mut s2, _) = listener.accept().unwrap();
+        assert_eq!(welcome(&mut s2, "rt2").as_deref(), Some("rt1"));
+        until_op(&mut s2, "client");
+        frame::write_frame(&mut s2, Kind::Control, br#"{"op":"settled"}"#, BIG).unwrap();
+        assert_eq!(raw_control(&mut s2), vector_frame("replay"));
+        s2.write_all(&vector_frame("replaceNone")).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        drop(s2);
+        let (mut s3, _) = listener.accept().unwrap();
+        welcome(&mut s3, "rt3");
+        until_op(&mut s3, "client");
+        frame::write_frame(&mut s3, Kind::Control, br#"{"op":"settled"}"#, BIG).unwrap();
+        assert_eq!(raw_control(&mut s3), vector_frame("replayNone"));
+        drop(client_in);
+        until_op(&mut s3, "bye");
+        drop(s3);
+        done.join().unwrap();
+    }
+
+    // a replace that can't be read -- no entries, or entries not a list -- keeps what was held, marked lost: replayed as it
+    // was on a resumed session, and a new session is refused rather than given less (the Reviewer's M1 on #255)
+    #[test]
+    fn a_replace_with_no_entries_or_entries_not_a_list_keeps_the_set_and_refuses_a_new_session() {
+        for bad in [&br#"{"op":"replace"}"#[..], &br#"{"op":"replace","entries":7}"#[..]] {
+            let (home, sock) = home();
+            let listener = UnixListener::bind(&sock).unwrap();
+            let (mut client_in, sink, done) = start(home);
+            let (mut s, _) = listener.accept().unwrap();
+            welcome(&mut s, "rt1");
+            until_op(&mut s, "client");
+            settled(&mut s);
+            s.write_all(&vector_frame("replace")).unwrap();
+            frame::write_frame(&mut s, Kind::Control, bad, BIG).unwrap();
+            thread::sleep(Duration::from_millis(100));
+            drop(s);
+            // resumed: the set as it was before the unreadable replace
+            let (mut s2, _) = listener.accept().unwrap();
+            assert_eq!(welcome(&mut s2, "rt2").as_deref(), Some("rt1"));
+            until_op(&mut s2, "client");
+            frame::write_frame(&mut s2, Kind::Control, br#"{"op":"settled"}"#, BIG).unwrap();
+            assert_eq!(raw_control(&mut s2), vector_frame("replay"), "{}", String::from_utf8_lossy(bad));
+            drop(s2);
+            // a new session: refused, its request answered tightenings lost
+            let (mut s3, _) = listener.accept().unwrap();
+            assert_eq!(refuse_resume(&mut s3).as_deref(), Some("rt2"));
+            drop(s3);
+            let (mut s4, _) = listener.accept().unwrap();
+            assert_eq!(welcome(&mut s4, "rt4"), None, "a new session: no resume");
+            while frame::read_frame(&mut s4, BIG).is_ok() {}
+            client_in.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"a\"}\n").unwrap();
+            thread::sleep(Duration::from_millis(100));
+            drop(client_in);
+            assert!(matches!(done.join().unwrap(), Exit::Refused), "{}", String::from_utf8_lossy(bad));
+            let v: Value = serde_json::from_str(include_str!("../tests/vectors/contract-2.json")).unwrap();
+            let want = v["sessionTighteningsLostAnswer"]["json"].as_str().unwrap().replace("\"id\":7", "\"id\":4");
+            assert_eq!(sink.lines(), [want]);
+        }
+    }
+
     #[test]
     fn only_the_first_attach_may_take_the_cold_budget() {
         let mut first = true;
@@ -2494,11 +2613,16 @@ mod tests {
             while more(sink.lines().len(), refused) && Instant::now() < until {
                 match listener.accept() {
                     Ok((mut s, _)) => {
+                        // (a peer already gone -- an attach the shim abandoned at its budget -- is skipped, never a
+                        // panic: the Reviewer's M2 on #255, a BrokenPipe on macOS)
                         s.set_nonblocking(false).unwrap();
-                        let (k, _) = frame::read_frame(&mut s, BIG).unwrap();
+                        let Ok((k, _)) = frame::read_frame(&mut s, BIG) else { continue };
                         assert_eq!(k, Kind::Hello);
-                        frame::write_frame(&mut s, Kind::Refused, br#"{"code":"PROTOCOL","message":"m"}"#, BIG)
-                            .unwrap();
+                        if frame::write_frame(&mut s, Kind::Refused, br#"{"code":"PROTOCOL","message":"m"}"#, BIG)
+                            .is_err()
+                        {
+                            continue;
+                        }
                         refused += 1;
                     }
                     Err(_) => thread::sleep(Duration::from_millis(10)),
@@ -2525,9 +2649,14 @@ mod tests {
         let second: Value = serde_json::from_str(&sink.lines()[1]).unwrap();
         assert_eq!(second["id"].as_u64(), Some(2));
         assert_eq!(second["error"]["message"].as_str(), Some(message));
-        // a runtime that proves itself answers the next retry: attached, and a request reaches it
-        let (mut s, _) = listener.accept().unwrap();
-        welcome(&mut s, "rt1");
+        // a runtime that proves itself answers the next retry: attached, and a request reaches it (accepted until a
+        // handshake completes: one the shim abandoned may still wait in the backlog)
+        let mut s = loop {
+            let (mut s, _) = listener.accept().unwrap();
+            if try_welcome(&mut s, "rt1").is_some() {
+                break s;
+            }
+        };
         until_op(&mut s, "client");
         settled(&mut s);
         client_in.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"c\"}\n").unwrap();

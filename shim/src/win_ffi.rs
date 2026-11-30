@@ -684,8 +684,11 @@ mod tests {
         p
     }
 
+    // (icacls by its own path under the Windows directory, never a PATH lookup)
     fn icacls(path: &std::path::Path, args: &[&str]) {
-        let st = Command::new("icacls").arg(path).args(args).status().unwrap();
+        let exe = std::path::Path::new(&std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into()))
+            .join("System32\\icacls.exe");
+        let st = Command::new(exe).arg(path).args(args).status().unwrap();
         assert!(st.success(), "icacls {args:?}");
     }
 
@@ -731,6 +734,72 @@ mod tests {
         assert!(e.why.contains("inherit-only rule for S-1-5-32-545"), "{}", e.why);
         let e = trust::read_private_in(&d, "secret", 64).unwrap_err();
         assert!(e.why.contains("inherit-only rule for S-1-5-32-545"), "{}", e.why);
+    }
+
+    // The shared vectors' windows cases (test/fixtures/win-acl-vectors.json,
+    // which win-acl.js's test makes and reads the same way): made with icacls
+    // (or a NULL DACL) on a private folder or file, read by the shim's own check
+    #[test]
+    fn the_shared_vectors_windows_cases() {
+        let v: serde_json::Value =
+            serde_json::from_str(include_str!("../../test/fixtures/win-acl-vectors.json")).unwrap();
+        let me = sid_string(&current_user_sid().unwrap());
+        let cases = v["windows"].as_array().unwrap();
+        assert_eq!(cases.len(), 7);
+        // (every case runs, and every mismatch is said at the end: one CI round shows them all)
+        let mut wrong = Vec::new();
+        for c in cases {
+            let name = c["name"].as_str().unwrap();
+            let dir = c["dir"].as_bool().unwrap();
+            let expect = trust::rule_tests::expect_of(c);
+            let p = temp_file("vec");
+            // (removed however the case ends, a failed step included)
+            struct Gone(std::path::PathBuf, bool);
+            impl Drop for Gone {
+                fn drop(&mut self) {
+                    let _ = if self.1 { std::fs::remove_dir_all(&self.0) } else { std::fs::remove_file(&self.0) };
+                }
+            }
+            let _gone = Gone(p.clone(), dir);
+            if dir {
+                std::fs::remove_file(&p).unwrap();
+                std::fs::create_dir(&p).unwrap();
+                icacls(&p, &["/inheritance:r", "/grant:r", &format!("*{me}:(OI)(CI)F"), "*S-1-5-18:(OI)(CI)F"]);
+            } else {
+                icacls(&p, &["/inheritance:r", "/grant:r", &format!("*{me}:F"), "*S-1-5-18:F"]);
+            }
+            if c["nullDacl"].as_bool() == Some(true) {
+                let t = if dir { "[System.IO.Directory]" } else { "[System.IO.File]" };
+                // (the path in an environment variable, never inside a quoted
+                // string: PowerShell takes U+2018-U+201B as quotes too; the
+                // Access section only: writing the SACL needs a privilege a
+                // developer's shell lacks)
+                let line = format!(
+                    "$a = {t}::GetAccessControl($env:CH_ACL_PATH); $a.SetSecurityDescriptorSddlForm('D:NO_ACCESS_CONTROL', 'Access'); {t}::SetAccessControl($env:CH_ACL_PATH, $a)"
+                );
+                // (Windows PowerShell by its own path, never a PATH lookup, the line as UTF-16LE base64)
+                let ps = std::path::Path::new(&std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into()))
+                    .join("System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+                let utf16: Vec<u8> = line.encode_utf16().flat_map(u16::to_le_bytes).collect();
+                use base64::Engine;
+                let encoded = base64::engine::general_purpose::STANDARD.encode(utf16);
+                let st = Command::new(ps)
+                    .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded])
+                    .env("CH_ACL_PATH", &p)
+                    .status()
+                    .unwrap();
+                assert!(st.success(), "{name}: the NULL DACL");
+            }
+            for g in c["grant"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
+                icacls(&p, &["/grant", g.as_str().unwrap()]);
+            }
+            let got = if dir { trust::check_dir(&p) } else { trust::read_private(&p, 64).map(|_| ()) };
+            let why = got.err().map(|e| e.why);
+            if why.as_deref() != expect {
+                wrong.push(format!("{name}: {why:?}, not {expect:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     // (an inherit-only rule that inherits into nothing -- IO with neither OI nor

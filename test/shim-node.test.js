@@ -1,5 +1,6 @@
 'use strict';
 require('./tmp-dirs');
+const {readAs} = require('./win-acl-reader');
 // C4, the shim's Node side (countinghouse's shared-runtime design, #236,
 // sections 5, 6 and 10): shim.json as install writes it, each client's entry
 // naming the native shim with --home (or the per-session mode where there is
@@ -178,22 +179,22 @@ test('on Windows the installed shim is used only when its directory and file pas
     const run = (acls) => shimFor({home, platform: 'win32', locate: () => ({status: 'found', path: 'C:\\x\\ch-shim.exe'}), acl: {privateProblem, fileAcl: (p) => {
       const a = p === realHome ? (acls.home !== undefined ? acls.home : mine) : acls[p === bin ? 'file' : 'dir'];
       if (a instanceof Error) throw a;
-      return a;
+      return readAs(p, a);
     }}});
     assert.deepStrictEqual(run({dir: mine, file: mine}), {shim: bin, note: null}, 'both private: used');
     let r = run({dir: open, file: mine});
     assert.strictEqual(r.shim, 'C:\\x\\ch-shim.exe');
-    assert.match(r.note, /installed shim is not used: .*shim: .*is accessible by S-1-5-32-545/, 'a directory Users can read and execute (Windows refuses any rule beyond HARMLESS, as private-file does)');
+    assert.match(r.note, /installed shim is not used: [^\n]*[\\/]shim is accessible by S-1-5-32-545/, 'a directory Users can read and execute (Windows refuses any rule beyond HARMLESS, as private-file does)');
     r = run({dir: mine, file: open});
-    assert.match(r.note, /ch-shim\.exe: .*is accessible by S-1-5-32-545/, 'a file Users can read and execute');
+    assert.match(r.note, /ch-shim\.exe is accessible by S-1-5-32-545/, 'a file Users can read and execute');
     r = run({dir: mine, file: Object.assign({}, mine, {owner: 'S-1-5-21-9-9-9-1002'})});
-    assert.match(r.note, /ch-shim\.exe: .*is owned by S-1-5-21-9-9-9-1002/, 'a file another user owns');
+    assert.match(r.note, /ch-shim\.exe is owned by S-1-5-21-9-9-9-1002/, 'a file another user owns');
     r = run({dir: new Error('powershell failed'), file: mine});
     assert.match(r.note, /shim could not be checked \(powershell failed\)/, 'an unreadable DACL fails closed');
     assert.strictEqual(r.shim, 'C:\\x\\ch-shim.exe');
     // the home's own ACL: one that can't be read, or that Users can reach, refuses the install
     r = run({home: new Error('powershell failed'), dir: mine, file: mine});
-    assert.match(r.note, /installed shim is not used: .*its ACL could not be read \(powershell failed\)/, 'an unreadable home ACL fails closed');
+    assert.match(r.note, /installed shim is not used: .*its access list could not be read \(powershell failed\)/, 'an unreadable home ACL fails closed');
     assert.strictEqual(r.shim, 'C:\\x\\ch-shim.exe');
     r = run({home: open, dir: mine, file: mine});
     assert.match(r.note, /installed shim is not used: .*is accessible by S-1-5-32-545/, 'a home Users can reach');

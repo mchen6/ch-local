@@ -13,7 +13,8 @@ const winAcl = require('../lib/win-acl');
 const USER = 'S-1-5-21-1000000000-1000000000-1000000000-1001';
 const FULL = 2032127;
 const ace = (sid, rights = FULL, extra = {}) => Object.assign({sid, rights, type: 'Allow', inheritOnly: false}, extra);
-const priv = () => ({user: USER, owner: USER, otherAces: false, rules: [ace(USER), ace(winAcl.SYSTEM)]});
+// (read by the directory reader, as most cases here are; a file's case says so)
+const priv = () => ({user: USER, owner: USER, otherAces: false, reader: 'directory', rules: [ace(USER), ace(winAcl.SYSTEM)]});
 
 test('the PowerShell it runs names no cmdlet (a lookup rebuilds the module cache, and would load module code)', () => {
   for (const name of ['FILE_ACL_SCRIPT', 'FILE_ACLS_SCRIPT', 'PRIVATE_DIRS_SCRIPT', 'CREATE_SCRIPT', 'NAMES_SCRIPT', 'FILE_ACLS_EACH_SCRIPT']) {
@@ -25,7 +26,7 @@ test('the PowerShell it runs names no cmdlet (a lookup rebuilds the module cache
 test('privateProblem: a directory\'s inherit-only allow rule for anyone else fails; a file\'s is skipped (countinghouse #275)', () => {
   const flows = priv();
   flows.rules.push(ace('S-1-1-0', FULL, {inheritOnly: true}));
-  assert.strictEqual(winAcl.privateProblem('a file', flows), null);
+  assert.strictEqual(winAcl.privateProblem('a file', Object.assign({}, flows, {reader: 'file'})), null);
   assert.match(String(winAcl.privateProblem('a directory', flows, {directory: true})), /inherit-only rule for S-1-1-0/);
   const own = priv();
   own.rules.push(ace(USER, FULL, {inheritOnly: true}), ace('S-1-1-0', 0x100000 | 0x20000 | 0x80, {inheritOnly: true}));
@@ -40,6 +41,90 @@ test('privateProblem: a directory\'s inherit-only allow rule for anyone else fai
   creatorOn.rules.push(ace('S-1-3-0', FULL));
   assert.match(String(winAcl.privateProblem('a directory', creatorOn, {directory: true})), /accessible by S-1-3-0/, 'not as a rule on the directory itself');
   assert.match(String(winAcl.privateProblem('a directory', Object.assign(priv(), {rules: [ace(USER), ace('S-1-1-0', 1179817)]}), {directory: true})), /accessible by S-1-1-0/);
+});
+
+// The reader picks the directory or the file reader by Directory.Exists, apart from the caller's directory: it says which ran,
+// and a reader other than the one the caller judges by is refused, as is a reader not given (fail closed).
+const COPIES = [['ch-local', winAcl], ['the plugin', require('../clients/claude-code/bin/win-acl')]];
+test('privateProblem: the reader that ran must be the one the caller judges by; none given fails closed', () => {
+  for (const [whose, lib] of COPIES) {
+    assert.strictEqual(lib.privateProblem('X', Object.assign(priv(), {reader: 'directory'}), {directory: true}), null, whose);
+    assert.strictEqual(lib.privateProblem('X', Object.assign(priv(), {reader: 'file'})), null, whose);
+    assert.strictEqual(lib.privateProblem('X', Object.assign(priv(), {reader: 'file'}), {directory: true}), 'X was read as a file, not as the folder it should be', whose);
+    assert.strictEqual(lib.privateProblem('X', Object.assign(priv(), {reader: 'directory'})), 'X was read as a folder, not as the file it should be', whose);
+    // (no icacls lines for an ACL the other reader read, either way round; lines for the reader the caller names)
+    const open = (reader) => { const a = Object.assign(priv(), {reader}); a.rules.push(ace('S-1-5-32-545')); return a; };
+    assert.strictEqual(lib.fixHint('C:\\X', open('file'), {directory: true}), null, `${whose}: a folder read as a file`);
+    assert.strictEqual(lib.fixHint('C:\\X', open('directory'), {directory: false}), null, `${whose}: a file read as a folder`);
+    assert.notStrictEqual(lib.fixHint('C:\\X', open('directory'), {directory: true}), null, `${whose}: a folder read as one`);
+    assert.notStrictEqual(lib.fixHint('C:\\X', open('file'), {directory: false}), null, `${whose}: a file read as one`);
+    for (const odd of [undefined, null, '', 'Directory', true]) {
+      for (const directory of [true, false]) {
+        const acl = Object.assign(priv(), {reader: odd});
+        if (odd === undefined) delete acl.reader;
+        assert.strictEqual(lib.privateProblem('X', acl, {directory}), 'X\'s access list could not be read', `${whose}: ${JSON.stringify(odd)}, directory ${directory}`);
+        // (and no icacls lines for an ACL it calls unreadable)
+        acl.rules.push(ace('S-1-5-32-545'));
+        assert.strictEqual(lib.fixHint('C:\\X', acl, {directory}), null, `${whose}: lines for reader ${JSON.stringify(odd)}`);
+      }
+    }
+  }
+});
+
+test('on Windows: the reader says which ran, and a folder judged as a file (or a file as a folder) is refused', {skip: process.platform !== 'win32' && 'Windows only'}, () => {
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-wa-')));
+  try {
+    const dir = path.join(home, 'd');
+    const file = path.join(home, 'f');
+    winAcl.makePrivateDirs([dir], [dir]);
+    winAcl.createPrivate(file, 'x');
+    for (const [whose, lib] of COPIES) {
+      const [d, f] = lib.fileAcls([dir, file]);
+      assert.strictEqual(d.reader, 'directory', whose);
+      assert.strictEqual(f.reader, 'file', whose);
+      assert.strictEqual(lib.fileAcl(dir).reader, 'directory', whose);
+      assert.strictEqual(lib.privateProblem(dir, d, {directory: true}), null, `${whose}: ${JSON.stringify(d)}`);
+      assert.strictEqual(lib.privateProblem(file, f), null, `${whose}: ${JSON.stringify(f)}`);
+      assert.strictEqual(lib.privateProblem(dir, d), `${dir} was read as a folder, not as the file it should be`, whose);
+      assert.strictEqual(lib.privateProblem(file, f, {directory: true}), `${file} was read as a file, not as the folder it should be`, whose);
+    }
+  } finally {
+    fs.rmSync(home, {recursive: true, force: true});
+  }
+});
+
+// noDacl (no DACL at all) only chooses a refusal's advice (lib/home.js, the plugin's launch.js): the refusal itself is
+// privateProblem's, from otherAces, whatever noDacl says, missing or odd included
+test('privateProblem: noDacl never decides; a NULL DACL is refused by otherAces whatever noDacl says', () => {
+  const nullDacl = (noDacl) => ({user: USER, owner: USER, otherAces: true, noDacl, reader: 'directory', rules: [ace('S-1-1-0', -1, {inherits: true})]});
+  for (const [whose, lib] of COPIES) {
+    for (const noDacl of [true, false, undefined, null, 'yes', 0]) {
+      assert.strictEqual(lib.privateProblem('X', nullDacl(noDacl), {directory: true}), 'X has an access rule other than a plain allow or deny, or its rules could not all be read', `${whose}: ${JSON.stringify(noDacl)}`);
+      assert.strictEqual(lib.privateProblem('X', Object.assign(priv(), {noDacl}), {directory: true}), null, `${whose}: a private ACL, noDacl ${JSON.stringify(noDacl)}`);
+    }
+  }
+});
+
+// The advice beside a refusal fails closed on a malformed reading too: a grant to another account whose rights can't be
+// read is taken as one that changes it (the move-aside advice, never the repair lines), and no repair lines are made
+// for an ACL whose rules weren't given
+test('foreignChange and fixHint: a malformed reading means move aside, never repair lines', () => {
+  for (const [whose, lib] of [['ch-local', winAcl], ['the plugin', require('../clients/claude-code/bin/win-acl')]]) {
+    for (const rights of [null, '', undefined, 'x']) {
+      const acl = Object.assign(priv(), {rules: [ace(USER), {sid: 'S-1-1-0', rights, type: 'Allow', inheritOnly: false}]});
+      assert.strictEqual(lib.foreignChange(acl), true, `${whose}: rights ${JSON.stringify(rights)}`);
+    }
+    assert.strictEqual(lib.foreignChange(Object.assign(priv(), {rules: [ace(USER), ace('S-1-1-0', 0x120089)]})), false, `${whose}: a read grant`);
+    // (a rule that can't be read at all, or of another type: a change)
+    for (const odd of [null, {sid: 7, rights: FULL, type: 'Allow'}, {sid: 'S-1-1-0', rights: FULL, type: 3}, {sid: 'S-1-1-0', rights: FULL, type: 'Audit'}]) {
+      assert.strictEqual(lib.foreignChange(Object.assign(priv(), {rules: [ace(USER), odd]})), true, `${whose}: ${JSON.stringify(odd)}`);
+    }
+    assert.strictEqual(lib.foreignChange(Object.assign(priv(), {rules: [ace(USER), ace('S-1-1-0', FULL, {type: 'Deny'})]})), false, `${whose}: a deny is no grant`);
+    for (const rules of [undefined, null]) {
+      const acl = priv(); acl.rules = rules;
+      assert.strictEqual(lib.fixHint('C:\\X', acl, {directory: true}), null, `${whose}: rules ${JSON.stringify(rules)}`);
+    }
+  }
 });
 
 test('makePrivateDirs and fileAcls take one or more paths, none with a line break', () => {

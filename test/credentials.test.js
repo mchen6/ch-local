@@ -1,5 +1,6 @@
 'use strict';
 require('./tmp-dirs');
+const {readAs, asDir, asFile} = require('./win-acl-reader');
 // Credentials bound to one module (#413 sections 6.2, 6.3, 6.8 and 10; L5a:
 // lib/credential-store.js, lib/credentials-command.js,
 // lib/module-credentials.js): kept this user's alone and never repaired;
@@ -361,8 +362,8 @@ test('Windows (win-acl stubbed): the home\'s own DACL is checked before a write;
   const open = {owner: me, user: me, otherAces: false, rules: [{sid: me, type: 'Allow', rights: 2032127}, {sid: 'S-1-5-32-545', type: 'Allow', rights: 1179817}]};
   const {privateProblem} = require('../lib/win-acl');
   const realHome = fs.realpathSync(h);
-  const seam = (homeAcl) => ({privateProblem, fileAcl: (p) => { if (p === realHome) { if (homeAcl instanceof Error) throw homeAcl; return homeAcl; } return mine; },
-    makePrivateDirs: (dirs) => dirs.map(() => mine), createPrivate: (file, data) => fs.writeFileSync(file, data, {flag: 'wx'})});
+  const seam = (homeAcl) => ({privateProblem, fileAcl: (p) => { if (p === realHome) { if (homeAcl instanceof Error) throw homeAcl; return readAs(p, homeAcl); } return readAs(p, mine); },
+    makePrivateDirs: (dirs) => dirs.map(() => asDir(mine)), createPrivate: (file, data) => fs.writeFileSync(file, data, {flag: 'wx'})});
   const entry = {origin: ORIGIN, source: 'stored', value: made()};
   assert.throws(() => store.bind(h, ACCESS, VAR, entry, {held: require('./store-helpers').FIXTURE_HELD, platform: 'win32', acl: seam(open)}), /is accessible by S-1-5-32-545/);
   assert.throws(() => store.bind(h, ACCESS, VAR, entry, {held: require('./store-helpers').FIXTURE_HELD, platform: 'win32', acl: seam(new Error('powershell failed'))}), /access list could not be read \(powershell failed\)/);
@@ -383,8 +384,8 @@ test('Windows (win-acl stubbed): reading the store asks the folder\'s and the fi
   const file = path.join(dir, 'credentials.json');
   const reading = (fileAcl) => {
     const seen = {prefetched: [], single: 0};
-    return {seen, acl: {privateProblem, fileAcl: () => { seen.single++; return mine; },
-      prefetch: (paths) => { seen.prefetched.push(paths.map((p) => path.resolve(p))); return (p) => (path.resolve(p) === path.resolve(file) ? fileAcl : mine); }}};
+    return {seen, acl: {privateProblem, fileAcl: (p) => { seen.single++; return readAs(p, mine); },
+      prefetch: (paths) => { seen.prefetched.push(paths.map((p) => path.resolve(p))); return (p) => readAs(p, path.resolve(p) === path.resolve(file) ? fileAcl : mine); }}};
   };
   const good = reading(mine);
   const got = store.readStore(h, {platform: 'win32', acl: good.acl});
@@ -393,7 +394,11 @@ test('Windows (win-acl stubbed): reading the store asks the folder\'s and the fi
   assert.ok(got != null && got.modules != null && got.modules.size === 1, JSON.stringify(got && [...(got.modules || [])]));
   // (a file another user can reach: refused as before, from the prefetched ACL)
   const bad = reading(open);
-  assert.throws(() => store.readStore(h, {platform: 'win32', acl: bad.acl}), /is accessible by S-1-5-32-545/);
+  assert.throws(() => store.readStore(h, {platform: 'win32', acl: bad.acl}), (e) => {
+    // (the path said once)
+    assert.strictEqual(e.message, `${file} is accessible by S-1-5-32-545; remove it and add the credential again`);
+    return true;
+  });
   assert.strictEqual(bad.seen.single, 0);
 });
 
@@ -404,7 +409,7 @@ test('Windows (win-acl stubbed): a store path the batch could not answer goes to
   const {privateProblem} = require('../lib/win-acl');
   store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value: made()}, {held: require('./store-helpers').FIXTURE_HELD});
   const asked = [];
-  const acl = {privateProblem, fileAcl: (p) => { asked.push(path.resolve(p)); return mine; },
+  const acl = {privateProblem, fileAcl: (p) => { asked.push(path.resolve(p)); return readAs(p, mine); },
     prefetch: (paths, opts) => require('../lib/win-acl').prefetch(paths, Object.assign({}, opts, {run: () => { throw new Error('the run failed'); }}))};
   const got = store.readStore(h, {platform: 'win32', acl});
   assert.ok(got.modules.size === 1);
@@ -418,19 +423,48 @@ test('Windows (win-acl stubbed): a directory or file whose DACL fails is refused
   const open = {owner: me, user: me, otherAces: false, rules: [{sid: me, type: 'Allow', rights: 2032127}, {sid: 'S-1-5-32-545', type: 'Allow', rights: 1179817}]};
   const {privateProblem} = require('../lib/win-acl');
   let made_ = 0;
-  const acl = (dirAcl) => ({privateProblem, fileAcl: () => dirAcl, makePrivateDirs: (dirs) => { made_ += 1; return dirs.map(() => mine); }});
+  const acl = (dirAcl) => ({privateProblem, fileAcl: () => asDir(dirAcl), makePrivateDirs: (dirs) => { made_ += 1; return dirs.map(() => asDir(mine)); }});
   assert.strictEqual(store.checkDir(path.join(h, 'credentials'), {platform: 'win32', acl: acl(mine), create: true}), 'ok');
+  // (a new folder that doesn't read back private: the check's line, its path said once)
+  const h2 = tmp('ch-cred-win-');
+  const madeOpen = path.join(h2, 'credentials');
+  assert.throws(() => store.checkDir(madeOpen, {platform: 'win32', create: true, acl: {privateProblem, fileAcl: () => asDir(open), makePrivateDirs: (dirs) => dirs.map((d) => { fs.mkdirSync(d, {recursive: true}); return asDir(open); })}}), (e) => {
+    assert.strictEqual(e.message, `${madeOpen} is accessible by S-1-5-32-545`);
+    return true;
+  });
   assert.strictEqual(made_, 1, 'a new directory is made private');
   assert.throws(() => store.checkDir(path.join(h, 'credentials'), {platform: 'win32', acl: acl(open)}), (e) => /accessible by S-1-5-32-545/.test(e.message) && /in Windows PowerShell \(powershell\.exe\):\n  icacls '.*credentials' \/inheritance:r/.test(e.message));
   // (its words exactly, then the shared lines, one to a line under them)
   const dir = path.join(h, 'credentials');
   const {fixHint} = require('../lib/win-acl');
   assert.throws(() => store.checkDir(dir, {platform: 'win32', acl: acl(open)}), (e) => {
-    assert.strictEqual(e.message, `${privateProblem(dir, open, {directory: true})}; to make it this user's alone, in Windows PowerShell (powershell.exe):\n  ${fixHint(dir, open, {directory: true})}`);
+    assert.strictEqual(e.message, `${privateProblem(dir, asDir(open), {directory: true})}; to make it this user's alone, in Windows PowerShell (powershell.exe):\n  ${fixHint(dir, asDir(open), {directory: true})}`);
     assert.ok(e.message.includes(`\n  icacls '${dir}' /inheritance:r /grant:r '*${me}:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F'\n  $i = Get-Item -LiteralPath '${dir}' -Force;`), e.message);
     return true;
   });
   assert.throws(() => store.checkDir(path.join(h, 'credentials'), {platform: 'win32', acl: {privateProblem, fileAcl: () => { throw new Error('powershell failed'); }}}), /access list could not be read \(powershell failed\)/);
+  // (read as a file: the line alone, never the lines, which would secure what may not be this user's)
+  assert.throws(() => store.checkDir(dir, {platform: 'win32', acl: {privateProblem, fileAcl: () => asFile(open)}}), (e) => {
+    assert.strictEqual(e.message, `${dir} was read as a file, not as the folder it should be`);
+    return true;
+  });
+});
+
+// A credentials file read by the folder reader (swapped since ch-local looked): the store's own advice for a file that
+// isn't private, the next step that secures nothing that may not be this user's
+test('Windows (win-acl stubbed): a credentials file read as a folder is refused with the store\'s own advice', () => {
+  const h = tmp('ch-cred-winkind-');
+  const me = 'S-1-5-21-1-2-3-1001';
+  const mine = {owner: me, user: me, otherAces: false, rules: [{sid: me, type: 'Allow', rights: 2032127}, {sid: 'S-1-5-18', type: 'Allow', rights: 2032127}]};
+  const {privateProblem} = require('../lib/win-acl');
+  store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value: made()}, {held: require('./store-helpers').FIXTURE_HELD});
+  const file = path.join(h, 'credentials', 'credentials.json');
+  const acl = {privateProblem, fileAcl: (p) => readAs(p, mine),
+    prefetch: () => (p) => (path.resolve(p) === path.resolve(file) ? asDir(mine) : readAs(p, mine))};
+  assert.throws(() => store.readStore(h, {platform: 'win32', acl}), (e) => {
+    assert.strictEqual(e.message, `${file} was read as a folder, not as the file it should be; remove it and add the credential again`);
+    return true;
+  });
 });
 
 

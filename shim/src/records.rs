@@ -178,4 +178,12 @@ mod tests {
         assert!(!r.replace(vec![raw(&format!("\"{}\"", "x".repeat(MAX_BYTES)))]));
         assert_eq!(r.entries.len(), 1);
     }
+
+    // the bounds are the vectors' (the Reviewer's L4 on #634): the runtime and the shim keep records by one rule
+    #[test]
+    fn the_bounds_are_the_vectors() {
+        let v: serde_json::Value = serde_json::from_str(include_str!("../tests/vectors/contract-2.json")).unwrap();
+        assert_eq!(v["recordsBounds"]["maxEntries"].as_u64(), Some(MAX_ENTRIES as u64));
+        assert_eq!(v["recordsBounds"]["maxBytes"].as_u64(), Some(MAX_BYTES as u64));
+    }
 }
