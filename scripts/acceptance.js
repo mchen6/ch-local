@@ -738,9 +738,24 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
     const serverRecords = records.filter((r) => r.server != null && r.bytesIn !== undefined);
     check('every server-call usage record is marked mapped', serverRecords.length > 0 && serverRecords.every((r) => r.mapped === true), `${serverRecords.length} records`);
 
-    const un = spawnSync(node, [launcher, 'uninstall'], {env: launcherEnv(home), input: 'yes\n', encoding: 'utf8', timeout: 60000});
+    // uninstall is confirmed at a terminal (lib/confirm-rule.js): a yes piped in removes nothing
+    const piped = spawnSync(node, [launcher, 'uninstall'], {env: launcherEnv(home), input: 'yes\n', encoding: 'utf8', timeout: 60000});
+    check('a piped uninstall is refused, the home kept', piped.status === 2 && /uninstall is confirmed at a terminal/.test(piped.stderr) && fs.existsSync(home),
+      `${piped.status} ${piped.stderr.slice(-500)}`);
+    // (on Windows, the way out for Git Bash, whose window node doesn't see as a terminal, said under it)
+    if (process.platform === 'win32') {
+      check('on Windows, the refusal names the way out of Git Bash', /if this is Git Bash, which ch-local can't see as a terminal: run it in PowerShell or cmd, or with `winpty` in front/.test(piped.stderr),
+        piped.stderr.slice(-500));
+    }
+    // then at a terminal: the installed ch-local's own command, its io a terminal that answers yes (no pty here,
+    // the same on every OS; the refusal above is what a pipe gets)
+    const installedBin = path.join(home, 'app', 'node_modules', '@countinghouse', 'ch-local', 'bin', 'ch-local.js');
+    const atTerminal = `const b = require(${JSON.stringify(installedBin)}); const io = b.realIo();
+      Object.defineProperty(io, 'interactive', {get: () => true}); io.ask = async () => 'yes';
+      b.main(['uninstall'], io).then((c) => { process.exitCode = c; }, (e) => { console.error(e); process.exitCode = 1; });`;
+    const un = spawnSync(node, ['-e', atTerminal], {env: launcherEnv(home), encoding: 'utf8', timeout: 60000});
     mark('uninstalled');
-    check('uninstall leaves nothing', un.status === 0 && !fs.existsSync(home), `${un.status} ${un.stderr.slice(-500)}`);
+    check('uninstall at a terminal leaves nothing', un.status === 0 && !fs.existsSync(home), `${un.status} ${un.stderr.slice(-500)}`);
     return report.checks.every((c) => c.ok) ? 0 : 1;
   };
   let code = 1;
