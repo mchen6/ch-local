@@ -95,7 +95,8 @@ test('manual, no terminal or a no: nothing installed, the home as it was', {time
     const before = h.dataFiles(home);
     const none = c.chainIo(env);
     assert.strictEqual(await c.upgradeFromHome(home, none, w.fromNpm), 2, none.err);
-    assert.match(none.err, /installing 1\.1\.1 is confirmed at a terminal: run .* in one; nothing changed/);
+    // (the confirmation rule since #252: a newer release with no terminal needs `upgrade --yes` or a terminal)
+    assert.match(none.err, /installing 1\.1\.1 needs your yes: run .*upgrade --yes, or .*upgrade in a terminal; nothing changed/);
     const no = c.chainIo(env, ['no']);
     assert.strictEqual(await c.upgradeFromHome(home, no, w.fromNpm), 0, no.err);
     assert.match(no.out, /nothing changed/);
@@ -214,7 +215,8 @@ test('automatic, through the running daemon: 71 h waits, 73 h installs, the daem
       await s.stop();
     }
     // the rollback, as a user runs it: release N again, and N+1 declined, never installed again automatically
-    h.run(process.execPath, [path.join(home, 'bin', 'ch-local.js'), 'rollback', '--yes'], {env, timeout: 300000});
+    // (rollback has no --yes since #252: one not past a security fix asks nothing)
+    h.run(process.execPath, [path.join(home, 'bin', 'ch-local.js'), 'rollback'], {env, timeout: 300000});
     assert.strictEqual(h.launcherVersion(home), '1.1.0', 'rolled back to release N');
     assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(home, 'upgrade-check.json'), 'utf8')).declined, ['1.1.1']);
     const again = await c.autoApplyFromHome(home, c.chainIo(env), w.fromNpm, T0 + 80 * H);
