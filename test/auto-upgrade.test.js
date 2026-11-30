@@ -38,8 +38,9 @@ const run = (where, answer, now) => {
   return autoCheck({where, io, say: (x) => said.push(x), host: 'box', now}).then((r) => ({r, said, runs: c.runs}));
 };
 
-test('off by default: no check, no child', async () => {
+test('stored off: no check, no child (never set: test/auto-default.test.js)', async () => {
   const {where} = await home();
+  setSetting(where, 'autoUpgrade', 'off', {by: 'cli'});
   const {r, runs} = await run(where, undefined, Date.now());
   assert.deepStrictEqual([r.checked, r.why, runs.length], [false, 'off', 0]);
 });

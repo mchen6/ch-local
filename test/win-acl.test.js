@@ -104,3 +104,19 @@ test('A9 (L7): the private-directories script refuses a missing parent: CreateDi
   const {PRIVATE_DIRS_SCRIPT} = require('../lib/win-acl');
   assert.match(PRIVATE_DIRS_SCRIPT, /elseif \(-not \[System\.IO\.Directory\]::Exists\(\[System\.IO\.Path\]::GetDirectoryName\(\$d\)\)\) \{ throw /);
 });
+
+// An inherit-only rule that inherits into nothing (IO with neither OI nor CI) is inert: .NET drops it from the rules it reads,
+// so a folder carrying one is private, as the native shim reads it too (shim/src/trust.rs; the review of the shim's trust)
+test('on Windows: a folder with an inert inherit-only rule (IO alone) for Users is private, as the shim reads it', {skip: process.platform !== 'win32' && 'icacls'}, () => {
+  const {execFileSync} = require('node:child_process');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-acl-io-'));
+  try {
+    winAcl.makePrivateDirs([dir], [dir]);
+    const icacls = path.win32.join(winAcl.windowsDir(), 'System32', 'icacls.exe');
+    execFileSync(icacls, [dir, '/grant', '*S-1-5-32-545:(IO)(W)'], {windowsHide: true});
+    const read = winAcl.fileAcl(dir);
+    assert.strictEqual(winAcl.privateProblem(dir, read, {directory: true}), null, JSON.stringify(read));
+  } finally {
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+});

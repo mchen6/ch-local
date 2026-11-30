@@ -61,13 +61,17 @@ test('a loosening is asked at a terminal, recorded as confirmed there; no is no;
 
 test('without a terminal a loosening is refused, and nothing is recorded or changed; there is no --yes', async () => {
   const home = tmp('ch-home-');
-  for (const argv of [['settings', 'set', 'requestTimeout', '120s'], ['upgrade', '--auto', 'on']]) {
-    const r = await run(home, argv, {interactive: false});
-    assert.strictEqual(r.code, 2);
-    assert.match(r.io.err, /loosens a guarding setting, which is confirmed at a terminal: run it in one; nothing was changed/);
-  }
+  const r = await run(home, ['settings', 'set', 'requestTimeout', '120s'], {interactive: false});
+  assert.strictEqual(r.code, 2);
+  assert.match(r.io.err, /loosens a guarding setting, which is confirmed at a terminal: run it in one; nothing was changed/);
   assert.deepStrictEqual(history(home), []);
   assert.ok(!fs.existsSync(path.join(home, 'settings.json')));
+  // (autoUpgrade is on by default: turning it on loosens a stored off, refused without a terminal as well)
+  assert.strictEqual((await run(home, ['upgrade', '--auto', 'off'], {interactive: false})).code, 0, 'a tightening is anyone\'s');
+  const on = await run(home, ['upgrade', '--auto', 'on'], {interactive: false});
+  assert.strictEqual(on.code, 2);
+  assert.match(on.io.err, /loosens a guarding setting, which is confirmed at a terminal: run it in one; nothing was changed/);
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(home, 'settings.json'), 'utf8')).values.autoUpgrade, false, 'still off');
   const flag = await run(home, ['settings', 'set', 'requestTimeout', '120s', '--yes'], {interactive: false});
   assert.notStrictEqual(flag.code, 0, 'no --yes');
 });
@@ -291,6 +295,63 @@ test('start: says an outside edit and the ceiling\'s clamps, passes the clamped 
   assert.match(refused.err, /cannot be trusted .*, and this start would loosen maxOutputBytes: not starting; the operator fixes the file, or the settings are tightened back/);
 });
 
+// The runtime shows autoUpgrade as ch-local runs it (countinghouse --autoUpgrade): start passes on only once the
+// person has been told, as lib/auto-default.js autoState decides; never under a development override; and off where the
+// operator's ceiling forbids it, or can't be trusted. One source of truth: ch-local's.
+test('start: passes --autoUpgrade as ch-local runs it -- off until told, on once told or stored on, off under an older runtime, a dev override, a forbidding or untrusted ceiling', async () => {
+  const home = tmp('ch-home-');
+  const r = release();
+  const cmd = () => fakeIo({env: {COUNTINGHOUSE_HOME: home}, exec: npm()});
+  assert.strictEqual(await install({pack: 'ci-failure-triage', from: r.from}, cmd(), r.allow), 0);
+  const where = layout({COUNTINGHOUSE_HOME: home});
+  const go = async (env = {}) => {
+    const f = fakeIo({env: {COUNTINGHOUSE_HOME: home, GITHUB_TOKEN: 'secret', ...env}, homedir: '/nowhere'});
+    Object.assign(f, {pid: 4242, hostname: 'box-1', cwd: home, alive: () => true, trapSignals: () => () => {}, exit: () => {}});
+    let args = null;
+    let end = null;
+    f.spawn = (c, a) => { args = a; return {kill: () => {}, exited: new Promise((resolve) => { end = resolve; }), send: () => {}, onMessage: (fn) => setImmediate(() => fn({type: 'ready'}))}; };
+    const done = start({passThrough: []}, f);
+    for (let i = 0; end == null && i < 500; i++) await new Promise((res) => setTimeout(res, 10));
+    if (end != null) end(0);
+    await done;
+    return args == null ? null : args.filter((a, i) => args[i - 1] === '--autoUpgrade');
+  };
+  const told = () => fs.writeFileSync(path.join(home, 'upgrade-check.json'), JSON.stringify({defaultOnTold: Date.now() - 60e3}), {mode: 0o600});
+  assert.strictEqual(require('../lib/auto-default').overridden(where, {COUNTINGHOUSE_HOME: home}), null, 'premise: no development override');
+  // (the installed runtime at a version whose settings tool shows what start gives it, then an older one)
+  const runtimeAt = (version) => {
+    const pj = path.join(where.app, 'node_modules', 'countinghouse', 'package.json');
+    // (the test installs place no runtime package.json: made where there is none)
+    if (!fs.existsSync(pj)) { fs.mkdirSync(path.dirname(pj), {recursive: true}); fs.writeFileSync(pj, JSON.stringify({name: 'countinghouse', version})); return; }
+    const mode = fs.statSync(pj).mode;
+    fs.chmodSync(pj, 0o644);
+    fs.writeFileSync(pj, JSON.stringify({...JSON.parse(fs.readFileSync(pj, 'utf8')), version}));
+    fs.chmodSync(pj, mode);
+  };
+  runtimeAt(require('../lib/auto-default').AUTO_FLAG_RUNTIME);
+  reader(home, {state: 'none'});
+  fs.rmSync(path.join(home, 'upgrade-check.json'), {force: true});
+  assert.deepStrictEqual(await go(), ['off'], 'not told yet: off');
+  told();
+  assert.deepStrictEqual(await go(), ['on'], 'told: on');
+  assert.deepStrictEqual(await go({CH_LOCAL_DEV: '1'}), ['off'], 'a development override: off');
+  // (a runtime that can't show it: a home never set stays off, told or not -- F2)
+  runtimeAt('8.0.0');
+  assert.deepStrictEqual(await go(), ['off'], 'an older runtime: off');
+  runtimeAt(require('../lib/auto-default').AUTO_FLAG_RUNTIME);
+  // (an untrusted ceiling: off)
+  reader(home, {state: 'untrusted', file: '/etc/countinghouse/ceiling.json', problem: 'the file is not owned by root'});
+  assert.deepStrictEqual(await go(), ['off'], 'an untrusted ceiling: off');
+  reader(home, trusted({forbid: ['autoUpgrade']}));
+  assert.deepStrictEqual(await go(), ['off'], 'forbidden by the ceiling: off');
+  reader(home, {state: 'none'});
+  assert.strictEqual((await run(home, ['settings', 'set', 'autoUpgrade', 'off'], {interactive: false})).code, 0);
+  assert.deepStrictEqual(await go(), ['off'], 'stored off: off');
+  // (stored on: on)
+  assert.strictEqual((await run(home, ['settings', 'set', 'autoUpgrade', 'on'], {interactive: true, answers: ['y']})).code, 0);
+  assert.deepStrictEqual(await go(), ['on'], 'stored on: on');
+});
+
 // The runtime's own default never governs under ch-local: start passes the
 // two caps always (the stored value, or ch-local's default, after the
 // ceiling), so the two repositories' defaults cannot drift into a ceiling
@@ -452,7 +513,9 @@ test('the review of P4: an outside loosening the ceiling forbids is not applied 
     const done = start({passThrough: []}, f);
     for (let k = 0; !spawned && k < 300; k++) await new Promise((res) => setTimeout(res, 10));
     await done;
-    assert.match(f.err, /autoUpgrade was changed outside ch-local: off -> on \(this loosens a guarding setting\); not applied: its operator's ceiling forbids it/);
+    // (ch-local's own change to off, the file back at on: the history can't tell a lost write from a hand edit, so it is said
+    // as a change that may not have been made -- and, as P4 asks, not applied for the ceiling, at every start)
+    assert.match(f.err, /autoUpgrade is on; the change to off at [^ ]+ may not have been made \(this loosens a guarding setting\); not applied: its operator's ceiling forbids it/);
     assert.ok(spawned);
   }
   assert.deepStrictEqual(history(home).filter((h) => h.by === 'start').map((h) => h.change), ['changed outside ch-local, refused by the ceiling', 'changed outside ch-local, refused by the ceiling']);
