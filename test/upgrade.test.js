@@ -791,6 +791,35 @@ test('an upgrade installs with an allow that carries the release\'s shim', async
   }
 });
 
+// an upgrade that changes the shared runtime's shim: the client sessions open now keep the shim they started with until
+// they restart, so the closing line says so (business's words, 11-30); one that leaves the shim as it was says nothing
+test('an upgrade that changes the shim closes with the open sessions\' line; one that keeps it does not', async () => {
+  const OPEN = 'client sessions already open keep the old version until they restart: restart them, or reconnect countinghouse in each (in Claude Code, /mcp)';
+  const {editHome} = require('./store-helpers');
+  const inst = require('../lib/install');
+  const real = inst.install;
+  for (const [after, said] of [['0.6.0', true], ['0.5.0', false], [null, true]]) {
+    const s = setup({'@countinghouse/ch-local': '0.1.0'});
+    editHome(s.home, (r) => ({...r, shim: {package: '@countinghouse/ch-shim-test', version: '0.5.0'}}));
+    const w = await npmWorld(release());
+    // (the shim as the install left it: placed at a new version, the same one, or set aside)
+    inst.install = async (...args) => {
+      const code = await real(...args);
+      editHome(s.home, (r) => { const {shim, ...rest} = r; return after == null ? rest : {...rest, shim: {package: '@countinghouse/ch-shim-test', version: after}}; });
+      return code;
+    };
+    try {
+      const io = tty({env: {COUNTINGHOUSE_HOME: s.home}, answers: ['yes'], exec: npm(), fetch: realFetch});
+      assert.strictEqual(await upgrade({}, io, w.fromNpm), 0, io.err);
+      assert.strictEqual(io.out.includes(`\n${OPEN}\n`), said, `${after}: ${io.out}`);
+    } finally {
+      inst.install = real;
+      await w.close();
+      s.done();
+    }
+  }
+});
+
 // the medium on the upgrade fix (A1): a release whose pins are in a later
 // format this ch-local can't read names the way out, a fresh install by npx
 // of the latest, on THIS home (COUNTINGHOUSE_HOME named when it is not the
