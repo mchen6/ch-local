@@ -2737,7 +2737,7 @@ const otherRefusedBy = (reply, opts = {}) => running(Object.assign({answer: (m) 
 const loadsOf = (s, name) => s.requests.filter((m) => m.type === 'load' && m.name === name);
 
 test('a runtime that speaks the codes: a load refused CONTROL_FAILED says the runtime\'s reason, cleaned, and promises no restart', async () => {
-  const reason = '@countinghouse/ch-pack-other: the package at that directory is \u001b[2Jevil‮name';
+  const reason = '@countinghouse/ch-pack-other: the package at that directory is \u001b[2Jevil\u202ename';
   const s = await otherRefusedBy({ok: false, code: 'CONTROL_FAILED', message: reason}, {codes: NEW_CODES});
   try {
     assert.strictEqual(await addPack({pack: 'other', from: s.r.from}, s.cmd(), s.r.allow), 0);
@@ -2745,7 +2745,7 @@ test('a runtime that speaks the codes: a load refused CONTROL_FAILED says the ru
     const status = require('../lib/command-line').chLocal(layout({COUNTINGHOUSE_HOME: s.home}), 'status');
     const line = `ch-pack-other not loaded (CONTROL_FAILED): @countinghouse/ch-pack-other: the package at that directory is ?[2Jevil?name. A restart won't load it until that's fixed; \`${status}\` shows its state.`;
     assert.ok(s.f.err.includes(line), s.f.err.slice(-1500));
-    assert.ok(!/[\u001b‮]/.test(s.f.err), 'the reason cleaned');
+    assert.ok(!/[\u001b\u202e]/.test(s.f.err), 'the reason cleaned');
     assert.ok(!s.f.err.includes('ch-pack-other added 0.3.0: not applied in place'), 'no restart promise');
   } finally {
     s.end();
