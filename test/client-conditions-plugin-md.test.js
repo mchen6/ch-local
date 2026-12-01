@@ -253,7 +253,7 @@ test('newly unreadable: a plugin swept past 20000 folders, or past 64 levels', (
 // entry listed, per file read -- a few times a folder in all)
 const stepping = (step) => { let t = 0; return () => { const now = t; t += step; return now; }; };
 
-test('newly unreadable: a scan past its time, though under every folder and file bound', () => {
+test('newly said apart (too long to check): a scan past its time, though under every folder and file bound', () => {
   const w = world();
   for (let i = 0; i < 1600; i++) fs.mkdirSync(path.join(w.plugin, 'node_modules', `m${i}`), {recursive: true});
   assert.deepStrictEqual(w.ask({}, {clock: stepping(1)}), TOO_LATE, 'a millisecond a folder');
@@ -279,7 +279,7 @@ test('the time is the whole scan\'s: 150 of the user\'s skills and a plugin of 4
   assert.deepStrictEqual(v.ask({}, {clock: stepping(1)}), TOO_LATE, 'together');
 });
 
-test('the scan\'s time is 1500 ms exactly: at it, still read; a millisecond past it, unreadable', () => {
+test('the scan\'s time is 1500 ms exactly: at it, still read; a millisecond past it, too long to check', () => {
   const w = world();
   w.write(path.join(w.plugin, 'skills', 's', 'SKILL.md'), PLAIN_MD);
   // (the clock read at the start, then `then` at every later read)
@@ -340,4 +340,13 @@ test('past its time, and something else unreadable too: said as unreadable; past
   assert.deepStrictEqual(w.ask({}, {clock: stepping(1)}), TOO_LATE, 'alone');
   w.write(path.join(w.home, '.claude', 'settings.json'), '{"hooks": ');
   assert.deepStrictEqual(w.ask({}, {clock: stepping(1)}), UNREADABLE, 'with an unreadable settings file');
+});
+
+test('past its time with a plugin folder given that is relative or missing: said as unreadable, never as too long', () => {
+  const w = world();
+  // (the time runs out in the plugin cache's listing, before anything else of the plugins is looked at)
+  for (let i = 0; i < 400; i++) fs.mkdirSync(path.join(w.home, '.claude', 'plugins', 'cache', `mkt${i}`), {recursive: true});
+  assert.deepStrictEqual(w.ask({}, {clock: stepping(5)}), TOO_LATE, 'nothing else wrong');
+  assert.deepStrictEqual(w.ask({CLAUDE_CODE_PLUGIN_DIRS: 'rel/dir'}, {clock: stepping(5)}), UNREADABLE, 'relative');
+  assert.deepStrictEqual(w.ask({CLAUDE_CODE_PLUGIN_DIRS: path.join(w.root, 'no-such-dir')}, {clock: stepping(5)}), UNREADABLE, 'missing');
 });

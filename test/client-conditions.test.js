@@ -236,12 +236,12 @@ test('review: no cwd (removed), or anything unexpected, is unreadable, never a t
   assert.deepStrictEqual(w.ask({parentCommandLines: () => [[42]]}), {mayElicit: false, why: 'client settings unreadable'});
 });
 
-test('review: the service answers within its wait while the ancestry is still read, then from it, latching', async () => {
+test('review: the service answers within its wait while the ancestry is still read (too long to check), then from it, latching', async () => {
   const {conditionsService} = require('../lib/client-conditions');
   const w = world();
   let resolve;
   const svc = conditionsService({home: w.home, cwd: w.cwd, env: w.env, managedFile: w.managed, stopAt: w.root}, {ancestry: new Promise((r) => { resolve = r; }), waitMs: 30});
-  assert.deepStrictEqual(await svc.check(CC), {mayElicit: false, why: 'client settings unreadable'});
+  assert.deepStrictEqual(await svc.check(CC), {mayElicit: false, why: 'client settings took too long to check'});
   resolve([['claude']]);
   await svc.ready;
   assert.deepStrictEqual(await svc.check(CC), {mayElicit: true, why: null});
