@@ -240,3 +240,50 @@ test('with the shipped data, uninstall asks in zh-CN at a terminal, and in Engli
   // (every question the table has is in the data)
   assert.deepStrictEqual(Object.keys(data), Object.keys(require('../lib/messages/en')));
 });
+
+// Phase 1 is the questions a person answers at a terminal, nothing else: every other line stays English until a client
+// can say a command is an agent's (one could run it on a pseudo-terminal). Pinned both ways: in the code, every use of
+// the language goes straight into a question; and run, no command's own output shows another language.
+test('only a question is ever in another language: every use of the renderer in lib/ is a question\'s own text', () => {
+  const lib = path.join(__dirname, '..', 'lib');
+  const uses = [];
+  const walk = (dir) => {
+    for (const e of fs.readdirSync(dir, {withFileTypes: true})) {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) { walk(p); continue; }
+      if (!e.name.endsWith('.js') || p === path.join(lib, 'locale.js') || p === path.join(lib, 'messages', 'en.js')) continue;
+      fs.readFileSync(p, 'utf8').split('\n').forEach((line, n) => {
+        if (/locale'\)|messages\/en'\)/.test(line)) uses.push({at: `${path.relative(lib, p)}:${n + 1}`, line});
+      });
+    }
+  };
+  walk(lib);
+  assert.ok(uses.length >= 11, `found ${uses.length}`);
+  for (const {at, line} of uses) {
+    // (the setting's list of languages, or a question: the renderer's text handed whole to io.ask or io.readHidden)
+    const listed = /require\('\.\/locale'\)\.LANGUAGES\b/.test(line) && !/forIo|renderer|say\(/.test(line);
+    const asked = /\bio\.(ask|readHidden)\((?:questionOf\([^)]*, )?(?:keepData \? )?require\('\.\/locale'\)\.forIo\(io\)\.say\('stderr'\)/.test(line);
+    assert.ok(listed || asked, `${at}: ${line.trim()}`);
+  }
+});
+
+test('only a question is ever in another language: with every message translated, at a terminal, each command\'s own output is English', async () => {
+  const dir = pseudoDir();
+  const MARKED = /[äëïöü]/;
+  const runs = [['status'], ['settings', 'get'], ['settings', 'set', 'autoUpgrade', 'off'], ['settings', 'set', 'autoUpgrade', 'on'],
+    ['settings', 'reset'], ['upgrade', '--check'], ['credentials', 'list'], ['uninstall']];
+  let asked = 0;
+  for (const answer of ['y', 'n']) {
+    const home = tmp('ch-locale-only-');
+    await cli(home, ['settings', 'set', 'language', 'zh-CN']);
+    for (const argv of runs) {
+      const io = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: home}}), {interactive: true, stdoutTTY: true, stderrTTY: true, localesDir: dir});
+      io.ask = async (q) => { io.asked.push(q); return answer; };
+      await main(argv, io);
+      asked += io.asked.filter((q) => MARKED.test(q)).length;
+      assert.ok(!MARKED.test(io.out), `${argv.join(' ')} (${answer}) stdout: ${io.out}`);
+      assert.ok(!MARKED.test(io.err), `${argv.join(' ')} (${answer}) stderr: ${io.err}`);
+    }
+  }
+  assert.ok(asked >= 3, `questions asked in the pseudo-language: ${asked}`);
+});
