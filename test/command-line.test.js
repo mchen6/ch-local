@@ -404,3 +404,18 @@ test('fitNotice: a cut explanation carries no backtick, so no half command; the 
   assert.ok(out.endsWith(tail), out);
   assert.ok(!out.slice(0, out.length - tail.length).includes('`'), `a backtick left in the cut explanation: ${out}`);
 });
+
+// displayText: ch-local's own words as a terminal shows them -- quotes, backticks and the shell's characters kept; every
+// character that can move the cursor or hide a line shown as "?"; cut never inside a command (the medium on the
+// status quotes)
+test('displayText keeps a command\'s characters, cleans every invisible one, and never cuts inside a command', () => {
+  const {displayText} = require('../lib/command-line');
+  assert.strictEqual(displayText('run `a "b" $c 100% !^\\d`'), 'run `a "b" $c 100% !^\\d`');
+  for (const cp of [0x1b, 0x7f, 0x85, 0xad, 0x200b, 0x200e, 0x202e, 0x2066, 0x2028, 0x2029, 0xfeff, 0xfff9, 0xfffb, 0xe0001, 0xe0041, 0xe007f, 0xe0100, 0xe01ef, 0x2800, 0x180e, 0x3164, 0xfe0f]) {
+    assert.strictEqual(displayText(`a${String.fromCodePoint(cp)}b`), 'a?b', cp.toString(16));
+  }
+  const long = `${'x'.repeat(280)} run \`npx @countinghouse/ch-local credentials add some-module\` now`;
+  const cut = displayText(long, 300);
+  assert.ok(cut.endsWith('…') && (cut.match(/`/g) || []).length % 2 === 0 && !cut.includes('credentials add some-mo'), cut);
+  assert.strictEqual([...displayText('\u{1F600}'.repeat(400), 300)].length, 300, 'cut by code points');
+});
