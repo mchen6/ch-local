@@ -34,6 +34,7 @@ const fakeTls = ({available = true, extra = []} = {}) => {
 };
 const ca = () => require('../lib/extra-ca');
 const NOTE = 'Node 22.19 or later (on Node 24, 24.5 or later)';
+const NOTE_SYSTEM = 'Node 22.19 or later (on Node 24, 24.6 or later)';
 
 test('the setting: an absolute path to a readable regular file or system, a loosening; none clears it; anything else refused', () => {
   const {where, home} = setup();
@@ -278,7 +279,7 @@ test('status and the notice in business\'s words', {skip: !POSIX}, () => {
   setTo(where, 'system');
   assert.deepStrictEqual(ca().statusLines(where, {...opts, tls: fakeTls()}), ['extra certificate authorities: the operating system\'s certificate store (the setting extraCaCerts)']);
   assert.deepStrictEqual(ca().statusLines(where, {...opts, tls: fakeTls({available: false}), version: 'v22.16.0'}),
-    [`extra certificate authorities: not used: the operating system's certificate store (the setting extraCaCerts) needs ${NOTE}, and this Node is v22.16.0: upgrade Node, or name a PEM file instead (\`ch-local settings set extraCaCerts <file>\`)`]);
+    [`extra certificate authorities: not used: the operating system's certificate store (the setting extraCaCerts) needs ${NOTE_SYSTEM}, and this Node is v22.16.0: upgrade Node, or name a PEM file instead (\`ch-local settings set extraCaCerts <file>\`)`]);
   assert.deepStrictEqual(ca().statusLines(where, {...opts, tls: fakeTls(), ceiling: {state: 'trusted', ceiling: {forbid: ['extraCaCerts']}}}),
     ['extra certificate authorities: not used: the operating system\'s certificate store (the setting extraCaCerts), because the operator\'s ceiling forbids it']);
   const cmds = ['ch-local settings set extraCaCerts <file>', 'ch-local settings set extraCaCerts system'];
@@ -378,4 +379,18 @@ test('a set refuses what a start would not use: a file another user could change
   // (a hand edit that stores one makes the settings file one that can't be used, as any value out of its bounds does)
   fs.writeFileSync(where.settings, JSON.stringify({version: 1, values: {extraCaCerts: path.join(home, 'esc\u001b.pem')}}));
   assert.ok(settings.readSettings(where).error != null);
+});
+
+// system on Node 24.5: the store functions are there, but a child Node reads NODE_USE_SYSTEM_CA only from 24.6 (22.19 on
+// Node 22): not used anywhere there, and status says so (the Fable high on #260, L1)
+test('system needs Node 22.19 or 24.6: on 24.5 it is used nowhere, and status names 24.6', () => {
+  const {where} = setup();
+  setTo(where, 'system');
+  const tls = fakeTls();
+  const on245 = ca().applyAtStart(where, {env: {}, tls, canExecve: true, version: 'v24.5.0'});
+  assert.deepStrictEqual([on245.problem, tls.set], ['needs a newer Node', null]);
+  assert.deepStrictEqual(ca().childEnv(where, {tls, version: 'v24.5.0'}), {});
+  assert.deepStrictEqual(ca().childEnv(where, {tls, version: 'v24.6.0'}), {NODE_USE_SYSTEM_CA: '1'});
+  assert.deepStrictEqual(ca().statusLines(where, {settingsCommand: 'x', fileCommand: 'ch-local settings set extraCaCerts <file>', tls, version: 'v24.5.0', env: {}}),
+    ['extra certificate authorities: not used: the operating system\'s certificate store (the setting extraCaCerts) needs Node 22.19 or later (on Node 24, 24.6 or later), and this Node is v24.5.0: upgrade Node, or name a PEM file instead (`ch-local settings set extraCaCerts <file>`)']);
 });
