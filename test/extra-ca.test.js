@@ -296,6 +296,28 @@ test('status and the notice in business\'s words', {skip: !POSIX}, () => {
     'could not restart without the environment\'s TLS-trust variables (ENOMEM); unset NODE_EXTRA_CA_CERTS, NODE_OPTIONS, and run it again');
 });
 
+// (start's home is the kernel's real path of what was given, a link to a link resolved: run twice, as it is and with the
+// kernel's answer another spelling of the same folder (a Windows short name, here "<dir>/."), which the JS one never
+// gives -- so a home read by the JS realpath fails the second run)
+test('start\'s --home is the kernel\'s real path of the folder given, through a link to a link', {skip: process.platform === 'win32' && 'directory links'}, () => {
+  const {startOptions} = require('../bin/ch-local.js');
+  const real = tmp('ch-extraca-real-');
+  const one = `${real}-l1`;
+  const two = `${real}-l2`;
+  fs.symlinkSync(real, one, 'dir');
+  fs.symlinkSync(one, two, 'dir');
+  const realNative = fs.realpathSync.native;
+  try {
+    assert.strictEqual(startOptions(['--stdio', '--home', two]).home, realNative(two));
+    fs.realpathSync.native = (p, ...rest) => { const r = realNative(p, ...rest); return r === realNative(real) ? `${r}${path.sep}.` : r; };
+    assert.strictEqual(startOptions(['--stdio', '--home', two]).home, `${realNative(real)}${path.sep}.`, 'the kernel\'s answer, as given');
+  } finally {
+    fs.realpathSync.native = realNative;
+    fs.rmSync(two, {force: true});
+    fs.rmSync(one, {force: true});
+  }
+});
+
 test('in-process trust follows the command\'s own home (--home), never the environment\'s, and none for a home that is no absolute path', () => {
   const {trustWhere} = require('../bin/ch-local.js');
   const a = tmp('ch-extraca-a-');

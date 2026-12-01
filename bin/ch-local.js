@@ -476,7 +476,8 @@ function startOptions(rest) {
   }
   return {home, ownRuntime, next: i, problem: null};
 }
-// start's --home value: an absolute path to a directory this user owns, as its real path -> {home, problem}
+// start's --home value: an absolute path to a directory this user owns, as its real path by the kernel (never the JS
+// one, which spells some Windows paths otherwise) -> {home, problem}
 function startHome(v) {
   const {isFullPath, homeOwnershipProblem} = require('../lib/home');
   if (typeof v !== 'string' || !isFullPath(v)) return {problem: '--home must be an absolute path'};
@@ -484,7 +485,7 @@ function startHome(v) {
   let st = null;
   try { st = fs.statSync(v); } catch (err) { st = null; }
   if (st == null || !st.isDirectory()) return {problem: `--home ${v} is not a directory`};
-  const home = fs.realpathSync(v);
+  const home = fs.realpathSync.native(v);
   const owned = homeOwnershipProblem(home);
   if (owned != null) return {problem: `--home ${v}: ${owned}`};
   return {home, problem: null};
