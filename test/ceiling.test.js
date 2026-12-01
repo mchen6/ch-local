@@ -352,6 +352,25 @@ test('start: passes --autoUpgrade as ch-local runs it -- off until told, on once
   } finally {
     fs.rmSync(path.join(home, 'upgrade-check.json'), {recursive: true, force: true});
   }
+  // (a tell that fails once, transiently: off, and no later tell this start -- the background check doesn't run; and
+  // a tell another start made first: off here, nothing said, no throw -- the code review of this change, 3 and 1)
+  const ad = require('../lib/auto-default');
+  const realMark = ad.markTold;
+  try {
+    let calls = 0;
+    ad.markTold = (...a) => { calls += 1; if (calls === 1) throw Object.assign(new Error('busy'), {code: 'EBUSY'}); return realMark(...a); };
+    assert.deepStrictEqual(await go(), ['off'], 'a tell that failed once: off');
+    await new Promise((res) => setTimeout(res, 100));
+    assert.deepStrictEqual([calls, toldEntries()], [1, before + 1], 'and no second try that start');
+    assert.doesNotMatch(lastErr, /automatic upgrades are now on/);
+    fs.rmSync(path.join(home, 'upgrade-check.json'), {force: true});
+    ad.markTold = () => false;
+    assert.deepStrictEqual(await go(), ['off'], 'told by another start first: this one says nothing');
+    assert.doesNotMatch(lastErr, /automatic upgrades are now on/);
+  } finally {
+    ad.markTold = realMark;
+    fs.rmSync(path.join(home, 'upgrade-check.json'), {force: true});
+  }
   told();
   assert.deepStrictEqual(await go(), ['on'], 'told: on');
   assert.deepStrictEqual(await go({CH_LOCAL_DEV: '1'}), ['off'], 'a development override: off');
