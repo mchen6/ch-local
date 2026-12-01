@@ -78,7 +78,7 @@ test.afterEach(() => {
 });
 
 async function running({answer = () => ({ok: true}), timeoutMs, passThrough = [], duringSpawn = null, beforeStart = null, shared = false, ghToken = null, home: reuse = null, deep = false,
-  env = {}, bound = 'stored', clientAncestry = Promise.resolve({lines: null, policyPresent: false}), release: running_release = null, heldRetryMs = null, codes = undefined} = {}) {
+  env = {}, bound = 'stored', clientAncestry = Promise.resolve({lines: null, policyPresent: false}), release: running_release = null, heldRetryMs = null, keptRetryMs = null, keptSchedule = null, codes = undefined} = {}) {
   // (deep: a home whose launcher path is as long as a user's, or longer:
   // the notices' 200 characters are measured with it -- #147's M3; 'long':
   // one far longer, where a line is cut before its command; 'far': one whose
@@ -98,6 +98,8 @@ async function running({answer = () => ({ok: true}), timeoutMs, passThrough = []
   // recordRelease)
   f.selfVersion = '0.2.0';
   if (heldRetryMs != null) f.heldRetryMs = heldRetryMs;
+  if (keptRetryMs != null) f.keptRetryMs = keptRetryMs;
+  if (keptSchedule != null) f.keptSchedule = keptSchedule;
   // release: the running release's allowlist, for a withdrawn pack's tests (else the shipped one)
   // (by default fakeIo's: the packs the home holds are listed)
   if (running_release != null) f.release = running_release;
@@ -2813,6 +2815,137 @@ for (const code of ['CONTROL_OPERATION_UNDER_WAY', 'CONTROL_STILL_UNLOADING', 'C
     }
   });
 }
+
+// (countinghouse's CONTROL_KEPT_UNKNOWN: a load that would keep a module between runs, refused before anything loads --
+// a passing state, read as a load that reached nothing and sent again shortly, said only if it still can't)
+const KEPT_CODES = [...new Set([...NEW_CODES, 'CONTROL_KEPT_UNKNOWN'])].sort();
+// (each kept retry handed to the test and run on the next turn of the loop: counted, never timed. One write may be
+// seen twice on Windows -- two applies, each sending the load -- so no case counts loads against a fixed number)
+const handedRetries = () => { const retries = []; return {retries, keptSchedule: (fn) => { retries.push(fn); setImmediate(fn); return {}; }}; };
+const loadedOther = (s) => JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8')).loaded['@countinghouse/ch-pack-other'] != null;
+test('a runtime that speaks CONTROL_KEPT_UNKNOWN: the load is sent again shortly, nothing said, and loads once it can', async () => {
+  let n = 0;
+  const h = handedRetries();
+  const s = await otherRefusedBy(null, {codes: KEPT_CODES, keptSchedule: h.keptSchedule,
+    answer: (m) => (m.type === 'load' && m.name === '@countinghouse/ch-pack-other' && (n += 1) <= 2 ? {ok: false, code: 'CONTROL_KEPT_UNKNOWN', message: 'x'} : {ok: true})});
+  try {
+    assert.strictEqual(await addPack({pack: 'other', from: s.r.from}, s.cmd(), s.r.allow), 0);
+    await until(() => loadedOther(s));
+    assert.ok(h.retries.length >= 1 && h.retries.length <= 2, `retried by its own retries: ${h.retries.length}`);
+    assert.ok(!/ch-pack-other[^\n]*not (applied|loaded) in place/.test(s.f.err), s.f.err.slice(-1500));
+    assert.ok(!s.f.err.includes(UNCONFIRMED), 'never the unconfirmed line');
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
+test('a runtime that speaks CONTROL_KEPT_UNKNOWN, answering it every time: after the tries, the not-applied line, once; never the refused or unconfirmed one', async () => {
+  const h = handedRetries();
+  const s = await otherRefusedBy({ok: false, code: 'CONTROL_KEPT_UNKNOWN', message: 'x'}, {codes: KEPT_CODES, keptSchedule: h.keptSchedule});
+  try {
+    assert.strictEqual(await addPack({pack: 'other', from: s.r.from}, s.cmd(), s.r.allow), 0);
+    await until(() => /ch-pack-other[^\n]*: not applied in place \(CONTROL_KEPT_UNKNOWN\)/.test(s.f.err));
+    // (at most four of its own retries before the line -- fewer where another apply's load answered so after one came due)
+    assert.ok(h.retries.length >= 1 && h.retries.length <= 4, `its own retries: ${h.retries.length}`);
+    assert.ok(loadsOf(s, '@countinghouse/ch-pack-other').length >= 5, 'five tries at least');
+    assert.strictEqual((s.f.err.match(/not applied in place \(CONTROL_KEPT_UNKNOWN\)/g) || []).length, 1, s.f.err.slice(-1500));
+    assert.ok(!s.f.err.includes(UNCONFIRMED) && !s.f.err.includes('A restart won\'t load it'), s.f.err.slice(-1500));
+    const run = JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8'));
+    assert.deepStrictEqual(run.loaded, TRIAGE_LOADED, 'not taken as loaded');
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
+// (each retry handed to the test, which runs it when it chooses: what is retried, and when, is counted, never timed)
+test('CONTROL_KEPT_UNKNOWN: other applies meanwhile send the load but use no try; once the tries are used up, read as a busy load is, never retried on its own', async () => {
+  const retries = [];
+  const s = await otherRefusedBy({ok: false, code: 'CONTROL_KEPT_UNKNOWN', message: 'x'}, {codes: KEPT_CODES, keptSchedule: (fn) => { retries.push(fn); return {}; }});
+  const LINE = /not applied in place \(CONTROL_KEPT_UNKNOWN\)/g;
+  const loads = () => loadsOf(s, '@countinghouse/ch-pack-other').length;
+  const refusals = () => s.history().filter((h) => h.module === '@countinghouse/ch-pack-other' && /^CONTROL_KEPT_UNKNOWN/.test(h.problem || '')).length;
+  const edit = (v) => require('../lib/settings').setSetting(layout({COUNTINGHOUSE_HOME: s.home}), 'upgradeCheck', v, {by: 'cli'});
+  try {
+    assert.strictEqual(await addPack({pack: 'other', from: s.r.from}, s.cmd(), s.r.allow), 0);
+    await until(() => retries.length === 1);
+    // (other applies while that retry waits: each sends the load, answered so -- none is a try, none another retry)
+    for (const v of ['weekly', 'daily', 'weekly', 'daily']) {
+      const n = loads();
+      edit(v);
+      await until(() => loads() > n);
+    }
+    // (its own retries, run one by one until the line -- the applies run one at a time, so each retry's answer comes
+    // after those applies' answers. Had they been tries, the line would come before any retry ran; it comes only after
+    // at least three of its own -- four, unless another apply's load was answered just after one came due)
+    let fired = 0;
+    while ((s.f.err.match(LINE) || []).length === 0) {
+      await until(() => retries.length > fired || (s.f.err.match(LINE) || []).length > 0);
+      if ((s.f.err.match(LINE) || []).length > 0) break;
+      retries[fired++]();
+    }
+    assert.ok(fired >= 3 && fired <= 4, `the line after its own retries, none from the other applies: ${fired}`);
+    // (after the tries: an apply's load answered so is recorded, as a busy one's is; no retry of its own is armed)
+    const handed = retries.length;
+    const recorded = refusals();
+    edit('weekly');
+    await until(() => refusals() > recorded);
+    assert.strictEqual(retries.length, handed, 'no retry of its own after the tries');
+    assert.strictEqual((s.f.err.match(LINE) || []).length, 1, s.f.err.slice(-1500));
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
+test('CONTROL_KEPT_UNKNOWN, then busy on its retry: still quiet, retried, and loads', async () => {
+  let n = 0;
+  const answers = [{ok: false, code: 'CONTROL_KEPT_UNKNOWN', message: 'x'}, {ok: false, code: 'CONTROL_BUSY'}];
+  const h = handedRetries();
+  const s = await otherRefusedBy(null, {codes: KEPT_CODES, keptSchedule: h.keptSchedule,
+    answer: (m) => (m.type === 'load' && m.name === '@countinghouse/ch-pack-other' && n < answers.length ? answers[n++] : {ok: true})});
+  try {
+    assert.strictEqual(await addPack({pack: 'other', from: s.r.from}, s.cmd(), s.r.allow), 0);
+    await until(() => loadedOther(s));
+    assert.strictEqual(n, answers.length, 'both answers given before it loaded');
+    assert.ok(!/ch-pack-other[^\n]*not (applied|loaded) in place/.test(s.f.err), s.f.err.slice(-1500));
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
+test('CONTROL_KEPT_UNKNOWN\'s retry ends with start: nothing sent after it ends', async () => {
+  // (the retry handed over and held; run only after start ended: it sends nothing)
+  const retries = [];
+  const s = await otherRefusedBy({ok: false, code: 'CONTROL_KEPT_UNKNOWN', message: 'x'}, {codes: KEPT_CODES, keptSchedule: (fn) => { retries.push(fn); return {}; }});
+  let sent;
+  try {
+    assert.strictEqual(await addPack({pack: 'other', from: s.r.from}, s.cmd(), s.r.allow), 0);
+    await until(() => retries.length >= 1);
+  } finally {
+    s.end();
+    await s.done;
+    sent = loadsOf(s, '@countinghouse/ch-pack-other').length;
+  }
+  for (const fn of retries) fn();
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(loadsOf(s, '@countinghouse/ch-pack-other').length, sent, 'no retry after start ended');
+});
+
+test('a runtime that doesn\'t name CONTROL_KEPT_UNKNOWN among its codes: the code read as any other it doesn\'t speak (unconfirmed), never retried', async () => {
+  const retries = [];
+  const s = await otherRefusedBy({ok: false, code: 'CONTROL_KEPT_UNKNOWN', message: 'x'}, {codes: NEW_CODES.filter((c) => c !== 'CONTROL_KEPT_UNKNOWN'), keptSchedule: (fn) => { retries.push(fn); return {}; }});
+  try {
+    assert.strictEqual(await addPack({pack: 'other', from: s.r.from}, s.cmd(), s.r.allow), 0);
+    await until(() => s.f.err.includes(UNCONFIRMED));
+    assert.strictEqual(retries.length, 0, 'no retry armed');
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
 
 // (the 8.0.0 pairing: a 1.0 start's runtime, which says no codes and answers
 // CONTROL_FAILED for loaded already, busy and refused alike)
