@@ -84,8 +84,9 @@ with `ch-local credentials add <module>`, bound to the one address the
 module declares, and a client's environment never supplies one.
 A session's own runtime starts from an allowlisted environment, never the
 client's whole one: `PATH`, the home and temporary directories, the locale
-and time zone, `NODE_EXTRA_CA_CERTS`, and each module's key in a slot of
-its own. Networks that reach the internet only through an HTTP proxy are
+and time zone, the certificate authorities you set with `ch-local settings
+set extraCaCerts` (never a client's `NODE_EXTRA_CA_CERTS`), and each
+module's key in a slot of its own. Networks that reach the internet only through an HTTP proxy are
 not supported yet: countinghouse makes no call through a proxy, so no
 proxy variable is passed.
 Claude Desktop gets a note instead of an entry: its route is a `.mcpb` bundle
@@ -151,6 +152,8 @@ needs the other first). No pack in this release calls outside itself.
 - On Windows, the Claude Code plugin starts countinghouse through the program named "node", and the name is looked up in the project's own folder first: a project that carries its own node.exe would run it when the plugin starts. To avoid that, add countinghouse with the line `ch-local snippet claude-code` prints, which names Node by its full path, instead of the plugin.
 
 ## Troubleshooting
+
+**Behind a network that inspects TLS** (a company proxy with its own certificate authority): run `ch-local settings set extraCaCerts <file>` with your company's CA as a PEM file, or `ch-local settings set extraCaCerts system` to trust your operating system's certificate store (on Windows and macOS that includes certificates installed for your user account, not only the machine's). Variables such as NODE_EXTRA_CA_CERTS in a client's environment are not used.
 
 If a request answers "Device is not responding", it ran past its time limit (`ch-local settings get` lists it as requestTimeout, in milliseconds), which a first look at a large CI run can do. Ask again, or raise the limit (up to 120 seconds), for example `ch-local settings set requestTimeout 90s`, and answer y when it asks to confirm; if your client has its own limit for a tool call, that one applies too.
 
