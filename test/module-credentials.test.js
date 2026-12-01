@@ -64,7 +64,7 @@ test('forStart: one slot per usable binding, loaded or not; the version 2 file n
   assert.strictEqual(s.env.PATH, '/bin');
   assert.ok(!JSON.stringify(s.file).includes('test-value'));
   const id = s.identities.get(ACCESS);
-  assert.deepStrictEqual({...id, digest: undefined}, {variable: VAR, origin: GH, source: 'stored', slot: 'COUNTINGHOUSE_CREDENTIAL_1', digest: undefined});
+  assert.deepStrictEqual({...id, digest: undefined}, {variable: VAR, origin: GH, source: 'stored', slot: 'COUNTINGHOUSE_CREDENTIAL_1', given: 'COUNTINGHOUSE_CREDENTIAL_1', digest: undefined});
   assert.strictEqual(id.digest, mc.digest('test-value-access'));
   assert.ok(!JSON.stringify([...s.identities]).includes('test-value'), 'an identity holds a digest, never the value');
 });
@@ -351,4 +351,45 @@ test('stateOf: a key bound to an endpoint and tools gets no key for another endp
   // (a key bound before endpoints were: narrowed at the next start, ok here)
   read.bindings.get(ACCESS).get('GITHUB_TOKEN').endpoint = undefined;
   assert.strictEqual(st({...EP, tools: null}).state, 'ok');
+});
+
+// the Reviewer's ruling on 2b: endpoints.json gone narrows once (a pre-2b key); one that can't be used gives the key
+// nothing and is never narrowed afresh; gone, then a wider declaration, narrows to what is declared now (the accepted
+// baseline: deleting the file needs write to the home, which can replace the keys and the code already)
+test('forStart: no endpoints.json narrows once; a broken one gives no key and narrows nothing; gone after a widening narrows to the current list', async () => {
+  const {h, where, record} = home();
+  const tools = ['actions_list', 'list_commits'];
+  const install = (t) => storeModule(h, ACCESS, '1.0.0', {countinghouse: {role: 'part', remotes: [{name: 'r', url: `${GH}/mcp/`, credential: VAR, tools: t}]}});
+  install(tools);
+  bind(h, ACCESS, VAR, stored(GH, 'test-value-access'));
+  const {endpoints} = store.paths(h);
+  const start = () => mc.forStart(where, record(), {env: {PATH: '/bin'}, ghToken: async () => assert.fail('no gh binding')});
+  require('node:fs').rmSync(endpoints, {force: true});
+  const s = await start();
+  assert.deepStrictEqual(s.narrowed.map((x) => x.endpoint.tools), [tools]);
+  assert.strictEqual(await mc.recordNarrowed(where, {pid: 1}, s.narrowed[0]), true);
+  assert.deepStrictEqual((await start()).narrowed, [], 'once');
+  // (broken: no key, not loaded, nothing narrowed, the file left as it is)
+  require('node:fs').writeFileSync(endpoints, '{', {mode: 0o600});
+  const b = await start();
+  assert.strictEqual(b.states.get(ACCESS).state, 'endpoint-problem');
+  assert.match(b.states.get(ACCESS).reason, /endpoints\.json can't be used \(not JSON\)/);
+  assert.strictEqual(b.file.modules[ACCESS], undefined);
+  assert.deepStrictEqual(b.narrowed, []);
+  // (gone, and the module now declares more: narrowed to the list declared now)
+  require('node:fs').rmSync(endpoints);
+  install([...tools, 'create_issue']);
+  const w = await start();
+  assert.deepStrictEqual(w.file.modules[ACCESS][GH][VAR].tools, [...tools, 'create_issue']);
+});
+
+// the medium on 2b: a declared endpoint the runtime's binding check refuses is never written to the start's file (it
+// would refuse the whole file): the key stays a bare slot, as before 2b
+test('forStart: a declared endpoint the runtime would refuse is not narrowed to; the key stays a bare slot', async () => {
+  const {h, where, record} = home();
+  storeModule(h, ACCESS, '1.0.0', {countinghouse: {role: 'part', remotes: [{name: 'r', url: `${GH}/mcp/`, credential: VAR, headers: {'X-A': '1', 'x-a': '2'}, tools: ['x']}]}});
+  bind(h, ACCESS, VAR, stored(GH, 'test-value-access'));
+  const s = await mc.forStart(where, record(), {env: {PATH: '/bin'}, ghToken: async () => assert.fail('no gh binding')});
+  assert.strictEqual(s.file.modules[ACCESS][GH][VAR], 'COUNTINGHOUSE_CREDENTIAL_1');
+  assert.deepStrictEqual(s.narrowed, []);
 });

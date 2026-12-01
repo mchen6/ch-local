@@ -234,7 +234,8 @@ test('a version 1 store is read in place as a binding for its recorded module, t
   const rotated = made();
   assert.strictEqual(await credentials({action: 'add', name: 'ch-access-github', to: ORIGIN}, io(h, {terminal: false, stdin: rotated})), 0);
   const doc = JSON.parse(fs.readFileSync(path.join(h, 'credentials', 'credentials.json'), 'utf8'));
-  assert.deepStrictEqual(doc, {v: 2, modules: {[ACCESS]: {[VAR]: {origin: ORIGIN, source: 'stored', value: rotated, endpoint: {url: `${ORIGIN}/mcp/`, headers: {}, tools: null}}}}});
+  assert.deepStrictEqual(doc, {v: 2, modules: {[ACCESS]: {[VAR]: {origin: ORIGIN, source: 'stored', value: rotated}}}});
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(store.paths(h).endpoints, 'utf8')).modules[ACCESS][VAR], {origin: ORIGIN, url: `${ORIGIN}/mcp/`, headers: {}, tools: null}, 'the endpoint beside it');
 });
 
 test('a credentials directory or file that fails a check is refused, said with the fix, never repaired, and nothing is written through or beside it', POSIX, async () => {
@@ -250,7 +251,7 @@ test('a credentials directory or file that fails a check is refused, said with t
   assert.match(loose.err, /Nothing was changed\./);
   assert.strictEqual(fs.statSync(dir).mode & 0o777, 0o755, 'not repaired');
   assert.strictEqual(fs.readFileSync(file, 'utf8'), before);
-  assert.deepStrictEqual(fs.readdirSync(dir), ['credentials.json'], 'nothing written beside it');
+  assert.deepStrictEqual(fs.readdirSync(dir).sort(), ['credentials.json', 'endpoints.json'], 'nothing written beside them (the first add\'s two files)');
   assert.notStrictEqual(await credentials({action: 'remove', name: 'ch-access-github'}, io(h)), 0, 'remove refuses too');
   assert.throws(() => store.readStore(h), /open to others/);
   fs.chmodSync(dir, 0o700);
@@ -394,7 +395,8 @@ test('Windows (win-acl stubbed): reading the store asks the folder\'s and the fi
   };
   const good = reading(mine);
   const got = store.readStore(h, {platform: 'win32', acl: good.acl});
-  assert.deepStrictEqual(good.seen.prefetched, [[path.resolve(dir), path.resolve(file)]]);
+  // (with endpoints.json beside it, in the same batch: one run for the store's read -- 2b)
+  assert.deepStrictEqual(good.seen.prefetched, [[path.resolve(dir), path.resolve(file), path.resolve(dir, 'endpoints.json')]]);
   assert.strictEqual(good.seen.single, 0, 'no single read');
   assert.ok(got != null && got.modules != null && got.modules.size === 1, JSON.stringify(got && [...(got.modules || [])]));
   // (a file another user can reach: refused as before, from the prefetched ACL)
@@ -418,7 +420,8 @@ test('Windows (win-acl stubbed): a store path the batch could not answer goes to
     prefetch: (paths, opts) => require('../lib/win-acl').prefetch(paths, Object.assign({}, opts, {run: () => { throw new Error('the run failed'); }}))};
   const got = store.readStore(h, {platform: 'win32', acl});
   assert.ok(got.modules.size === 1);
-  assert.deepStrictEqual(asked, [path.resolve(h, 'credentials'), path.resolve(h, 'credentials', 'credentials.json')]);
+  // (the folder checked for each of the store's two files: the keys', then the endpoints' -- 2b)
+  assert.deepStrictEqual(asked, [path.resolve(h, 'credentials'), path.resolve(h, 'credentials', 'credentials.json'), path.resolve(h, 'credentials'), path.resolve(h, 'credentials', 'endpoints.json')]);
 });
 
 test('Windows (win-acl stubbed): a directory or file whose DACL fails is refused with icacls to fix it; a new directory is made private', () => {
@@ -723,7 +726,7 @@ test('a y/N the terminal could not read (too long) stores nothing and asks no ke
 
 // A binding records the endpoint its key was given for: the remote's URL, its declared headers and its tools, as the
 // runtime compares them (2b); the store keeps it and refuses one it couldn't hand the runtime
-test('the store keeps a binding\'s endpoint, and refuses one that is not a URL on its origin, headers of text, and tools', POSIX, () => {
+test('the store keeps a binding\'s endpoint in endpoints.json beside the keys, by the runtime\'s rules; credentials.json stays as 1.0.x reads it', POSIX, () => {
   const h = tmp('ch-cred-endpoint-');
   const held = require('./store-helpers').FIXTURE_HELD;
   const endpoint = {url: `${ORIGIN}/mcp/`, headers: {'X-MCP-Readonly': 'true'}, tools: ['actions_list', 'list_commits']};
@@ -732,16 +735,58 @@ test('the store keeps a binding\'s endpoint, and refuses one that is not a URL o
   const value = made();
   store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value, endpoint: {...endpoint, tools: null}}, {held});
   assert.deepStrictEqual(store.readStore(h).modules.get(ACCESS).get(VAR), {origin: ORIGIN, source: 'stored', value, endpoint: {...endpoint, tools: null}});
-  for (const bad of [{...endpoint, url: 'https://other.example/mcp/'}, {...endpoint, url: 'not a url'}, {...endpoint, headers: {A: 1}}, {...endpoint, headers: {'bad name': 'v'}},
+  // (the keys' file exactly as 1.0.1 reads it, by 1.0.1's own parser: a rollback keeps every key; the endpoint is beside it)
+  const {file, endpoints} = store.paths(h);
+  const frozen = path.join(__dirname, 'fixtures', 'v1.0.1-credential-parse', 'parse.js');
+  assert.strictEqual(require('node:crypto').createHash('sha256').update(fs.readFileSync(frozen)).digest('hex'), '932927e1a6acfed75c8b3073d07f2f2c25b682065fa934032a45fc7c0b93f3de', 'the frozen parser is 1.0.1\'s');
+  assert.deepStrictEqual(require(frozen).parse(fs.readFileSync(file, 'utf8'), file).modules.get(ACCESS).get(VAR), {origin: ORIGIN, source: 'stored', value});
+  assert.strictEqual(fs.statSync(endpoints).mode & 0o777, 0o600);
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(endpoints, 'utf8')), {v: 1, modules: {[ACCESS]: {[VAR]: {origin: ORIGIN, ...endpoint, tools: null}}}});
+  // (what the runtime takes, no more and no less: no cap it lacks; names once without case; no control characters)
+  const many = Object.fromEntries(Array.from({length: 40}, (_, i) => [`X-H${i}`, 'v'.repeat(2000)]));
+  assert.doesNotThrow(() => store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'gh', endpoint: {...endpoint, headers: many}}, {held}));
+  for (const bad of [{...endpoint, url: 'https://other.invalid/mcp/'}, {...endpoint, url: 'not a url'}, {...endpoint, headers: {A: 1}}, {...endpoint, headers: {'bad name': 'v'}},
+    {...endpoint, headers: {'X-A': '1', 'x-a': '2'}}, {...endpoint, headers: {A: 'line\u0001'}},
     {...endpoint, tools: []}, {...endpoint, tools: ['a', 'a']}, {...endpoint, tools: ['has space']}, {url: endpoint.url, headers: {}}, {...endpoint, more: 1}]) {
-    assert.throws(() => store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'gh', endpoint: bad}, {held}), (e) => e.code === 'CREDENTIALS_INVALID', JSON.stringify(bad));
+    assert.throws(() => store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'gh', endpoint: bad}, {held}), (e) => e.code === 'CREDENTIALS_INVALID', JSON.stringify(bad).slice(0, 120));
   }
-  // (in the file too: an entry whose endpoint isn't one makes the store one that can't be read)
-  const file = store.paths(h).file;
-  const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
-  doc.modules[ACCESS][VAR].endpoint = {...endpoint, tools: 'x'};
-  fs.writeFileSync(file, JSON.stringify(doc), {mode: 0o600});
-  assert.throws(() => store.readStore(h), /endpoint/);
+  // (remove takes the endpoint too)
+  store.unbind(h, ACCESS, {held});
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(endpoints, 'utf8')).modules, {});
+});
+
+test('endpoints.json: none is no endpoint recorded; one that can\'t be used gives each key nothing and refuses an add, never a fresh binding', POSIX, () => {
+  const h = tmp('ch-cred-endpoints-bad-');
+  const held = require('./store-helpers').FIXTURE_HELD;
+  const value = made();
+  const endpoint = {url: `${ORIGIN}/mcp/`, headers: {}, tools: ['actions_list']};
+  store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value, endpoint}, {held});
+  const {endpoints} = store.paths(h);
+  // (no file: none recorded, the key as before 2b)
+  fs.rmSync(endpoints);
+  assert.deepStrictEqual(store.readStore(h).modules.get(ACCESS).get(VAR), {origin: ORIGIN, source: 'stored', value});
+  // (an entry for another origin: ignored, as the key was bound again since)
+  fs.writeFileSync(endpoints, JSON.stringify({v: 1, modules: {[ACCESS]: {[VAR]: {origin: 'https://other.invalid', ...endpoint, url: 'https://other.invalid/mcp/'}}}}), {mode: 0o600});
+  assert.strictEqual(store.readStore(h).modules.get(ACCESS).get(VAR).endpoint, undefined);
+  // (broken: not JSON, another shape, an entry against the rules, not private -- the key's use refused, the file named)
+  for (const [text, mode] of [['{', 0o600], [JSON.stringify({v: 2, modules: {}}), 0o600],
+    [JSON.stringify({v: 1, modules: {[ACCESS]: {[VAR]: {origin: ORIGIN, ...endpoint, tools: 'x'}}}}), 0o600], [JSON.stringify({v: 1, modules: {}}), 0o644]]) {
+    fs.writeFileSync(endpoints, text, {mode});
+    fs.chmodSync(endpoints, mode);
+    const b = store.readStore(h).modules.get(ACCESS).get(VAR);
+    assert.ok(typeof b.endpointBad === 'string' && b.endpoint === undefined, text);
+    const mc = require('../lib/module-credentials');
+    const st = mc.stateOf(ACCESS, {variable: VAR, origin: ORIGIN, remote: 'github', endpoint: {...endpoint, tools: ['actions_list', 'create_issue']}},
+      {problem: null, bindings: new Map([[ACCESS, new Map([[VAR, b]])]])}, null, {home: h, launcher: null});
+    assert.strictEqual(st.state, 'endpoint-problem', text);
+  }
+  // (the whole file broken: an add is refused and nothing is written; the other keys' records stay as they are)
+  fs.writeFileSync(endpoints, '{');
+  fs.chmodSync(endpoints, 0o600);
+  const before = fs.readFileSync(store.paths(h).file, 'utf8');
+  assert.throws(() => store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value: made(), endpoint}, {held}), /endpoints\.json can't be used \(not JSON\); move it aside/);
+  assert.strictEqual(fs.readFileSync(store.paths(h).file, 'utf8'), before);
+  assert.strictEqual(fs.readFileSync(endpoints, 'utf8'), '{');
 });
 
 // 2b: the key is given for the endpoint the module declares: the consent names its tools, and the binding records the
