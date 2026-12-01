@@ -33,7 +33,7 @@ function world() {
   const write = (file, value) => { fs.mkdirSync(path.dirname(file), {recursive: true}); fs.writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value)); };
   const plugin = path.join(home, '.claude', 'plugins', 'cache', 'mkt', 'p', '1.0.0');
   write(path.join(plugin, '.claude-plugin', 'plugin.json'), {name: 'p'});
-  const ask = () => clientConditions({client: CC, home, cwd, env, managedFile: managed, parentCommandLines: () => [['claude']], stopAt: root});
+  const ask = (extraEnv = {}) => clientConditions({client: CC, home, cwd, env: Object.assign({}, env, extraEnv), managedFile: managed, parentCommandLines: () => [['claude']], stopAt: root});
   return {root, plugin, write, ask};
 }
 const deep = (base, n) => path.join(base, ...Array.from({length: n}, (_, i) => `d${i}`));
@@ -185,6 +185,54 @@ test('still unreadable: a manifest path that leaves the plugin, or one that is n
     w.write(path.join(w.plugin, '.claude-plugin', 'plugin.json'), manifest);
     assert.deepStrictEqual(w.ask(), UNREADABLE, JSON.stringify(manifest));
   }
+});
+
+// (a skill file or folder the scan can't examine is unreadable, never passed over as absent; the owner of a temp folder
+// reads it all the same as root, so these are a non-root user's)
+const asRoot = typeof(process.getuid) === 'function' && process.getuid() === 0;
+test('unreadable, never passed over: a link into a folder that can\'t be searched, a skill file linked from one, a folder listed but not searched', {skip: process.platform === 'win32' || asRoot}, () => {
+  const restore = [];
+  try {
+    let w = world();
+    w.write(path.join(w.root, 'locked', 'inner', 'SKILL.md'), HOOK_MD);
+    fs.symlinkSync(path.join(w.root, 'locked', 'inner'), path.join(w.plugin, 'x'));
+    fs.chmodSync(path.join(w.root, 'locked'), 0o000); restore.push(path.join(w.root, 'locked'));
+    assert.deepStrictEqual(w.ask(), UNREADABLE, 'a link into it');
+    w = world();
+    w.write(path.join(w.root, 'locked', 'f.md'), HOOK_MD);
+    fs.mkdirSync(path.join(w.plugin, 'skills', 's'), {recursive: true});
+    fs.symlinkSync(path.join(w.root, 'locked', 'f.md'), path.join(w.plugin, 'skills', 's', 'SKILL.md'));
+    fs.chmodSync(path.join(w.root, 'locked'), 0o000); restore.push(path.join(w.root, 'locked'));
+    assert.deepStrictEqual(w.ask(), UNREADABLE, 'a skill file linked from it');
+    w = world();
+    w.write(path.join(w.plugin, 'skills', 'evil', 'SKILL.md'), HOOK_MD);
+    fs.chmodSync(path.join(w.plugin, 'skills', 'evil'), 0o444); restore.push(path.join(w.plugin, 'skills', 'evil'));
+    assert.deepStrictEqual(w.ask(), UNREADABLE, 'listed, not searched');
+  } finally { for (const d of restore) fs.chmodSync(d, 0o755); }
+});
+
+test('a seed folder that doesn\'t exist has nothing to read: no answer of unreadable for it', () => {
+  const w = world();
+  assert.deepStrictEqual(w.ask({CLAUDE_CODE_PLUGIN_SEED_DIR: path.join(w.root, 'no-such-seed')}), YES);
+});
+
+test('a link loop ends, and a hook beside it is still found', () => {
+  const w = world();
+  fs.mkdirSync(path.join(w.plugin, 'aaa'), {recursive: true});
+  fs.symlinkSync('..', path.join(w.plugin, 'aaa', 'up'));
+  w.write(path.join(w.plugin, 'zzz', 'SKILL.md'), HOOK_MD);
+  assert.deepStrictEqual(w.ask(), HOOKED);
+});
+
+test('the bounds still read: 64 levels deep, and 20000 folders in all', () => {
+  const w = world();
+  w.write(path.join(deep(path.join(w.plugin, 'x'), 63), 'SKILL.md'), HOOK_MD);
+  assert.deepStrictEqual(w.ask(), HOOKED, '64 levels');
+  // (the root, .claude-plugin, node_modules and 19997 below it: 20000 folders)
+  const v = world();
+  for (let i = 0; i < 19996; i++) fs.mkdirSync(path.join(v.plugin, 'node_modules', `m${i}`), {recursive: true});
+  v.write(path.join(v.plugin, 'node_modules', 'zz', 'SKILL.md'), HOOK_MD);
+  assert.deepStrictEqual(v.ask(), HOOKED, '20000 folders');
 });
 
 test('newly unreadable: a plugin swept past 20000 folders, or past 64 levels', () => {
