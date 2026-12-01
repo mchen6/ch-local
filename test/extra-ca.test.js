@@ -130,6 +130,15 @@ test('the setting\'s file: in-process from the default store plus its certificat
   assert.deepStrictEqual(child, {NODE_EXTRA_CA_CERTS: copy});
   assert.strictEqual(fs.readFileSync(copy, 'utf8'), PEM.trim() + '\n' + PEM2.trim() + '\n');
   assert.strictEqual(fs.statSync(copy).mode & 0o777, 0o600);
+  // (a home that never started has no run folder yet: made, and the copy given -- the Fable high on #260, M3)
+  fs.rmSync(where.run, {recursive: true, force: true});
+  assert.deepStrictEqual(ca().childEnv(where, {platform: process.platform, tls}), {NODE_EXTRA_CA_CERTS: copy});
+  // (a copy that can't be written: refused, never a child started without the trust the setting asks for)
+  fs.rmSync(copy);
+  fs.mkdirSync(copy);
+  fs.writeFileSync(path.join(copy, 'x'), '');
+  assert.throws(() => ca().childEnv(where, {platform: process.platform, tls}), (e) => e.code === 'EXTRA_CA_COPY' && e.message.includes(copy));
+  fs.rmSync(copy, {recursive: true});
   // (the setting reset: the next child gets nothing, and the copy is gone -- decided at each spawn, from this home: I3)
   setTo(where, null);
   assert.deepStrictEqual(ca().childEnv(where, {platform: process.platform, tls}), {});
@@ -142,7 +151,18 @@ test('a file another user could change, one that is not certificates, or one swa
   setTo(where, file);
   fs.chmodSync(file, 0o666);
   assert.deepStrictEqual([ca().stateOf(where, {tls: fakeTls()}).problem, ca().childEnv(where, {tls: fakeTls()})], ['another user could change it', {}]);
+  // (group write on the file itself is refused even for the user's own group: every macOS user shares staff -- the
+  // Fable high on #260, M2)
+  fs.chmodSync(file, 0o664);
+  assert.strictEqual(ca().stateOf(where, {tls: fakeTls(), ceiling: null}).problem, 'another user could change it', 'group write on the file');
   fs.chmodSync(file, 0o644);
+  // (a named write grant in a POSIX access ACL shows as the mask in the group bits: refused alike)
+  const setfacl = require('node:child_process').spawnSync('setfacl', ['-m', 'u:nobody:rw', file], {encoding: 'utf8'});
+  if (setfacl.error == null && setfacl.status === 0) {
+    assert.strictEqual(ca().stateOf(where, {tls: fakeTls(), ceiling: null}).problem, 'another user could change it', 'an ACL write grant');
+    require('node:child_process').spawnSync('setfacl', ['-b', file]);
+    fs.chmodSync(file, 0o644);
+  } else console.log(`# setfacl not usable here (${setfacl.error ? setfacl.error.code : (setfacl.stderr || '').trim()}): the ACL case not run`);
   fs.chmodSync(home, 0o777);
   try {
     // (no ceiling read: one in an open home is itself not trusted, which would answer first)
