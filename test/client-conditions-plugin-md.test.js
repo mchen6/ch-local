@@ -12,6 +12,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const {catalogued} = require('../lib/client-conditions-fixtures');
 const {clientConditions} = require('../lib/client-conditions');
 
 const CC = {name: 'claude-code', version: '2.1.333'};
@@ -33,7 +34,7 @@ function world() {
   const write = (file, value) => { fs.mkdirSync(path.dirname(file), {recursive: true}); fs.writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value)); };
   const plugin = path.join(home, '.claude', 'plugins', 'cache', 'mkt', 'p', '1.0.0');
   write(path.join(plugin, '.claude-plugin', 'plugin.json'), {name: 'p'});
-  const ask = (extraEnv = {}, more = {}) => clientConditions({client: CC, home, cwd, env: Object.assign({}, env, extraEnv), managedFile: managed, parentCommandLines: () => [['claude']], stopAt: root, ...more});
+  const ask = (extraEnv = {}, more = {}) => catalogued(path.join(home, '.claude')) || clientConditions({client: CC, home, cwd, env: Object.assign({}, env, extraEnv), managedFile: managed, parentCommandLines: () => [['claude']], stopAt: root, ...more});
   return {root, home, plugin, write, ask};
 }
 const deep = (base, n) => path.join(base, ...Array.from({length: n}, (_, i) => `d${i}`));
