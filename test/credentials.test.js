@@ -254,7 +254,7 @@ test('a credentials directory or file that fails a check is refused, said with t
   fs.chmodSync(dir, 0o755);
   const loose = io(h, {typed: made()});
   assert.notStrictEqual(await credentials({action: 'add', name: 'ch-access-github'}, loose), 0);
-  assert.match(loose.err, /credentials is open to others \(mode 0755\); make it this user's alone: chmod 700 ".*credentials"/);
+  assert.match(loose.err, /credentials is open to others \(mode 0755\); the keys in it may already have been read: replace them where you made them once it is private; make it this user's alone: chmod 700 ".*credentials"/);
   assert.match(loose.err, /Nothing was changed\./);
   assert.strictEqual(fs.statSync(dir).mode & 0o777, 0o755, 'not repaired');
   assert.strictEqual(fs.readFileSync(file, 'utf8'), before);
@@ -278,6 +278,67 @@ test('a credentials directory or file that fails a check is refused, said with t
   fs.renameSync(`${dir}.real`, dir);
   fs.writeFileSync(file, JSON.stringify({v: 2, modules: {[ACCESS]: {[VAR]: {origin: ORIGIN, source: 'stored', value: 'has a space'}}}}), {mode: 0o600});
   assert.throws(() => store.readStore(h), (e) => /not a credentials file/.test(e.message) && !e.message.includes('has a space'));
+});
+
+// (group or others may write it: it may already have been changed -- moved aside, its keys replaced, never chmod)
+test('a credentials folder group or others can write: moved aside, its keys replaced, never repaired', POSIX, async () => {
+  const h = home();
+  assert.strictEqual(await credentials({action: 'add', name: 'ch-access-github'}, io(h, {typed: made()})), 0);
+  const dir = path.join(h, 'credentials');
+  fs.chmodSync(dir, 0o775);
+  assert.throws(() => store.readStore(h), (e) => {
+    assert.ok(/credentials is open to others \(mode 0775\); it may already have been read or changed: move it aside, replace those keys where you made them, and add the new ones \(.+ credentials add <module>\), which makes a new folder; then delete the old folder \(it still holds the old keys\)$/.test(e.message), e.message);
+    assert.ok(!/chmod/.test(e.message), e.message);
+    return true;
+  });
+  fs.chmodSync(dir, 0o700);
+});
+
+// (the file, in a folder that passes: one group or others may write is removed, never chmod; one they may only read: its keys,
+// then chmod or remove)
+test('a credentials file group or others can write: removed, its keys replaced, never chmod; one they may only read: its keys said, then chmod', POSIX, async () => {
+  const h = home();
+  assert.strictEqual(await credentials({action: 'add', name: 'ch-access-github'}, io(h, {typed: made()})), 0);
+  const file = path.join(h, 'credentials', 'credentials.json');
+  fs.chmodSync(file, 0o666);
+  assert.throws(() => store.readStore(h), (e) => {
+    assert.ok(/credentials\.json: its mode is 0666: group or others have access; it may already have been read or changed: remove it, replace those keys where you made them, and add the new ones \(.+ credentials add <module>\)$/.test(e.message), e.message);
+    assert.ok(!/chmod/.test(e.message), e.message);
+    return true;
+  });
+  fs.chmodSync(file, 0o644);
+  assert.throws(() => store.readStore(h), (e) => /its mode is 0644: group or others have access; the keys in it may already have been read: replace them where you made them once it is private; make it this user's alone \(chmod 600 ".*credentials\.json"\), or remove it and add the credential again$/.test(e.message));
+  fs.chmodSync(file, 0o600);
+});
+
+// (a home the command can't be built for: the refusal is never masked; the npx form, no home named)
+test('a credentials folder group or others can write, in a relative home: refused all the same, the npx form named', POSIX, () => {
+  const h = tmp('ch-cred-rel-');
+  const was = process.cwd();
+  try {
+    fs.mkdirSync(path.join(h, 'credentials'), {mode: 0o700});
+    fs.chmodSync(path.join(h, 'credentials'), 0o775);
+    process.chdir(h);
+    const npx = require('../lib/command-line').chLocal(null, 'credentials add <module>');
+    assert.throws(() => store.checkDir('credentials'), (e) => e instanceof store.StoreProblem && /move it aside/.test(e.message) && e.message.includes(`(${npx})`));
+  } finally { process.chdir(was); }
+});
+
+// (made by another meanwhile -- EEXIST on the create: checked as found, never made private here)
+test('Windows (win-acl stubbed): a credentials folder another made between the look and the make is checked as found, never made private', () => {
+  const h = tmp('ch-cred-race-');
+  const dir = path.join(h, 'credentials');
+  const {privateProblem} = require('../lib/win-acl');
+  const me = 'S-1-5-21-1-2-3-1001';
+  const theirs = {owner: me, user: me, reader: 'directory', otherAces: false, rules: [{sid: me, type: 'Allow', rights: 2032127}, {sid: 'S-1-5-21-1-2-3-1002', type: 'Allow', rights: 0x1301bf}]};
+  let madePrivate = 0;
+  const realMkdir = fs.mkdirSync;
+  fs.mkdirSync = (p, o) => { if (p === dir) { realMkdir(p, o); const e = new Error('EEXIST'); e.code = 'EEXIST'; throw e; } return realMkdir(p, o); };
+  try {
+    assert.throws(() => store.checkDir(dir, {platform: 'win32', create: true, acl: {privateProblem, fileAcl: () => theirs, makePrivateDirs: (dirs) => { madePrivate += 1; return dirs.map(() => theirs); }}}),
+      (e) => /may already have been read or changed: move it aside/.test(e.message));
+    assert.strictEqual(madePrivate, 0, 'never made private');
+  } finally { fs.mkdirSync = realMkdir; }
 });
 
 test('add and remove ask a running daemon to restart its runtime (it drains first), and say what a session on its own runtime sees', POSIX, async (t) => {
@@ -453,14 +514,15 @@ test('Windows (win-acl stubbed): a directory or file whose DACL fails is refused
   const dir = path.join(h, 'credentials');
   const {fixHint} = require('../lib/win-acl');
   assert.throws(() => store.checkDir(dir, {platform: 'win32', acl: acl(open)}), (e) => {
-    assert.strictEqual(e.message, `${privateProblem(dir, asDir(open), {directory: true})}; to make it this user's alone, in Windows PowerShell (powershell.exe):\n  ${fixHint(dir, asDir(open), {directory: true})}`);
+    assert.strictEqual(e.message, `${privateProblem(dir, asDir(open), {directory: true})}; the keys in it may already have been read: replace them where you made them once it is private; to make it this user's alone, in Windows PowerShell (powershell.exe):\n  ${fixHint(dir, asDir(open), {directory: true})}`);
     assert.ok(e.message.includes(`\n  icacls '${dir}' /inheritance:r /grant:r '*${me}:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F'\n  $i = Get-Item -LiteralPath '${dir}' -Force;`), e.message);
     return true;
   });
   assert.throws(() => store.checkDir(path.join(h, 'credentials'), {platform: 'win32', acl: {privateProblem, fileAcl: () => { throw new Error('powershell failed'); }}}), /access list could not be read \(powershell failed\)/);
-  // (read as a file: the line alone, never the lines, which would secure what may not be this user's)
+  // (read as a file: what a swap looks like -- moved aside, never the lines, which would secure what may not be this user's)
   assert.throws(() => store.checkDir(dir, {platform: 'win32', acl: {privateProblem, fileAcl: () => asFile(open)}}), (e) => {
-    assert.strictEqual(e.message, `${dir} was read as a file, not as the folder it should be`);
+    assert.ok(e.message.startsWith(`${dir} was read as a file, not as the folder it should be; it may already have been read or changed: move it aside`), e.message);
+    assert.ok(!/icacls/.test(e.message), e.message);
     return true;
   });
 });
