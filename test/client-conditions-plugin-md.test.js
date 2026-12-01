@@ -350,3 +350,11 @@ test('past its time with a plugin folder given that is relative or missing: said
   assert.deepStrictEqual(w.ask({CLAUDE_CODE_PLUGIN_DIRS: 'rel/dir'}, {clock: stepping(5)}), UNREADABLE, 'relative');
   assert.deepStrictEqual(w.ask({CLAUDE_CODE_PLUGIN_DIRS: path.join(w.root, 'no-such-dir')}, {clock: stepping(5)}), UNREADABLE, 'missing');
 });
+
+test('past its time with a --plugin-dir given that is relative or missing: said as unreadable, never as too long', () => {
+  const w = world();
+  for (let i = 0; i < 400; i++) fs.mkdirSync(path.join(w.home, '.claude', 'plugins', 'cache', `mkt${i}`), {recursive: true});
+  for (const dir of ['rel', path.join(w.root, 'no-such-dir')]) {
+    assert.deepStrictEqual(w.ask({}, {clock: stepping(5), parentCommandLines: () => [['claude', '--plugin-dir', dir]]}), UNREADABLE, dir);
+  }
+});

@@ -442,3 +442,16 @@ test('the plugin route: two directories whose names differ only by case are two,
     assert.strictEqual(pluginRootScanned(p.root, [p.root], platform), true, `${platform}: the same directory`);
   }
 });
+
+test('the service, its wait run out while the ancestry is read: the rest scanned all the same -- an unreadable settings file said as unreadable, a hook found as found', async () => {
+  const {conditionsService} = require('../lib/client-conditions');
+  const w = world();
+  const never = new Promise(() => {});
+  w.write(path.join(w.home, '.claude', 'settings.json'), '{"hooks": ');
+  let svc = conditionsService({home: w.home, cwd: w.cwd, env: w.env, managedFile: w.managed, stopAt: w.root}, {ancestry: never, waitMs: 20});
+  assert.deepStrictEqual(await svc.check(CC), {mayElicit: false, why: 'client settings unreadable'});
+  const v = world();
+  v.write(path.join(v.project, '.claude', 'settings.json'), HOOK('Elicitation'));
+  svc = conditionsService({home: v.home, cwd: v.cwd, env: v.env, managedFile: v.managed, stopAt: v.root}, {ancestry: never, waitMs: 20});
+  assert.strictEqual((await svc.check(CC)).why, 'client hook present');
+});
