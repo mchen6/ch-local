@@ -62,6 +62,8 @@ const bound = (h, m = ACCESS, {endpoint = false} = {}) => {
   const {endpoint: ep, ...rest} = b;
   return rest;
 };
+// an endpoint record's key: the stored value's sha256, never the value
+const keyOf = (value) => `sha256:${require('node:crypto').createHash('sha256').update(value).digest('hex')}`;
 const historyOf = (h) => (fs.existsSync(path.join(h, 'history.jsonl')) ? fs.readFileSync(path.join(h, 'history.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
 
 test('add at a terminal: shown where it goes before asking; stored for that module, 0700 and 0600, the value shown nowhere; list shows no value; remove takes it away', POSIX, async () => {
@@ -235,7 +237,7 @@ test('a version 1 store is read in place as a binding for its recorded module, t
   assert.strictEqual(await credentials({action: 'add', name: 'ch-access-github', to: ORIGIN}, io(h, {terminal: false, stdin: rotated})), 0);
   const doc = JSON.parse(fs.readFileSync(path.join(h, 'credentials', 'credentials.json'), 'utf8'));
   assert.deepStrictEqual(doc, {v: 2, modules: {[ACCESS]: {[VAR]: {origin: ORIGIN, source: 'stored', value: rotated}}}});
-  assert.deepStrictEqual(JSON.parse(fs.readFileSync(store.paths(h).endpoints, 'utf8')).modules[ACCESS][VAR], {origin: ORIGIN, url: `${ORIGIN}/mcp/`, headers: {}, tools: null}, 'the endpoint beside it');
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(store.paths(h).endpoints, 'utf8')).modules[ACCESS][VAR], {origin: ORIGIN, key: keyOf(rotated), url: `${ORIGIN}/mcp/`, headers: {}, tools: null}, 'the endpoint beside it, for that key');
 });
 
 test('a credentials directory or file that fails a check is refused, said with the fix, never repaired, and nothing is written through or beside it', POSIX, async () => {
@@ -738,10 +740,11 @@ test('the store keeps a binding\'s endpoint in endpoints.json beside the keys, b
   // (the keys' file exactly as 1.0.1 reads it, by 1.0.1's own parser: a rollback keeps every key; the endpoint is beside it)
   const {file, endpoints} = store.paths(h);
   const frozen = path.join(__dirname, 'fixtures', 'v1.0.1-credential-parse', 'parse.js');
-  assert.strictEqual(require('node:crypto').createHash('sha256').update(fs.readFileSync(frozen)).digest('hex'), '932927e1a6acfed75c8b3073d07f2f2c25b682065fa934032a45fc7c0b93f3de', 'the frozen parser is 1.0.1\'s');
+  assert.strictEqual(require('node:crypto').createHash('sha256').update(fs.readFileSync(frozen)).digest('hex'), '0c81dfcdf28bfe561ad0b86f89c985cd468f575d2e886696dfeeedfaa39cfeb6', 'the frozen parser is 1.0.1\'s');
   assert.deepStrictEqual(require(frozen).parse(fs.readFileSync(file, 'utf8'), file).modules.get(ACCESS).get(VAR), {origin: ORIGIN, source: 'stored', value});
   assert.strictEqual(fs.statSync(endpoints).mode & 0o777, 0o600);
-  assert.deepStrictEqual(JSON.parse(fs.readFileSync(endpoints, 'utf8')), {v: 1, modules: {[ACCESS]: {[VAR]: {origin: ORIGIN, ...endpoint, tools: null}}}});
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(endpoints, 'utf8')), {v: 1, modules: {[ACCESS]: {[VAR]: {origin: ORIGIN, key: keyOf(value), ...endpoint, tools: null}}}}, 'for that key, by its digest: never the value');
+  assert.ok(!fs.readFileSync(endpoints, 'utf8').includes(value), 'the value nowhere in it');
   // (what the runtime takes, no more and no less: no cap it lacks; names once without case; no control characters)
   const many = Object.fromEntries(Array.from({length: 40}, (_, i) => [`X-H${i}`, 'v'.repeat(2000)]));
   assert.doesNotThrow(() => store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'gh', endpoint: {...endpoint, headers: many}}, {held}));
@@ -800,4 +803,29 @@ test('add: the consent names the tools the module declares, and the binding reco
   assert.strictEqual(await credentials({action: 'add', name: 'ch-access-github'}, f), 0, f.err);
   assert.match(f.err, /^ch-access-github 1\.0\.0 declares one credential:\n {2}COUNTINGHOUSE_GITHUB_TOKEN, sent to https:\/\/api\.githubcopilot\.com \(its remote "github"\), to call only actions_list, get_job_logs and list_commits\n/);
   assert.deepStrictEqual(bound(h, ACCESS, {endpoint: true}), {origin: ORIGIN, source: 'stored', value, endpoint: {url: `${ORIGIN}/mcp/`, headers: {'X-MCP-Readonly': 'true'}, tools}});
+});
+
+// the medium on 2b's round: a change that stops between the two files never leaves a key bound wider than consented --
+// a key under another key's record gets nothing, and a key is never left with none (narrowed afresh)
+test('a change that stops between the keys\' file and the endpoints\': never a key under another\'s record, never a key left with none', POSIX, () => {
+  const h = tmp('ch-cred-between-');
+  const held = require('./store-helpers').FIXTURE_HELD;
+  const wide = {url: `${ORIGIN}/mcp/`, headers: {}, tools: ['a', 'b', 'c']};
+  store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value: made(), endpoint: wide}, {held});
+  // (a lock check that fails at the third call: the first file is written whole, the second never)
+  const stopsAt = (n) => { let calls = 0; return store.testOnlyHeld(() => { calls += 1; if (calls === n) throw new Error('stopped'); }); };
+  assert.throws(() => store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value: made(), endpoint: {...wide, tools: ['a']}}, {held: stopsAt(3)}));
+  const b = store.readStore(h).modules.get(ACCESS).get(VAR);
+  assert.ok(b.endpoint == null && typeof b.endpointBad === 'string', `no key under another's record: ${JSON.stringify({endpoint: b.endpoint, bad: b.endpointBad})}`);
+  // (a remove that stops between them: the key gone, or still with its record -- never with none)
+  store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value: made(), endpoint: wide}, {held});
+  assert.throws(() => store.unbind(h, ACCESS, {held: stopsAt(3)}));
+  const left = store.readStore(h).modules.get(ACCESS);
+  assert.ok(left == null || left.get(VAR).endpoint != null, 'a key left keeps its record');
+  // (a record that isn't an object, or has no origin, is a problem for that key, never "none")
+  store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value: made(), endpoint: wide}, {held});
+  for (const raw of [null, 'x', {...wide}]) {
+    fs.writeFileSync(store.paths(h).endpoints, JSON.stringify({v: 1, modules: {[ACCESS]: {[VAR]: raw}}}));
+    assert.strictEqual(typeof store.readStore(h).modules.get(ACCESS).get(VAR).endpointBad, 'string', JSON.stringify(raw));
+  }
 });

@@ -1,5 +1,5 @@
 // Frozen: 1.0.1's credentials.json parser, verbatim from lib/credential-store.js at v1.0.1 (lines 51-83 and 138-188),
-// but for this header, the names require's path and the export below. A home written by a later ch-local must still
+// but for this header, PACKAGE inlined from lib/names.js at v1.0.1 and the export below. A home written by a later ch-local must still
 // parse here: a rollback to 1.0.x reads the same file (the Reviewer's ruling on 2b). Never edit; test/credentials.test.js
 // pins its sha256.
 'use strict';
@@ -28,7 +28,7 @@ function isOrigin(o) {
   try { u = new URL(o); } catch (e) { return false; }
   return u.protocol === 'https:' && u.origin === o;
 }
-const {PACKAGE} = require('../../../lib/names');
+const PACKAGE = /^(?:@[a-z0-9][a-z0-9._-]{0,63}\/)?[a-z0-9][a-z0-9._-]{0,127}$/; // lib/names.js at v1.0.1, inlined
 
 class StoreProblem extends Error {
   constructor(message, code = 'CREDENTIALS_NOT_PRIVATE') {
