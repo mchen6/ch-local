@@ -275,18 +275,7 @@ async function main(argv, io) {
       const rest = p.rest;
       const o = startOptions(rest);
       if (o.problem != null) { io.stderr.write(`ch-local start: ${o.problem}\n`); return 2; }
-      let home = null;
-      if (o.home !== undefined) {
-        const v = o.home;
-        let st = null;
-        const fs = require('node:fs');
-        try { st = fs.statSync(v); } catch (err) { st = null; }
-        if (st == null || !st.isDirectory()) { io.stderr.write(`ch-local start: --home ${v} is not a directory\n`); return 2; }
-        home = fs.realpathSync(v);
-        const owned = require('../lib/home').homeOwnershipProblem(home);
-        if (owned != null) { io.stderr.write(`ch-local start: --home ${v}: ${owned}\n`); return 2; }
-      }
-      return await require('../lib/start').start({passThrough: rest.slice(o.next), home, ownRuntime: o.ownRuntime}, io);
+      return await require('../lib/start').start({passThrough: rest.slice(o.next), home: o.home !== undefined ? o.home : null, ownRuntime: o.ownRuntime}, io);
     }
     if (command === 'settings') return await require('../lib/settings-command').settings({action: p.action, name: p.name, value: p.value}, io);
     if (command === 'upgrade') {
@@ -452,16 +441,14 @@ function realIo() {
   };
 }
 
-// The home whose setting decides this process's own TLS trust: the command's own --home (daemon, session, conditions,
-// start), else the environment's home rule; null when that is no home (no trust added; the command itself then refuses
-// it) -- the Reviewer's ruling on #260's round: trust follows the home the command acts on
 // start's own options, before any pass-through runtime flag: the native shim's hand-over is `start --stdio --own-runtime
 // --home <abs>` (#236 section 5), so a client's COUNTINGHOUSE_HOME can't pick the home. The shim's hand-over says why the
 // session can't share (--own-runtime-reason, a short token: token, credential, conditions-failed; --own-runtime-why: the
 // conditions check's own words), told to the client in its first result's notice (#236 section 5); an older shim sends
 // neither: then only that it runs its own. The one reading of them, for start and for the trust it runs under
-// (trustWhere): rest is what follows `start` (`--stdio`, then these). -> {home (absolute; undefined when not given),
-// ownRuntime, next: where the pass-through begins, problem (the words a refusal says, or null)}
+// (trustWhere): rest is what follows `start` (`--stdio`, then these). Each --home is checked as it is read
+// (startHome), the last one taken. -> {home (its real path; undefined when not given), ownRuntime, next: where the
+// pass-through begins, problem (the words a refusal says, or null)}
 function startOptions(rest) {
   let i = 1;
   let home;
@@ -479,9 +466,9 @@ function startOptions(rest) {
       continue;
     }
     if (rest[i] === '--home') {
-      const v = rest[i + 1];
-      if (typeof v !== 'string' || !require('../lib/home').isFullPath(v)) return {problem: '--home must be an absolute path'};
-      home = v;
+      const h = startHome(rest[i + 1]);
+      if (h.problem != null) return {problem: h.problem};
+      home = h.home;
       i += 2;
       continue;
     }
@@ -489,6 +476,23 @@ function startOptions(rest) {
   }
   return {home, ownRuntime, next: i, problem: null};
 }
+// start's --home value: an absolute path to a directory this user owns, as its real path -> {home, problem}
+function startHome(v) {
+  const {isFullPath, homeOwnershipProblem} = require('../lib/home');
+  if (typeof v !== 'string' || !isFullPath(v)) return {problem: '--home must be an absolute path'};
+  const fs = require('node:fs');
+  let st = null;
+  try { st = fs.statSync(v); } catch (err) { st = null; }
+  if (st == null || !st.isDirectory()) return {problem: `--home ${v} is not a directory`};
+  const home = fs.realpathSync(v);
+  const owned = homeOwnershipProblem(home);
+  if (owned != null) return {problem: `--home ${v}: ${owned}`};
+  return {home, problem: null};
+}
+
+// The home whose setting decides this process's own TLS trust: the command's own --home (daemon, session, conditions,
+// start), else the environment's home rule; null when that is no home (no trust added; the command itself then refuses
+// it) -- the Reviewer's ruling on #260's round: trust follows the home the command acts on
 
 function trustWhere(argv, env) {
   const {layout, isFullPath} = require('../lib/home');

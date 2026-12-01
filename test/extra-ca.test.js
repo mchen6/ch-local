@@ -306,7 +306,7 @@ test('in-process trust follows the command\'s own home (--home), never the envir
   }
   assert.strictEqual(trustWhere(['session'], env).home, a, 'no --home: the environment\'s home rule');
   assert.strictEqual(trustWhere(['status'], env).home, a);
-  assert.strictEqual(trustWhere(['start', '--home', 'relative/h'], env), null, 'not a home: no trust added');
+  assert.strictEqual(trustWhere(['start', '--home', b], env), null, 'no start without --stdio: no trust added');
   assert.strictEqual(trustWhere(['daemon', '--home'], env), null, 'a --home with no value');
   // (start's home read as start reads it: its own options only, up to the first pass-through flag; a --home after one is
   // the runtime's, never the home whose trust this process takes)
@@ -314,6 +314,8 @@ test('in-process trust follows the command\'s own home (--home), never the envir
   assert.strictEqual(trustWhere(['start', '--stdio', '--requestTimeout', '30s', '--home', b], env).home, a, 'a pass-through --home is not start\'s');
   assert.strictEqual(trustWhere(['start', '--stdio', '--home', 'relative/h'], env), null, 'start would refuse it: no trust added');
   assert.strictEqual(trustWhere(['start', '--stdio', '--own-runtime-why', 'x', '--home', b], env), null, 'start would refuse it (no --own-runtime before): no trust added');
+  assert.strictEqual(trustWhere(['start', '--stdio', '--home', path.join(b, 'no-such')], env), null, 'not a directory: start would refuse it, no trust added');
+  assert.strictEqual(trustWhere(['start', '--stdio', '--home', path.join(b, 'no-such'), '--home', a], env), null, 'each --home checked as read: the first refuses');
 });
 
 
