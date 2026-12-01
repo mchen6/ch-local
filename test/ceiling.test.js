@@ -314,8 +314,10 @@ test('start: passes --autoUpgrade as ch-local runs it -- off until told, on once
     for (let i = 0; end == null && i < 500; i++) await new Promise((res) => setTimeout(res, 10));
     if (end != null) end(0);
     await done;
+    lastErr = f.err;
     return args == null ? null : args.filter((a, i) => args[i - 1] === '--autoUpgrade');
   };
+  let lastErr = '';
   const told = () => fs.writeFileSync(path.join(home, 'upgrade-check.json'), JSON.stringify({defaultOnTold: Date.now() - 60e3}), {mode: 0o600});
   assert.strictEqual(require('../lib/auto-default').overridden(where, {COUNTINGHOUSE_HOME: home}), null, 'premise: no development override');
   // (the installed runtime at a version whose settings tool shows what start gives it, then an older one)
@@ -331,7 +333,25 @@ test('start: passes --autoUpgrade as ch-local runs it -- off until told, on once
   runtimeAt(require('../lib/auto-default').AUTO_FLAG_RUNTIME);
   reader(home, {state: 'none'});
   fs.rmSync(path.join(home, 'upgrade-check.json'), {force: true});
-  assert.deepStrictEqual(await go(), ['off'], 'not told yet: off');
+  // (not told yet: this start tells, records it, and starts the runtime on -- never "now on" said beside a runtime
+  // started off; the 1.0.1 -> 1.1 gate run found that, R-1-1-auto-on-runtime-off)
+  const toldEntries = () => { try { return fs.readFileSync(path.join(home, 'history.jsonl'), 'utf8').split('\n').filter((l) => l !== '' && JSON.parse(l).outcome === 'told').length; } catch (e) { return 0; } };
+  const before = toldEntries();
+  assert.deepStrictEqual(await go(), ['on'], 'not told yet: told at this start, so on');
+  assert.strictEqual(typeof JSON.parse(fs.readFileSync(path.join(home, 'upgrade-check.json'), 'utf8')).defaultOnTold, 'number', 'recorded as told');
+  assert.strictEqual(toldEntries(), before + 1, 'told once');
+  assert.match(lastErr, /automatic upgrades are now on/, 'and said, once the runtime is up');
+  // (a tell that can't be recorded -- the stamp can't be written: off, and nothing claims "now on")
+  fs.rmSync(path.join(home, 'upgrade-check.json'), {force: true});
+  fs.mkdirSync(path.join(home, 'upgrade-check.json'));
+  fs.writeFileSync(path.join(home, 'upgrade-check.json', 'x'), '');
+  try {
+    assert.deepStrictEqual(await go(), ['off'], 'the tell not recorded: off');
+    assert.strictEqual(toldEntries(), before + 1, 'nothing more told');
+    assert.doesNotMatch(lastErr, /automatic upgrades are now on/, 'nor said');
+  } finally {
+    fs.rmSync(path.join(home, 'upgrade-check.json'), {recursive: true, force: true});
+  }
   told();
   assert.deepStrictEqual(await go(), ['on'], 'told: on');
   assert.deepStrictEqual(await go({CH_LOCAL_DEV: '1'}), ['off'], 'a development override: off');
