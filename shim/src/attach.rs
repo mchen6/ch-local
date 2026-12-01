@@ -187,17 +187,9 @@ pub fn attach_first(
     attach_until(home, resume, deadline, Some(cold))
 }
 
-/// The time attach_until reads its deadlines by: the real one, but for a test's own clock (`tests::CLOCK`), which a test
-/// holds still while a slow machine runs its stand-in, so its deadlines say what the attach does, never how fast the
-/// machine is.
-#[cfg(not(test))]
-fn now() -> Instant {
-    Instant::now()
-}
-#[cfg(test)]
-fn now() -> Instant {
-    tests::CLOCK.with(|c| c.borrow().as_ref().map_or_else(Instant::now, |f| f()))
-}
+// The time attach_until reads its deadlines by (crate::clock: one clock for the attach, its handshake limit, the
+// daemon's spawn time and the start lock's wait)
+use crate::clock::now;
 
 fn attach_until(
     home: &Home,
@@ -341,7 +333,7 @@ fn try_once(
         Err(_) if !endpoint::exists(&info.socket) => return Err(start(home, deadline, spawned)),
         Err(e) => return Err(Next::Stop(e.to_string())),
     };
-    let limit = HANDSHAKE_LIMIT.min(deadline.saturating_duration_since(Instant::now()));
+    let limit = HANDSHAKE_LIMIT.min(deadline.saturating_duration_since(now()));
     let resume = resume.map(String::from);
     let outcome = bounded(limit, move || -> Result<Tried, io::Error> {
         let mut conn = endpoint::connect(&end)?;
@@ -656,31 +648,34 @@ mod tests {
         private(&t.home.shim_json(), shim.to_string().as_bytes());
         spawned
     }
-    thread_local! {
-        // A test's own clock for attach_until (`super::now`): none, the real one.
-        pub(super) static CLOCK: std::cell::RefCell<Option<Box<dyn Fn() -> Instant>>> = const { std::cell::RefCell::new(None) };
-    }
-    /// A clock that holds still until `mark` exists (a stand-in writes it right after it takes the lock), then runs: a
-    /// machine slow to run the stand-in at all never runs the attach's deadlines out before the stand-in is there. Set
-    /// for this thread until the guard drops. -> (the guard, the clock's own now)
-    fn clock_from(mark: std::path::PathBuf) -> (impl Drop, impl Fn() -> Instant + Clone) {
+    /// A clock that holds still until `mark` exists (a stand-in writes it right after it takes the lock), then runs:
+    /// a machine slow to run the stand-in at all never runs the deadlines out before the stand-in is there. The moment
+    /// the mark is first seen, by any thread that reads the clock, is the one moment both sides count from. If the
+    /// mark never appears, the clock starts anyway a minute after it was made: the test then fails, never hangs.
+    /// Set for this thread (crate::clock) until the guard drops. -> (the guard, the clock, to read on any thread)
+    fn clock_from(mark: std::path::PathBuf) -> (impl Drop, impl Fn() -> Instant + Clone + Send + 'static) {
         let start = Instant::now();
-        let seen: std::rc::Rc<std::cell::Cell<Option<Instant>>> = std::rc::Rc::new(std::cell::Cell::new(None));
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(None::<Instant>));
         let read = move || {
-            if seen.get().is_none() && mark.exists() {
-                seen.set(Some(Instant::now()));
+            let mut at = seen.lock().unwrap();
+            if at.is_none() {
+                if mark.exists() {
+                    *at = Some(Instant::now());
+                } else if Instant::now() >= start + Duration::from_secs(60) {
+                    *at = Some(start + Duration::from_secs(60));
+                }
             }
-            match seen.get() {
-                Some(at) => start + Instant::now().saturating_duration_since(at),
+            match *at {
+                Some(t) => start + Instant::now().saturating_duration_since(t),
                 None => start,
             }
         };
         let set = read.clone();
-        CLOCK.with(|c| *c.borrow_mut() = Some(Box::new(set)));
+        crate::clock::TEST.with(|c| *c.borrow_mut() = Some(Box::new(set)));
         struct Unset;
         impl Drop for Unset {
             fn drop(&mut self) {
-                CLOCK.with(|c| *c.borrow_mut() = None);
+                crate::clock::TEST.with(|c| *c.borrow_mut() = None);
             }
         }
         (Unset, read)
@@ -881,39 +876,48 @@ mod tests {
         // machine's slow spawn, or a slow write of the runtime's files, never runs past either; the test's only timing
         // claim is "after the plain deadline", which a slower machine makes truer, never false)
         let spawned = stand_in(&t, "$$", "sleep 30");
-        late_daemon_is_attached_to(&t, spawned);
+        let _ = late_daemon_is_attached_to(&t, spawned);
     }
-    /// The stand-in's mark, then the plain deadline and 400 ms more on the attach's own clock (held still until the
-    /// mark: deterministic however slow the machine), then a daemon: the first attach is waiting for it still.
-    fn late_daemon_is_attached_to(t: &TestHome, spawned: std::path::PathBuf) {
-        let (_clock, clock) = clock_from(spawned.clone());
+    /// The stand-in's mark, then the plain deadline and 400 ms more, both counted on the attach's own clock (held still
+    /// until the mark: deterministic however slow the machine), then a daemon: the first attach is waiting for it
+    /// still. -> the real time the attach took
+    fn late_daemon_is_attached_to(t: &TestHome, spawned: std::path::PathBuf) -> Duration {
+        let (_clock, clock) = clock_from(spawned);
         let key = [7u8; 32];
         let root = t.home.clone();
+        let at = clock();
+        let theirs = clock.clone();
         let late = std::thread::spawn(move || {
-            let until = Instant::now() + Duration::from_secs(60);
-            while !spawned.exists() && Instant::now() < until {
+            let until = Instant::now() + Duration::from_secs(120);
+            while theirs() < at + PLAIN + Duration::from_millis(400) && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(20));
             }
-            std::thread::sleep(PLAIN + Duration::from_millis(400));
             write_secret(&root, &key);
             write_daemon_json(&root);
             fake_runtime(&root, key, vec![Reply::Welcome])
         });
-        let at = clock();
+        let real = Instant::now();
         let r = attach_first(&t.home, None, at + PLAIN, at + Duration::from_secs(30));
         let _rx = late.join().unwrap();
         assert!(r.is_ok(), "{:?}", r.as_ref().err());
         let took = clock().saturating_duration_since(at);
         assert!(took > PLAIN, "past the plain deadline, on the attach's clock: {took:?}");
+        real.elapsed()
     }
 
-    /// The same on a machine slower than the plain deadline to run the stand-in at all (the emulated aarch64-linux-musl
-    /// leg): the stand-in takes the lock only after the plain deadline has passed in real time.
+    /// The test clock's own pin: a stand-in that takes the lock only after the plain deadline has passed in REAL time
+    /// (4 s, as the emulated aarch64-linux-musl leg's slow start did) leaves the attach's deadlines untouched on its
+    /// clock, so the late daemon is attached to there too. The attach's logic is the other test's; this one shows that
+    /// a slow machine no longer decides it.
     #[test]
     fn a_daemon_that_listens_after_the_plain_deadline_is_attached_to_on_a_slow_machine() {
         let t = home();
         let spawned = stand_in_after(&t, "$$", &crate::lock::this_host(), "sleep 4", "sleep 30");
-        late_daemon_is_attached_to(&t, spawned);
+        let real = late_daemon_is_attached_to(&t, spawned);
+        assert!(
+            real > Duration::from_secs(4) + PLAIN,
+            "the lock was taken past the plain deadline in real time: {real:?}"
+        );
     }
 
     #[test]
