@@ -320,6 +320,10 @@ async function main(argv, io) {
       // environment (lib/auto-upgrade.js); it re-checks everything itself
       if (p.applyAuto) {
         const r = await require('../lib/auto-apply').autoApply({io});
+        // (the open sessions' line BEFORE the outcome's line: a start of an older release keeps only the last line, so it
+        // keeps the upgrade line and its way back; this release's start says the two in the passed order --
+        // lib/auto-upgrade.js, the Reviewer on #262)
+        for (const l of r.after || []) io.stdout.write(`${l}\n`);
         if (r.line != null) io.stdout.write(`${r.line}\n`);
         return 0;
       }

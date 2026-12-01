@@ -39,6 +39,7 @@ service of its own, it looks like this:
 
 ```text
 Add your own module csv-summary 1.0.0 (code ba385218dcf1, 4 files)?
+No earlier add of csv-summary is recorded in this home, so there's nothing to compare it with.
 It runs inside the same countinghouse runtime as your packs.
 It can connect to the internet and send what it is given.
 It calls ch-access-github.
@@ -48,6 +49,10 @@ Add it? [y/N]
 
 - `code` is the short hash of the module's files: what you confirm is
   exactly what is copied and loaded.
+- When you add a module again, two more lines compare it with the copy you
+  added before: which files changed, were added or were removed, and what it
+  can reach that it couldn't before, or no longer can (the modules it calls,
+  its origin and what it asks for).
 - "It calls <module>." names each installed module your tool calls.
   add-module lists the modules your tool calls; it does not list which of
   your keys those modules use. A module your tool calls acts with its own
