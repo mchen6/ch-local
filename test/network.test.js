@@ -23,8 +23,15 @@ test('only lib/registry.js names a network module or fetch', () => {
     if (!f.endsWith('.js')) continue;
     const src = fs.readFileSync(path.join(LIB, f), 'utf8');
     const net = /require\(['"](node:)?(http|https|net|tls|dns|http2|dgram)['"]\)|\bfetch\(/.test(src);
-    assert.strictEqual(net, f === 'registry.js' || f === 'daemon.js' || f === 'npm-fetch.js', f);
+    assert.strictEqual(net, f === 'registry.js' || f === 'daemon.js' || f === 'npm-fetch.js' || f === 'extra-ca.js', f);
   }
+});
+
+// lib/extra-ca.js names node:tls only to set this process's certificate store (the setting extraCaCerts; 1.1): it reads and sets the store, and connects to nothing
+test('lib/extra-ca.js: node:tls only for the certificate store, never a connection', () => {
+  const code = fs.readFileSync(path.join(LIB, 'extra-ca.js'), 'utf8').split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n');
+  assert.deepStrictEqual([...new Set([...code.matchAll(/\btls\.([A-Za-z]+)/g)].map((m) => m[1]))].sort(), ['getCACertificates', 'setDefaultCACertificates']);
+  assert.doesNotMatch(code, /\bfetch\(|require\(['"](node:)?(http|https|net|dns|http2|dgram)['"]\)/);
 });
 
 test('lib/npm-fetch.js: its one network use is io.fetch, on registry.npmjs.org\'s exact origin, chosen by no environment', () => {
