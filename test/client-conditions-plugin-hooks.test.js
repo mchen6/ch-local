@@ -271,3 +271,28 @@ test('a marketplace the user\'s settings declare (extraKnownMarketplaces), not i
   w.write(path.join(w.home, '.claude', 'settings.json'), {extraKnownMarketplaces: {mkt: {source: {source: 'directory', path: at}}}});
   assert.deepStrictEqual(w.ask(), HOOKED);
 });
+
+test('a local marketplace\'s bare entry name is under the catalog\'s plugin root (or its own folder): read in place', () => {
+  for (const [root, where] of [['./plugins', ['plugins', 'p']], [undefined, ['p']], ['.', ['p']]]) {
+    const w = world();
+    const at = path.join(w.root, 'dev');
+    w.write(path.join(at, '.claude-plugin', 'marketplace.json'), Object.assign({name: 'dev', owner: {name: 'o'}, plugins: [{name: 'p', source: 'p'}]}, root !== undefined ? {metadata: {pluginRoot: root}} : {}));
+    w.write(path.join(at, ...where, 'hooks', 'hooks.json'), HOOKS);
+    record(w, {mkt: {source: GH, installLocation: path.join(w.plugins, 'marketplaces', 'mkt')}, dev: {source: {source: 'directory', path: at}, installLocation: at}});
+    w.write(path.join(w.plugins, 'marketplaces', 'mkt', '.claude-plugin', 'marketplace.json'), {name: 'mkt', plugins: [{name: 'p', source: GH}]});
+    assert.deepStrictEqual(w.ask(), HOOKED, String(root));
+  }
+});
+
+test('a recorded catalog file inside .claude-plugin: its relative entries judged under that folder and the one above', () => {
+  for (const under of [['.claude-plugin', 'p'], ['p']]) {
+    const w = world();
+    const at = path.join(w.root, 'dev');
+    const file = path.join(at, '.claude-plugin', 'marketplace.json');
+    w.write(file, {name: 'dev', owner: {name: 'o'}, plugins: [{name: 'p', source: './p'}]});
+    w.write(path.join(at, ...under, 'hooks', 'hooks.json'), HOOKS);
+    record(w, {mkt: {source: GH, installLocation: path.join(w.plugins, 'marketplaces', 'mkt')}, dev: {source: {source: 'file', path: file}, installLocation: file}});
+    w.write(path.join(w.plugins, 'marketplaces', 'mkt', '.claude-plugin', 'marketplace.json'), {name: 'mkt', plugins: [{name: 'p', source: GH}]});
+    assert.deepStrictEqual(w.ask(), HOOKED, under.join('/'));
+  }
+});
