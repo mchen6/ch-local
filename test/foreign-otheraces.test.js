@@ -62,24 +62,32 @@ test('a private folder (lib/private-file.js): moved aside, no lines', () => {
   } finally { fs.rmSync(dir, {recursive: true, force: true}); }
 });
 
-test('the credential store\'s folder: the lines, then what they leave in place and what it costs', () => {
+test('the credential store\'s folder another account may already have changed: moved aside, its keys replaced, never repaired', () => {
   const store = require('../lib/credential-store');
   const {privateProblem} = require('../lib/win-acl');
   const h = tmp('ch-oa-cred-');
   try {
     const dir = path.join(h, 'credentials');
     fs.mkdirSync(dir);
-    assert.throws(() => store.checkDir(dir, {platform: 'win32', acl: {privateProblem, fileAcl: () => asDir(OTHER_ACES)}}), (e) => {
-      assert.ok(e.message.includes("; to make it this user's alone, in Windows PowerShell (powershell.exe):\n  icacls "), e.message);
-      // (the command as every credential line names it, for this home: never a bare name not on PATH)
-      const add = require('../lib/command-line').chLocal(require('../lib/home').layout({COUNTINGHOUSE_HOME: h}), 'credentials add <module>');
-      assert.ok(!add.startsWith('ch-local '), add);
-      assert.ok(e.message.endsWith(`\nThese lines don't remove the rule that isn't a plain allow or deny; if the folder is still refused after them, move it aside and add your credentials again (${add}), which makes a new folder.`), e.message);
-      return true;
-    });
-    // (a folder others may only read: the lines, and no such sentence)
+    // (the command as every credential line names it, for this home: never a bare name not on PATH)
+    const add = require('../lib/command-line').chLocal(require('../lib/home').layout({COUNTINGHOUSE_HOME: h}), 'credentials add <module>');
+    assert.ok(!add.startsWith('ch-local '), add);
+    const MOVE = `; it may already have been read or changed: move it aside, replace those keys where you made them, and add the new ones (${add}), which makes a new folder`;
+    const OTHER = 'S-1-5-21-1-2-3-1002';
+    for (const [label, reading] of [
+      ['a rule the listing leaves out', asDir(OTHER_ACES)],
+      ['another account can write it', asDir({user: ME, owner: ME, otherAces: false, rules: OWN.concat({sid: OTHER, type: 'Allow', rights: 0x1301bf})})],
+      ['another account owns it', asDir({user: ME, owner: OTHER, otherAces: false, rules: OWN})],
+      ['read by the other reader', Object.assign({}, asDir({user: ME, owner: ME, otherAces: false, rules: OWN.concat({sid: OTHER, type: 'Allow', rights: 1179817})}), {reader: 'file'})]]) {
+      assert.throws(() => store.checkDir(dir, {platform: 'win32', acl: {privateProblem, fileAcl: () => reading}}), (e) => {
+        assert.ok(e.message.endsWith(MOVE), `${label}: ${e.message}`);
+        assert.ok(!/icacls|PowerShell/.test(e.message), `${label}: no repair lines`);
+        return true;
+      });
+    }
+    // (a folder others may only read: the lines, and no move-aside)
     const open = {user: ME, owner: ME, otherAces: false, rules: OWN.concat({sid: 'S-1-5-32-545', type: 'Allow', rights: 1179817})};
-    assert.throws(() => store.checkDir(dir, {platform: 'win32', acl: {privateProblem, fileAcl: () => asDir(open)}}), (e) => !e.message.includes("These lines don't remove"));
+    assert.throws(() => store.checkDir(dir, {platform: 'win32', acl: {privateProblem, fileAcl: () => asDir(open)}}), (e) => e.message.includes('in Windows PowerShell (powershell.exe):\n  icacls ') && !e.message.includes('move it aside'));
   } finally { fs.rmSync(h, {recursive: true, force: true}); }
 });
 

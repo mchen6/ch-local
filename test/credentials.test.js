@@ -443,9 +443,10 @@ test('Windows (win-acl stubbed): a directory or file whose DACL fails is refused
     return true;
   });
   assert.throws(() => store.checkDir(path.join(h, 'credentials'), {platform: 'win32', acl: {privateProblem, fileAcl: () => { throw new Error('powershell failed'); }}}), /access list could not be read \(powershell failed\)/);
-  // (read as a file: the line alone, never the lines, which would secure what may not be this user's)
+  // (read as a file: what a swap looks like -- moved aside, never the lines, which would secure what may not be this user's)
   assert.throws(() => store.checkDir(dir, {platform: 'win32', acl: {privateProblem, fileAcl: () => asFile(open)}}), (e) => {
-    assert.strictEqual(e.message, `${dir} was read as a file, not as the folder it should be`);
+    assert.ok(e.message.startsWith(`${dir} was read as a file, not as the folder it should be; it may already have been read or changed: move it aside`), e.message);
+    assert.ok(!/icacls/.test(e.message), e.message);
     return true;
   });
 });
