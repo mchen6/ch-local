@@ -2850,6 +2850,35 @@ test('a runtime that speaks CONTROL_KEPT_UNKNOWN, answering it every time: after
   }
 });
 
+test('CONTROL_KEPT_UNKNOWN: other applies meanwhile send the load but use no try; once the tries are used up, nothing retried for that plan', async () => {
+  const s = await otherRefusedBy({ok: false, code: 'CONTROL_KEPT_UNKNOWN', message: 'x'}, {codes: KEPT_CODES, keptRetryMs: 400});
+  const LINE = /not applied in place \(CONTROL_KEPT_UNKNOWN\)/g;
+  const edit = (v) => require('../lib/settings').setSetting(layout({COUNTINGHOUSE_HOME: s.home}), 'upgradeCheck', v, {by: 'cli'});
+  try {
+    assert.strictEqual(await addPack({pack: 'other', from: s.r.from}, s.cmd(), s.r.allow), 0);
+    await until(() => loadsOf(s, '@countinghouse/ch-pack-other').length === 1);
+    // (four other applies inside the first retry's wait: each sends the load, none is a try)
+    for (const [n, v] of [[2, 'weekly'], [3, 'daily'], [4, 'weekly'], [5, 'daily']]) {
+      edit(v);
+      await until(() => loadsOf(s, '@countinghouse/ch-pack-other').length === n);
+    }
+    // (their answers taken -- well inside the first retry's 400 ms)
+    await new Promise((r) => setTimeout(r, 150));
+    assert.strictEqual((s.f.err.match(LINE) || []).length, 0, 'no try used up by them');
+    // (its own retries: the line once, at the last)
+    await until(() => (s.f.err.match(LINE) || []).length === 1, 30000);
+    const after = loadsOf(s, '@countinghouse/ch-pack-other').length;
+    edit('weekly');
+    await until(() => loadsOf(s, '@countinghouse/ch-pack-other').length === after + 1);
+    await new Promise((r) => setTimeout(r, 900));
+    assert.strictEqual(loadsOf(s, '@countinghouse/ch-pack-other').length, after + 1, 'no retry of its own after the tries');
+    assert.strictEqual((s.f.err.match(LINE) || []).length, 1, 'said once for the plan');
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
 test('CONTROL_KEPT_UNKNOWN\'s retry ends with start: nothing sent after it ends', async () => {
   const s = await otherRefusedBy({ok: false, code: 'CONTROL_KEPT_UNKNOWN', message: 'x'}, {codes: KEPT_CODES, keptRetryMs: 150});
   let sent;
