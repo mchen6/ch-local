@@ -153,8 +153,8 @@ test('a file another user could change, one that is not certificates, or one swa
   fs.writeFileSync(file, 'hello\n');
   assert.strictEqual(ca().stateOf(where, {tls: fakeTls()}).problem, 'not a valid certificate file', 'no certificate at all');
   fs.writeFileSync(file, PEM);
-  // (the file swapped between the check and the read: another inode than the one checked)
-  const swapped = ca().stateOf(where, {tls: fakeTls(), beforeRead: () => { fs.rmSync(file); pemFile(home, PEM2); }});
+  // (the file swapped between the check and the read: another file renamed over it, as a swap is made)
+  const swapped = ca().stateOf(where, {tls: fakeTls(), beforeRead: () => { pemFile(home, PEM2, 'next.pem'); fs.renameSync(path.join(home, 'next.pem'), file); }});
   assert.strictEqual(swapped.problem, 'it changed while it was read');
   // (a bad file: nothing set at start, and no claim that a client's variable was dropped)
   fs.writeFileSync(file, 'hello\n');
