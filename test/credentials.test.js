@@ -274,11 +274,41 @@ test('a credentials folder group or others can write: moved aside, its keys repl
   const dir = path.join(h, 'credentials');
   fs.chmodSync(dir, 0o775);
   assert.throws(() => store.readStore(h), (e) => {
-    assert.ok(/credentials is open to others \(mode 0775\); it may already have been read or changed: move it aside, replace those keys where you made them, and add the new ones \(.+ credentials add <module>\), which makes a new folder$/.test(e.message), e.message);
+    assert.ok(/credentials is open to others \(mode 0775\); it may already have been read or changed: move it aside, replace those keys where you made them, and add the new ones \(.+ credentials add <module>\), which makes a new folder; then delete the old folder \(it still holds the old keys\)$/.test(e.message), e.message);
     assert.ok(!/chmod/.test(e.message), e.message);
     return true;
   });
   fs.chmodSync(dir, 0o700);
+});
+
+// (the file, in a folder that passes: one group or others may write is removed, never chmod; one they may only read: its keys,
+// then chmod or remove)
+test('a credentials file group or others can write: removed, its keys replaced, never chmod; one they may only read: its keys said, then chmod', POSIX, async () => {
+  const h = home();
+  assert.strictEqual(await credentials({action: 'add', name: 'ch-access-github'}, io(h, {typed: made()})), 0);
+  const file = path.join(h, 'credentials', 'credentials.json');
+  fs.chmodSync(file, 0o666);
+  assert.throws(() => store.readStore(h), (e) => {
+    assert.ok(/credentials\.json: its mode is 0666: group or others have access; it may already have been read or changed: remove it, replace those keys where you made them, and add the new ones \(.+ credentials add <module>\)$/.test(e.message), e.message);
+    assert.ok(!/chmod/.test(e.message), e.message);
+    return true;
+  });
+  fs.chmodSync(file, 0o644);
+  assert.throws(() => store.readStore(h), (e) => /its mode is 0644: group or others have access; the keys in it may already have been read: replace them where you made them once it is private; make it this user's alone \(chmod 600 ".*credentials\.json"\), or remove it and add the credential again$/.test(e.message));
+  fs.chmodSync(file, 0o600);
+});
+
+// (a home the command can't be built for: the refusal is never masked; the npx form, no home named)
+test('a credentials folder group or others can write, in a relative home: refused all the same, the npx form named', POSIX, () => {
+  const h = tmp('ch-cred-rel-');
+  const was = process.cwd();
+  try {
+    fs.mkdirSync(path.join(h, 'credentials'), {mode: 0o700});
+    fs.chmodSync(path.join(h, 'credentials'), 0o775);
+    process.chdir(h);
+    const npx = require('../lib/command-line').chLocal(null, 'credentials add <module>');
+    assert.throws(() => store.checkDir('credentials'), (e) => e instanceof store.StoreProblem && /move it aside/.test(e.message) && e.message.includes(`(${npx})`));
+  } finally { process.chdir(was); }
 });
 
 // (made by another meanwhile -- EEXIST on the create: checked as found, never made private here)

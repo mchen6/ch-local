@@ -72,7 +72,7 @@ test('the credential store\'s folder another account may already have changed: m
     // (the command as every credential line names it, for this home: never a bare name not on PATH)
     const add = require('../lib/command-line').chLocal(require('../lib/home').layout({COUNTINGHOUSE_HOME: h}), 'credentials add <module>');
     assert.ok(!add.startsWith('ch-local '), add);
-    const MOVE = `; it may already have been read or changed: move it aside, replace those keys where you made them, and add the new ones (${add}), which makes a new folder`;
+    const MOVE = `; it may already have been read or changed: move it aside, replace those keys where you made them, and add the new ones (${add}), which makes a new folder; then delete the old folder (it still holds the old keys)`;
     const OTHER = 'S-1-5-21-1-2-3-1002';
     for (const [label, reading] of [
       ['a rule the listing leaves out', asDir(OTHER_ACES)],
@@ -117,10 +117,11 @@ test('the credential store: an inert rule (inherit-only, inheriting nothing) is 
       {sid: 'S-1-5-32-545', type: 'Allow', rights: 1179817})});
     assert.throws(() => store.checkDir(dir, {platform: 'win32', acl: {privateProblem, fileAcl: () => inert}}), (e) => !e.message.includes('move it aside') && e.message.includes('icacls'));
     for (const w of ['../lib/win-acl', '../clients/claude-code/bin/win-acl']) assert.strictEqual(require(w).foreignChange(inert), false, w);
-    // (unjudged: still refused, never with repair lines)
-    const unjudged = {otherAces: false, rules: OWN};
-    assert.throws(() => store.checkDir(dir, {platform: 'win32', acl: {privateProblem, fileAcl: () => unjudged}}),
-      (e) => e instanceof store.StoreProblem && !e.message.includes('move it aside') && !e.message.includes('may already have been read') && !/icacls|PowerShell/.test(e.message));
+    // (unjudged -- no user, or no owner, as privateProblem can't read it: still refused, never with repair lines)
+    for (const unjudged of [{otherAces: false, rules: OWN}, {user: ME, reader: 'directory', otherAces: false, rules: OWN}, {user: ME, owner: ME, reader: 'directory', otherAces: false}]) {
+      assert.throws(() => store.checkDir(dir, {platform: 'win32', acl: {privateProblem, fileAcl: () => unjudged}}),
+        (e) => e instanceof store.StoreProblem && !e.message.includes('move it aside') && !e.message.includes('may already have been read') && !/icacls|PowerShell/.test(e.message), JSON.stringify(unjudged));
+    }
     // (an inherit-only rule is inert only when it inherits nothing, on a file or a folder; one that flows into a folder's
     // children (OI or CI) is a change)
     for (const w of ['../lib/win-acl', '../clients/claude-code/bin/win-acl']) {

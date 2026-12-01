@@ -340,6 +340,12 @@ const rightsRead = (v) => Number.isInteger(v) && v >= -(2 ** 31) && v <= 2 ** 32
 // A rule that can't be read: none, its SID not one, its type not a string, or its rights not read
 const ruleUnread = (r) => r == null || typeof(r.sid) !== 'string' || !SID_TEXT.test(r.sid) || typeof(r.type) !== 'string' || !rightsRead(r.rights);
 
+// Whether privateProblem can judge a reading at all: its owner and user named (the user a SID), its reader said, its
+// rules given -- otherwise its access list could not be read, and nothing else is said of it
+function readingJudged(acl) {
+  return acl != null && typeof(acl) === 'object' && typeof(acl.owner) === 'string' && typeof(acl.user) === 'string' && SID_TEXT.test(acl.user)
+    && (acl.reader === 'directory' || acl.reader === 'file') && acl.rules != null;
+}
 // what's, or "its" for a caller that names the path "it" (the home's checks: never "it's", it is)
 const possessive = (what) => (what === 'it' ? 'its' : `${what}'s`);
 function privateProblem(what, acl, {directory = false} = {}) {
@@ -491,4 +497,4 @@ function fixHint(file, acl, {directory = false} = {}) {
     `  icacls ${p} /setowner *${user}`].join('\n');
 }
 
-module.exports = {windowsDir, powershellPath, runPowershell, runPowershellAsync, runCount, fileAcl, fileAcls, prefetch, FILE_ACLS_EACH_SCRIPT, makePrivateDirs, createPrivate, createInput, privateProblem, readerMismatch, openPrincipals, principalNames, foreignChange, fixHint, PRELUDE, ACL_FN, FILE_ACL_SCRIPT, FILE_ACLS_SCRIPT, PRIVATE_DIRS_SCRIPT, NAMES_SCRIPT, CREATE_SCRIPT, SYSTEM, ADMINISTRATORS, DRIVE_PATH};
+module.exports = {windowsDir, powershellPath, runPowershell, runPowershellAsync, runCount, fileAcl, fileAcls, prefetch, FILE_ACLS_EACH_SCRIPT, makePrivateDirs, createPrivate, createInput, privateProblem, readingJudged, readerMismatch, openPrincipals, principalNames, foreignChange, fixHint, PRELUDE, ACL_FN, FILE_ACL_SCRIPT, FILE_ACLS_SCRIPT, PRIVATE_DIRS_SCRIPT, NAMES_SCRIPT, CREATE_SCRIPT, SYSTEM, ADMINISTRATORS, DRIVE_PATH};
