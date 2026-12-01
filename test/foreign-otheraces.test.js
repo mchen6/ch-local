@@ -117,7 +117,19 @@ test('the credential store: an inert rule (inherit-only, inheriting nothing) is 
       {sid: 'S-1-5-32-545', type: 'Allow', rights: 1179817})});
     assert.throws(() => store.checkDir(dir, {platform: 'win32', acl: {privateProblem, fileAcl: () => inert}}), (e) => !e.message.includes('move it aside') && e.message.includes('icacls'));
     for (const w of ['../lib/win-acl', '../clients/claude-code/bin/win-acl']) assert.strictEqual(require(w).foreignChange(inert), false, w);
+    // (unjudged: still refused, never with repair lines)
     const unjudged = {otherAces: false, rules: OWN};
-    assert.throws(() => store.checkDir(dir, {platform: 'win32', acl: {privateProblem, fileAcl: () => unjudged}}), (e) => !e.message.includes('move it aside') && !e.message.includes('may already have been read'));
+    assert.throws(() => store.checkDir(dir, {platform: 'win32', acl: {privateProblem, fileAcl: () => unjudged}}),
+      (e) => e instanceof store.StoreProblem && !e.message.includes('move it aside') && !e.message.includes('may already have been read') && !/icacls|PowerShell/.test(e.message));
+    // (an inherit-only rule is inert only when it inherits nothing, on a file or a folder; one that flows into a folder's
+    // children (OI or CI) is a change)
+    for (const w of ['../lib/win-acl', '../clients/claude-code/bin/win-acl']) {
+      const fc = require(w).foreignChange;
+      const io = (inherits) => ({sid: OTHER, type: 'Allow', rights: 0x1301bf, inheritOnly: true, inherits});
+      assert.strictEqual(fc({reader: 'file', user: ME, owner: ME, otherAces: false, rules: OWN.concat(io(false))}), false, `${w}: a file's, inheriting nothing`);
+      assert.strictEqual(fc({reader: 'directory', user: ME, owner: ME, otherAces: false, rules: OWN.concat(io(false))}), false, `${w}: a folder's, inheriting nothing`);
+      assert.strictEqual(fc({reader: 'directory', user: ME, owner: ME, otherAces: false, rules: OWN.concat(io(true))}), true, `${w}: a folder's, flowing into its children`);
+      assert.strictEqual(fc({reader: 'directory', user: ME, owner: ME, otherAces: false, rules: OWN.concat(io(undefined))}), true, `${w}: not said: a change`);
+    }
   } finally { fs.rmSync(h, {recursive: true, force: true}); }
 });
