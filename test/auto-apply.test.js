@@ -589,6 +589,37 @@ test('an automatic upgrade whose shim is busy says so in its line, with the way 
   }
 });
 
+// an automatic upgrade that moves the shim: the client sessions open now are told to restart, in a second notice line
+// after the unchanged upgrade line (business's form C; Matt's (a), 11-30); none when the shim is the same
+test('an automatic upgrade that moves the shim adds the open sessions\' line after its own; one that keeps it does not', async() => {
+  const {OPEN_SESSIONS} = require('../lib/shim-install');
+  const now = Date.now();
+  const si = require('../lib/shim-install');
+  const realPrepare = si.prepareShim;
+  const realPlace = si.placeShim;
+  try {
+    for (const [placed, said] of [['0.6.0', true], ['0.5.0', false]]) {
+      const w = await world({at: new Date(now - 100 * H)});
+      si.prepareShim = async () => ({status: 'ready', name: '@countinghouse/ch-shim-sample', version: placed, binary: Buffer.from('x')});
+      si.placeShim = (h_, ready) => ({version: ready.version, path: '/x/ch-shim'});
+      try {
+        const h = home();
+        require('./store-helpers').editHome(h, (r) => ({...r, shim: {package: '@countinghouse/ch-shim-sample', version: '0.5.0'}}));
+        await run(h, w, {now});
+        const done = await run(h, w, {now: now + 73 * H});
+        assert.strictEqual(done.outcome, 'installed', done.line);
+        assert.ok(!done.line.includes(OPEN_SESSIONS), 'the upgrade line itself unchanged');
+        assert.deepStrictEqual(done.after || [], said ? [OPEN_SESSIONS] : [], `${placed}: ${JSON.stringify(done)}`);
+      } finally {
+        await w.close();
+      }
+    }
+  } finally {
+    si.prepareShim = realPrepare;
+    si.placeShim = realPlace;
+  }
+});
+
 test('an automatic upgrade says when the shim from before could not be set aside, in its fixed words (the medium on #120)', async() => {
   const now = Date.now();
   const w = await world({at: new Date(now - 100 * H)});
