@@ -109,16 +109,19 @@ test('#22 re-check: what could spell a hook without the plain word is unreadable
   assert.strictEqual(clientConditions(w.args()).mayElicit, true);
 });
 
-test('#22 re-check: a plugin\'s custom command and skill paths (plugin.json\'s) are read for a skill\'s hook; a path it doesn\'t name, or a plain command, is not', () => {
+test('#22 re-check: a skill\'s hook is found in a plugin\'s custom paths, plugin.json\'s or any other folder (a catalog can name one); a plain command\'s is not', () => {
   const dir = (w) => path.join(w.home, '.claude', 'plugins', 'cache', 'mkt', 'p', '1.0.0');
   const hooked = '---\nhooks:\n  ElicitationResult: []\n---\n';
   let w = makeWorld();
   w.write(path.join(dir(w), '.claude-plugin', 'plugin.json'), {name: 'p', commands: ['./my-commands']});
   w.write(path.join(dir(w), 'my-commands', 'nested', 'skill.md'), hooked);
   assert.deepStrictEqual(clientConditions(w.args()), {mayElicit: false, why: 'plugin hook present'});
-  // (a folder plugin.json doesn't name, and a plain command: neither can give the client a hook)
+  // (a folder plugin.json doesn't name: read all the same, as a catalog can name it)
   w = makeWorld();
   w.write(path.join(dir(w), 'my-commands', 'nested', 'skill.md'), hooked);
+  assert.deepStrictEqual(clientConditions(w.args()), {mayElicit: false, why: 'plugin hook present'});
+  // (a plain command: the client refuses its hooks)
+  w = makeWorld();
   w.write(path.join(dir(w), 'commands', 'go.md'), hooked);
   assert.strictEqual(clientConditions(w.args()).mayElicit, true);
 });

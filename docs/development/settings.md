@@ -283,12 +283,13 @@ the answer is yes only when:
   and `CLAUDE_CODE_PLUGIN_DIRS` and `CLAUDE_CODE_PLUGIN_SEED_DIR`;
 - no skill, agent or command markdown mentions those events, or holds
   anything that could spell one without the plain word: the user's and
-  every project's skills, agents and commands, and in a plugin, what Claude
-  Code takes a hook from: a `SKILL.md` in its skills folders (or one folder
-  below), or a `skill.md` its commands folders reach (walked as the client
-  walks them, up to 32 folders deep; past 4096 folders, the scan answers no,
-  so the client isn't asked). The client ignores a plugin agent's hooks and
-  refuses a plain command's, so the scan doesn't read those;
+  every project's skills, agents and commands, and in a plugin, every file
+  named `SKILL.md` (in any case), wherever it is, since that is the only
+  plugin file Claude Code takes a hook from, and a catalog or the plugin's
+  root can make any folder a skills one. Past 20000 folders or 64 levels
+  deep, the scan answers no, so the client isn't asked. The client ignores a
+  plugin agent's hooks and refuses a plain command's, so the scan doesn't
+  read those;
 - every flag on the client's command line is one known not to touch hooks
   or plugins (`SAFE_FLAGS`), and no `CLAUDE_*` variable names a plugin,
   settings, hook, managed, policy, skill, marketplace, mods or config-dir

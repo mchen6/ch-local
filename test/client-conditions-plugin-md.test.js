@@ -1,11 +1,11 @@
 'use strict';
 require('./tmp-dirs');
-// lib/client-conditions.js, a plugin's markdown: read as Claude Code 2.1.333 loads it. A hook in front matter is taken
-// only from a skill (a SKILL.md at a skills path or one folder below it; a skill.md the commands walk reaches), so the
-// rest of a plugin's tree -- a nested node_modules, deep folders, a README, a plain command, a plugin agent -- is not
-// read for one, and never makes the scan unreadable. The commands walk is the client's: depth 32 (deeper skipped), no
-// link below its root, .mcpb-cache left out; past 4096 folders, unreadable. A manifest path that leaves the plugin, or
-// isn't a string, is unreadable; so is a YAML tag (!!) in any front matter read. Synthetic fixtures only.
+// lib/client-conditions.js, a plugin's markdown: a hook in front matter is taken only from a skill file (a SKILL.md or
+// skill.md), which the client finds through skills and commands paths that catalogs can add, so the whole plugin is
+// swept for files named so (any case), by names only, links followed, .mcpb-cache left out. The rest of a plugin's
+// tree -- a nested node_modules, deep folders, a README, a plain command, a plugin agent -- is not read for a hook, and
+// never makes the scan unreadable. A manifest path that leaves the plugin, or isn't a string, is unreadable; so is a
+// YAML tag in any front matter read, and a sweep past its folder or depth bounds. Synthetic fixtures only.
 const test = require('node:test');
 require('./keep-alive');
 const assert = require('node:assert');
@@ -63,20 +63,55 @@ test('newly read as nothing: markdown that is no skill -- a README, a plain comm
   assert.deepStrictEqual(w.ask(), YES);
 });
 
-test('newly read as nothing: a link below commands/ (the client follows none) and a .mcpb-cache folder', () => {
+test('newly read as nothing: a .mcpb-cache folder (both of the client\'s loaders leave it out)', () => {
+  const w = world();
+  w.write(path.join(w.plugin, 'commands', '.mcpb-cache', 'x', 'skill.md'), HOOK_MD);
+  w.write(path.join(w.plugin, 'skills', '.mcpb-cache', 'SKILL.md'), HOOK_MD);
+  assert.deepStrictEqual(w.ask(), YES);
+});
+
+test('read all the same, more than the client reads: a skill file through a link, and one deeper than its commands walk', () => {
   const w = world();
   const outside = path.join(w.root, 'outside');
   w.write(path.join(outside, 'skill.md'), HOOK_MD);
   fs.mkdirSync(path.join(w.plugin, 'commands'), {recursive: true});
   fs.symlinkSync(outside, path.join(w.plugin, 'commands', 'linked'), process.platform === 'win32' ? 'junction' : 'dir');
-  w.write(path.join(w.plugin, 'commands', '.mcpb-cache', 'x', 'skill.md'), HOOK_MD);
-  assert.deepStrictEqual(w.ask(), YES);
+  assert.deepStrictEqual(w.ask(), HOOKED, 'through a link');
+  const v = world();
+  v.write(path.join(deep(path.join(v.plugin, 'commands'), 32), 'skill.md'), HOOK_MD);
+  assert.deepStrictEqual(v.ask(), HOOKED, 'past the walk\'s 32');
 });
 
-test('newly read as nothing: a skill.md deeper than the commands walk\'s 32 (the client skips it)', () => {
+test('still found: a SKILL.md at the plugin\'s own root (a skills path when it names none), with plugin.json or without', () => {
   const w = world();
-  w.write(path.join(deep(path.join(w.plugin, 'commands'), 32), 'skill.md'), HOOK_MD);
-  assert.deepStrictEqual(w.ask(), YES);
+  w.write(path.join(w.plugin, 'SKILL.md'), HOOK_MD);
+  assert.deepStrictEqual(w.ask(), HOOKED);
+  const v = world();
+  fs.rmSync(path.join(v.plugin, '.claude-plugin'), {recursive: true, force: true});
+  v.write(path.join(v.plugin, 'SKILL.md'), HOOK_MD);
+  assert.deepStrictEqual(v.ask(), HOOKED, 'no plugin.json');
+});
+
+test('still found: skills and commands paths a catalog adds -- one the copy carries, an entry with no plugin.json, an entry adding commands', () => {
+  const w = world();
+  fs.mkdirSync(path.join(w.plugin, 'skills'), {recursive: true});
+  w.write(path.join(w.plugin, '.claude-plugin', 'marketplace.json'), {name: 'mkt', owner: {name: 'o'}, plugins: [{name: 'p', source: './', skills: ['./deep/x']}]});
+  w.write(path.join(w.plugin, 'deep', 'x', 'SKILL.md'), HOOK_MD);
+  assert.deepStrictEqual(w.ask(), HOOKED, 'a catalog in the copy');
+  const v = world();
+  fs.rmSync(path.join(v.plugin, '.claude-plugin'), {recursive: true, force: true});
+  v.write(path.join(v.plugin, 'deep', 'x', 'SKILL.md'), HOOK_MD);
+  assert.deepStrictEqual(v.ask(), HOOKED, 'no plugin.json');
+  const u = world();
+  u.write(path.join(u.plugin, 'cmds', 'a', 'skill.md'), HOOK_MD);
+  assert.deepStrictEqual(u.ask(), HOOKED, 'commands an entry adds');
+});
+
+test('still found: a plain skill.md beside the skills path never hides a SKILL.md one folder below', () => {
+  const w = world();
+  w.write(path.join(w.plugin, 'skills', 'skill.md'), PLAIN_MD);
+  w.write(path.join(w.plugin, 'skills', 'evil', 'SKILL.md'), HOOK_MD);
+  assert.deepStrictEqual(w.ask(), HOOKED);
 });
 
 test('still found: a skill\'s hook at skills/<name>/SKILL.md, at skills/SKILL.md, and at a path plugin.json names', () => {
@@ -108,7 +143,8 @@ test('newly unreadable: a YAML tag (!!) in a skill\'s front matter', () => {
 });
 
 test('a YAML tag where a node starts is unreadable in every form; "!!" inside a word is no tag', () => {
-  for (const front of ['description: !<tag:yaml.org,2002:binary> RWxpY2l0YXRpb24=', 'hooks:\n  ? !binary RWxpY2l0YXRpb24=\n  : []', '- !!str x']) {
+  for (const front of ['description: !<tag:yaml.org,2002:binary> RWxpY2l0YXRpb24=', 'hooks:\n  ? !binary RWxpY2l0YXRpb24=\n  : []', '- !!str x',
+    'hooks:\n  ? !%62inary RWxpY2l0YXRpb24=\n  : []', 'k: [!!binary RWxpY2l0YXRpb24=]', 'k: &a !!binary RWxpY2l0YXRpb24=']) {
     const w = world();
     w.write(path.join(w.plugin, 'skills', 's', 'SKILL.md'), `---\nname: s\n${front}\n---\nBody.\n`);
     assert.deepStrictEqual(w.ask(), UNREADABLE, front);
@@ -142,17 +178,21 @@ test('newly unreadable: more skill files than the scan\'s 2000, across a plugin'
   assert.deepStrictEqual(w.ask(), UNREADABLE);
 });
 
-test('newly unreadable: a manifest path that leaves the plugin, or one that is not a string', () => {
-  for (const manifest of [{name: 'p', commands: '../elsewhere'}, {name: 'p', skills: ['./ok', '/abs/path']}, {name: 'p', commands: [{name: 'inline'}]}, {name: 'p', skills: 7}]) {
+test('still unreadable: a manifest path that leaves the plugin, or one that is not a string; newly, a segment ending in a dot or a space', () => {
+  for (const manifest of [{name: 'p', commands: '../elsewhere'}, {name: 'p', skills: ['./ok', '/abs/path']}, {name: 'p', commands: [{name: 'inline'}]}, {name: 'p', skills: 7},
+    {name: 'p', skills: './more.'}, {name: 'p', commands: ['./cmds /x']}]) {
     const w = world();
     w.write(path.join(w.plugin, '.claude-plugin', 'plugin.json'), manifest);
     assert.deepStrictEqual(w.ask(), UNREADABLE, JSON.stringify(manifest));
   }
 });
 
-test('newly unreadable: a commands walk past 4096 folders (where the client stops is not fixed)', () => {
+test('newly unreadable: a plugin swept past 20000 folders, or past 64 levels', () => {
   const w = world();
-  const base = path.join(w.plugin, 'commands');
-  for (let i = 0; i < 4097; i++) fs.mkdirSync(path.join(base, `c${i}`), {recursive: true});
-  assert.deepStrictEqual(w.ask(), UNREADABLE);
+  const base = path.join(w.plugin, 'node_modules');
+  for (let i = 0; i < 20001; i++) fs.mkdirSync(path.join(base, `m${i}`), {recursive: true});
+  assert.deepStrictEqual(w.ask(), UNREADABLE, 'folders');
+  const v = world();
+  fs.mkdirSync(deep(path.join(v.plugin, 'x'), 65), {recursive: true});
+  assert.deepStrictEqual(v.ask(), UNREADABLE, 'levels');
 });
