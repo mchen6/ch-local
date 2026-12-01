@@ -2153,6 +2153,44 @@ test('an own module added while start runs loads from its copy; changed code: un
   await s.done;
 });
 
+// An own module's on/off is a top-level module's (enabled.<module>): turned off while start runs, it is unloaded with
+// reason off; turned on again, loaded again
+test('an own module turned off while start runs is unloaded, as off; turned on again, or its switch removed, loaded again', {skip: OWN_SKIP}, async () => {
+  const s = await running();
+  try {
+    const file = s.args()[s.args().indexOf('--heldBackFile') + 1];
+    const a = placeOwn(s.home, 'my-tool', {calls: ['ch-access-github/githubService.listRuns']});
+    writeOwnRecord(a.where, {v: 1, modules: {'my-tool': a.entry}});
+    await until(() => ownAsks(s).length === 1);
+    assert.strictEqual(ownAsks(s)[0].type, 'load');
+    const loadedAs = (m) => {
+      assert.strictEqual(m.type, 'load');
+      assert.strictEqual(m.dirs['my-tool'], ownTree.copyDir(a.where, 'my-tool', a.tree));
+      assert.ok(typeof m.dirs[ACCESS] === 'string' && m.dirs[ACCESS].startsWith(path.join(s.home, 'module-store')), JSON.stringify(m.dirs));
+    };
+    // (off: unloaded with reason off, said as a pack's own off is, and held back as off)
+    await settled(s, {'enabled.my-tool': false});
+    await until(() => ownAsks(s).length === 2);
+    assert.deepStrictEqual([ownAsks(s)[1].type, ownAsks(s)[1].reason], ['unload', 'off']);
+    assert.strictEqual(ownAsks(s)[1].notice, 'my-tool turned off');
+    await until(() => s.requests.some((m) => m.type === 'reread' && m.what === 'held-back') && JSON.parse(fs.readFileSync(file, 'utf8')).modules.some((h) => h.name === 'my-tool'));
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).modules.filter((h) => h.name === 'my-tool'), [{name: 'my-tool', reason: 'off'}]);
+    // (on again: the same copy, its callee with it)
+    await settled(s, {'enabled.my-tool': true});
+    await until(() => ownAsks(s).length === 3);
+    loadedAs(ownAsks(s)[2]);
+    // (off, then its switch removed -- the default, on: loaded again)
+    await settled(s, {'enabled.my-tool': false});
+    await until(() => ownAsks(s).length === 4);
+    await settled(s, {});
+    await until(() => ownAsks(s).length === 5);
+    loadedAs(ownAsks(s)[4]);
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
 // R-add-module-says-early: run.json's ownSeen is own.json as the applier last
 // applied it, written once each load and unload was answered: what
 // add-module and remove-module wait for (lib/own-applied.js).
