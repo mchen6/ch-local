@@ -126,6 +126,8 @@ pub struct Timing {
     pub first_child: Duration,
     /// How long a welcomed connection waits for that run's answer (FIRST_WAIT).
     pub first_wait: Duration,
+    /// How long an attach waits on a shared runtime's start still making progress (attach::starting_cap).
+    pub starting_cap: Duration,
 }
 
 impl Default for Timing {
@@ -139,6 +141,7 @@ impl Default for Timing {
             barrier: STDOUT_BARRIER,
             first_child: child::FIRST_TIMEOUT,
             first_wait: FIRST_WAIT,
+            starting_cap: attach::COLD_BUDGET,
         }
     }
 }
@@ -439,16 +442,21 @@ impl Relay {
 
     fn attach(&mut self) {
         self.state = if matches!(self.state, State::Closing(_)) { return } else { State::Attaching };
-        let (tx, home, resume, budget) =
-            (self.tx.clone(), self.setup.home.clone(), self.resume.clone(), self.setup.timing.attach);
+        let (tx, home, resume, budget, cap) = (
+            self.tx.clone(),
+            self.setup.home.clone(),
+            self.resume.clone(),
+            self.setup.timing.attach,
+            self.setup.timing.starting_cap,
+        );
         // (only the process's first attach: a re-attach that happens to start
         // a daemon keeps its budget)
         let cold = first_attach_budget(&mut self.first_attach, self.setup.timing.cold_attach);
         thread::spawn(move || {
             let now = Instant::now();
             let got = match cold {
-                Some(c) => attach::attach_first(&home, resume.as_deref(), now + budget, now + c),
-                None => attach::attach_within(&home, resume.as_deref(), now + budget),
+                Some(c) => attach::attach_first(&home, resume.as_deref(), now + budget, now + c, cap),
+                None => attach::attach_within(&home, resume.as_deref(), now + budget, cap),
             };
             let _ = tx.send(Ev::Attached(got));
         });
@@ -3538,7 +3546,7 @@ printf '{{"status":"ok","conditions":"no","repo":"run-%s","token":null}}\n' "$((
         let (home, _sock) = home(); // daemon.json names a socket nothing listens on
         let marker = record_spawns(&home);
         write_failed(&home, "restarts-exhausted");
-        let r = attach::attach_within(&home, None, Instant::now() + Duration::from_secs(2));
+        let r = attach::attach_within(&home, None, Instant::now() + Duration::from_secs(2), attach::COLD_BUDGET);
         assert!(
             matches!(r, Err(AttachError::SharedFailed(crate::failed::Reason::RestartsExhausted))),
             "{:?}",
@@ -3809,7 +3817,7 @@ printf '{{"status":"ok","conditions":"no","repo":"run-%s","token":null}}\n' "$((
             thread::sleep(Duration::from_millis(500));
             private(&back, &good);
         });
-        let r = attach::attach_within(&home, None, Instant::now() + Duration::from_secs(5));
+        let r = attach::attach_within(&home, None, Instant::now() + Duration::from_secs(5), attach::COLD_BUDGET);
         assert!(r.is_ok(), "{:?}", r.err().map(|e| e.to_string()));
         let _ = server.join();
     }
