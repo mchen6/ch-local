@@ -293,3 +293,40 @@ test('the scan\'s time covers each entry listed: a .claude folder of many files 
   assert.deepStrictEqual(w.ask({}, {clock: stepping(1)}), UNREADABLE, 'a millisecond an entry');
   assert.deepStrictEqual(w.ask({}, {clock: stepping(0)}), YES, 'in no time');
 });
+
+test('every folder the scan opens is closed: when it finishes, runs out of time mid-folder, or meets one it can\'t read', () => {
+  // (fs.opendirSync counted: each handle it gives must be closed by the time the scan answers)
+  const opendir = fs.opendirSync;
+  let open = 0;
+  let opened = 0;
+  fs.opendirSync = (...a) => {
+    const d = opendir(...a);
+    open += 1; opened += 1;
+    const close = d.closeSync.bind(d);
+    d.closeSync = () => { open -= 1; return close(); };
+    return d;
+  };
+  const restore = [];
+  try {
+    const w = world();
+    for (let i = 0; i < 300; i++) fs.mkdirSync(path.join(w.plugin, 'node_modules', `m${i}`), {recursive: true});
+    w.write(path.join(w.home, '.claude', 'commands', 'a.md'), PLAIN_MD);
+    assert.deepStrictEqual(w.ask({}, {clock: stepping(0)}), YES, 'finished');
+    assert.strictEqual(open, 0, 'finished: all closed');
+    // (out of time inside node_modules' listing: the budget's edge falls mid-folder)
+    assert.deepStrictEqual(w.ask({}, {clock: stepping(5)}), UNREADABLE, 'out of time');
+    assert.strictEqual(open, 0, 'out of time: all closed');
+    if (process.platform !== 'win32' && !(typeof(process.getuid) === 'function' && process.getuid() === 0)) {
+      const v = world();
+      w.write(path.join(v.plugin, 'a', 'b', 'SKILL.md'), PLAIN_MD);
+      fs.mkdirSync(path.join(v.plugin, 'a', 'locked'), {recursive: true});
+      fs.chmodSync(path.join(v.plugin, 'a', 'locked'), 0o000); restore.push(path.join(v.plugin, 'a', 'locked'));
+      assert.deepStrictEqual(v.ask({}, {clock: stepping(0)}), UNREADABLE, 'a folder it can\'t read');
+      assert.strictEqual(open, 0, 'unreadable: all closed');
+    }
+    assert.ok(opened > 300, `the scan opened its folders (${opened})`);
+  } finally {
+    fs.opendirSync = opendir;
+    for (const d of restore) fs.chmodSync(d, 0o755);
+  }
+});
