@@ -3076,9 +3076,50 @@ test('M1, the real path: a callee whose code changed, held by a unit whose load 
   }
 });
 
+// (my-b's old copy edited while the swap runs: the kept closure is not whole, so my-a gets the clash, said once, and
+// apply doesn't loop on it)
+test('M1, the callee\'s old copy edited during the swap: the caller is the clash, said once, its state restart, no loop', {skip: OWN_SKIP}, async () => {
+  const rt = holdingRuntime({silent: new Set(['my-c'])});
+  let bLoads = 0;
+  let oldCopy = null;
+  const answer = (m) => {
+    if (m.type === 'load' && named(m) === 'my-b' && (bLoads += 1) === 2 && oldCopy != null) {
+      fs.chmodSync(path.join(oldCopy, 'api.json'), 0o644);
+      fs.appendFileSync(path.join(oldCopy, 'api.json'), '// edited\n');
+    }
+    return rt.answer(m);
+  };
+  const s = await running({codes: NEW_CODES, timeoutMs: 300, answer});
+  try {
+    const run = () => JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8'));
+    const b = placeOwn(s.home, 'my-b');
+    const a = placeOwn(s.home, 'my-a', {calls: ['my-b/toolService.run']});
+    const c = placeOwn(s.home, 'my-c', {calls: ['my-b/toolService.run']});
+    writeOwnRecord(b.where, {v: 1, modules: {'my-b': b.entry, 'my-a': a.entry, 'my-c': c.entry}});
+    await until(() => run().ownSeen != null && ['my-a', 'my-b', 'my-c'].every((n) => run().ownSeen[n] != null));
+    oldCopy = require('../lib/own-tree').copyDir(b.where, 'my-b', b.tree);
+    const b2 = placeOwn(s.home, 'my-b', {body: '// edited\n'});
+    writeOwnRecord(b.where, {v: 1, modules: {'my-b': b2.entry, 'my-a': a.entry, 'my-c': c.entry}});
+    const dark = 'my-a not loaded in place: it takes my-b ';
+    await until(() => s.f.err.includes(dark));
+    await until(() => run().ownSeen['my-a'] != null && run().ownSeen['my-a'].state === 'restart');
+    // (no loop: another apply sends no load of my-a, and the line isn't said again)
+    const aLoads = () => s.requests.filter((m) => m.type === 'load' && named(m) === 'my-a').length;
+    const before = aLoads();
+    const d = placeOwn(s.home, 'my-d').entry;
+    writeOwnRecord(b.where, {v: 1, modules: {'my-b': b2.entry, 'my-a': a.entry, 'my-c': c.entry, 'my-d': d}});
+    await until(() => s.requests.some((m) => m.type === 'load' && named(m) === 'my-d'));
+    assert.strictEqual(aLoads(), before, 'no load of my-a at the kept closure');
+    assert.strictEqual(s.f.err.split('\n').filter((l) => l.includes(dark)).length, 1, s.f.err.slice(-1500));
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
 // (the caller's load at the kept closure refused once: nothing left guarding it, and a later apply loads it there, its
 // unloaded-for-the-swap record kept while its plan holds)
-test('M1, a caller\'s load at the kept closure refused once: not guarded while out, and loaded there by a later apply', {skip: OWN_SKIP}, async () => {
+test('M1, a caller\'s load at the kept closure refused once: loaded there by a later apply', {skip: OWN_SKIP}, async () => {
   const rt = holdingRuntime({silent: new Set(['my-c'])});
   let aLoads = 0;
   const answer = (m) => {
@@ -3096,6 +3137,9 @@ test('M1, a caller\'s load at the kept closure refused once: not guarded while o
     const b2 = placeOwn(s.home, 'my-b', {body: '// edited\n'});
     writeOwnRecord(b.where, {v: 1, modules: {'my-b': b2.entry, 'my-a': a.entry, 'my-c': c.entry}});
     await until(() => aLoads === 2);
+    // (the refused one: at the kept closure)
+    const keptCopy = realDir(require('../lib/own-tree').copyDir(b.where, 'my-b', b.tree));
+    assert.strictEqual(realDir(s.requests.filter((m) => m.type === 'load' && named(m) === 'my-a')[1].dirs['my-b']), keptCopy);
     await until(() => s.f.err.includes('my-a not loaded (CONTROL_FAILED)'));
     assert.ok(!('my-a' in run().loaded), 'not loaded');
     const d = placeOwn(s.home, 'my-d').entry;
