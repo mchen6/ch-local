@@ -63,7 +63,8 @@ function fakeIo({env = {}, answers = [], exec, fetch, version = 'v24.21.0', home
   return io;
 }
 
-const tmp = (prefix) => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+// (by the kernel's real path, as the home is taken: Windows' temp folder may be spelled with a short name)
+const tmp = (prefix) => fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
 
 // The shipped allowlist, its packs those the home's record lists (null
 // with no home, or none installed: the shipped one, then), in the pins'
