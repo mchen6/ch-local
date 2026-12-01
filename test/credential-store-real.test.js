@@ -16,14 +16,18 @@ const POSIX = {skip: process.platform === 'win32' && 'POSIX modes'};
 const made = () => `t${crypto.randomBytes(12).toString('hex')}`;
 const ORIGIN = 'https://api.example.invalid';
 
-test('the store resolves a path by the kernel\'s real path; the JS one only as the fallback where that call fails', () => {
+test('the store resolves a path only by the kernel\'s real path: no plain realpathSync at all', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'lib', 'credential-store.js'), 'utf8');
-  const calls = src.split('\n').filter((l) => /\bfs\.realpathSync\(/.test(l));
-  assert.strictEqual(calls.length, 1, calls.join('\n'));
-  // (the one plain call is realPath's fallback, after the kernel's)
-  const fn = src.slice(src.indexOf('function realPath(p) {'));
-  const end = fn.indexOf('\n}');
-  assert.ok(fn.indexOf('fs.realpathSync.native(p)') < fn.indexOf('fs.realpathSync(p)') && fn.indexOf('fs.realpathSync(p)') < end);
+  assert.deepStrictEqual(src.split('\n').filter((l) => /\bfs\.realpathSync\(/.test(l)), []);
+});
+
+test('a home the kernel can\'t resolve (a drive it can\'t answer for): refused, the store\'s own words, never the JS path', () => {
+  const realNative = fs.realpathSync.native;
+  fs.realpathSync.native = () => { throw Object.assign(new Error('EISDIR'), {code: 'EISDIR'}); };
+  try {
+    assert.throws(() => store.bind('/some/home', 'my-mod', 'MY_TOKEN', {origin: ORIGIN, source: 'stored', value: made()}, {held: store.testOnlyHeld()}),
+      (e) => e instanceof store.StoreProblem && e.message.includes("the stored credentials' folder can't be resolved on this drive (EISDIR): install ch-local with its home on a local drive (set COUNTINGHOUSE_HOME to a folder there, then run install), and add your credentials again"));
+  } finally { fs.realpathSync.native = realNative; }
 });
 
 const home = () => {
@@ -77,6 +81,6 @@ test('a removal that fails is said as the store\'s problem, nothing changed (nev
   const realRm = fs.rmSync;
   fs.rmSync = () => { throw Object.assign(new Error('busy'), {code: 'EBUSY'}); };
   try {
-    assert.throws(() => store.unbind(h, 'my-mod', {held: store.testOnlyHeld()}), (e) => e instanceof store.StoreProblem && /could not be removed \(EBUSY\); nothing was changed/.test(e.message));
+    assert.throws(() => store.unbind(h, 'my-mod', {held: store.testOnlyHeld()}), (e) => e instanceof store.StoreProblem && /could not be removed \(EBUSY\): if another program has it open, close it and run the command again/.test(e.message));
   } finally { fs.rmSync = realRm; }
 });
