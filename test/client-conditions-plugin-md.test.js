@@ -264,14 +264,14 @@ test('a scan within its time answers as before: a hook found, a plain plugin may
   assert.deepStrictEqual(w.ask({}, {clock: stepping(1)}), HOOKED);
 });
 
-test('the time is the whole scan\'s: 500 of the user\'s skills and a plugin of 400 folders, each within it alone, past it together', () => {
+test('the time is the whole scan\'s: 150 of the user\'s skills and a plugin of 400 folders, each within it alone, past it together', () => {
   const w = world();
-  for (let i = 0; i < 500; i++) w.write(path.join(w.home, '.claude', 'skills', `u${i}`, 'SKILL.md'), PLAIN_MD);
+  for (let i = 0; i < 150; i++) w.write(path.join(w.home, '.claude', 'skills', `u${i}`, 'SKILL.md'), PLAIN_MD);
   assert.deepStrictEqual(w.ask({}, {clock: stepping(1)}), YES, 'the user\'s skills alone');
   const v = world();
   for (let i = 0; i < 400; i++) fs.mkdirSync(path.join(v.plugin, 'node_modules', `m${i}`), {recursive: true});
   assert.deepStrictEqual(v.ask({}, {clock: stepping(1)}), YES, 'the plugin alone');
-  for (let i = 0; i < 500; i++) v.write(path.join(v.home, '.claude', 'skills', `u${i}`, 'SKILL.md'), PLAIN_MD);
+  for (let i = 0; i < 150; i++) v.write(path.join(v.home, '.claude', 'skills', `u${i}`, 'SKILL.md'), PLAIN_MD);
   assert.deepStrictEqual(v.ask({}, {clock: stepping(1)}), UNREADABLE, 'together');
 });
 
@@ -282,4 +282,13 @@ test('the scan\'s time is 1500 ms exactly: at it, still read; a millisecond past
   const jumpTo = (then) => { let first = true; return () => { if (first) { first = false; return 0; } return then; }; };
   assert.deepStrictEqual(w.ask({}, {clock: jumpTo(1500)}), YES, 'at 1500');
   assert.deepStrictEqual(w.ask({}, {clock: jumpTo(1501)}), UNREADABLE, 'at 1501');
+});
+
+test('the scan\'s time covers each entry listed: a .claude folder of many files that are no markdown', () => {
+  const w = world();
+  const dir = path.join(w.home, '.claude', 'commands');
+  fs.mkdirSync(dir, {recursive: true});
+  for (let i = 0; i < 1600; i++) fs.writeFileSync(path.join(dir, `f${i}.txt`), '');
+  assert.deepStrictEqual(w.ask({}, {clock: stepping(1)}), UNREADABLE, 'a millisecond an entry');
+  assert.deepStrictEqual(w.ask({}, {clock: stepping(0)}), YES, 'in no time');
 });
