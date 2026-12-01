@@ -17,7 +17,7 @@ const ace = (sid, rights = FULL, extra = {}) => Object.assign({sid, rights, type
 const priv = () => ({user: USER, owner: USER, otherAces: false, reader: 'directory', rules: [ace(USER), ace(winAcl.SYSTEM)]});
 
 test('the PowerShell it runs names no cmdlet (a lookup rebuilds the module cache, and would load module code)', () => {
-  for (const name of ['FILE_ACL_SCRIPT', 'FILE_ACLS_SCRIPT', 'PRIVATE_DIRS_SCRIPT', 'CREATE_SCRIPT', 'NAMES_SCRIPT', 'FILE_ACLS_EACH_SCRIPT']) {
+  for (const name of ['FILE_ACL_SCRIPT', 'FILE_ACLS_SCRIPT', 'PRIVATE_DIRS_SCRIPT', 'CREATE_SCRIPT', 'NAMES_SCRIPT', 'FILE_ACLS_EACH_SCRIPT', 'CREATE_MANY_SCRIPT']) {
     const code = winAcl[name].replace(/'[^']*'/g, "''").replace(/"[^"]*"/g, '""');
     assert.doesNotMatch(code, /\b[A-Z][a-z]+-[A-Z][A-Za-z]+\b/, name);
   }
@@ -222,6 +222,51 @@ test('on Windows: a folder with an inert inherit-only rule (IO alone) for Users 
     execFileSync(icacls, [dir, '/grant', '*S-1-5-32-545:(IO)(W)'], {windowsHide: true});
     const read = winAcl.fileAcl(dir);
     assert.strictEqual(winAcl.privateProblem(dir, read, {directory: true}), null, JSON.stringify(read));
+  } finally {
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+// A change of the credential store makes its files in ONE run (#273's Windows leg): each made as createPrivate makes one
+// -- the same protected DACL, CreateNew, no sharing -- and a batch with one that fails leaves none of its files
+test('createPrivates\' script makes each file with createPrivate\'s own ACL, and removes what it made when one fails', () => {
+  const {CREATE_MANY_SCRIPT} = winAcl;
+  for (const line of ['$a.SetAccessRuleProtection($true, $false)', '[System.IO.FileMode]::CreateNew', '[System.IO.FileShare]::None']) assert.ok(CREATE_MANY_SCRIPT.includes(line), line);
+  assert.match(CREATE_MANY_SCRIPT, /catch \{\n  foreach \(\$m in \$made\) \{ try \{ \[System\.IO\.File\]::Delete\(\$m\) \}/);
+  // (the paths from the environment, never stdin: stdin is read in the console's code page)
+  assert.match(CREATE_MANY_SCRIPT, /\$paths = \$env:CH_ACL_FILES\.Split/);
+  assert.doesNotMatch(CREATE_MANY_SCRIPT, /ConvertFrom-Json|Where-Object|ForEach-Object/);
+  // (a made file is listed before its bytes are written: one whose write fails is removed too)
+  const added = CREATE_MANY_SCRIPT.indexOf('$made.Add($paths[$i])');
+  const written = CREATE_MANY_SCRIPT.indexOf('$fs.Write(');
+  assert.ok(added >= 0 && written >= 0 && added < written, `${added} < ${written}`);
+  // (its first 8 lines are CREATE_SCRIPT's ACL lines, exactly: a reorder there can't change the batch's DACL)
+  const head = CREATE_MANY_SCRIPT.split('\n').slice(0, 8);
+  assert.deepStrictEqual(head, winAcl.CREATE_SCRIPT.split('\n').slice(0, 8));
+  assert.ok(head.every((l) => !l.includes('$env:CH_ACL_FILE') && !l.includes('$bytes')), head.join('\n'));
+  assert.ok(head.some((l) => l.includes('SetAccessRuleProtection($true, $false)')) && head.filter((l) => l.includes('AddAccessRule(')).length === 2);
+  assert.throws(() => winAcl.createPrivates([{file: 'a\tb', data: 'x'}]), /file 0 of the batch has a control character/);
+});
+
+test('on Windows: createPrivates makes every file private with its bytes; one that fails leaves none of the batch', {skip: process.platform !== 'win32' && 'PowerShell'}, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-acl-many-'));
+  try {
+    const one = path.join(dir, 'one.json');
+    const two = path.join(dir, 'twó-€.key');
+    const raw = Buffer.from([0, 255, 128, 0xc3]);
+    winAcl.createPrivates([{file: one, data: '{"x":"€"}'}, {file: two, data: raw}]);
+    assert.strictEqual(fs.readFileSync(one, 'utf8'), '{"x":"€"}');
+    assert.ok(fs.readFileSync(two).equals(raw));
+    for (const f of [one, two]) assert.strictEqual(winAcl.privateProblem(f, winAcl.fileAcl(f)), null, f);
+    // (a batch of one: its own line, never nested)
+    const lone = path.join(dir, 'lone');
+    winAcl.createPrivates([{file: lone, data: 'z'}]);
+    assert.strictEqual(fs.readFileSync(lone, 'utf8'), 'z');
+    // (the second's name is taken: the first, made in this batch, is removed; the one there is left as it was)
+    const fresh = path.join(dir, 'fresh');
+    assert.throws(() => winAcl.createPrivates([{file: fresh, data: 'a'}, {file: one, data: 'b'}]), /file 1 of the batch was not made/);
+    assert.ok(!fs.existsSync(fresh), 'what the batch made is removed');
+    assert.strictEqual(fs.readFileSync(one, 'utf8'), '{"x":"€"}');
   } finally {
     fs.rmSync(dir, {recursive: true, force: true});
   }

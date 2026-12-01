@@ -33,7 +33,7 @@ const ALLOWED = [
   // (only at a string's start: one later in a line is a hint followed by a colon)
   /[`'"]ch-local [a-z-]+: /,
   // a lock's owner label, said when another command waits on it
-  /withStoreLock\([^)]*'ch-local (credentials add|credentials remove|uninstall)'/,
+  /withStoreLock\([^)]*'ch-local (credentials add|credentials remove|uninstall|start)'/,
   // a version of ch-local, not a command
   /ch-local \$\{(found\.to|from|ours)\}/,
   /on ch-local \$\{v\}; \$\{restartIt\}/,
