@@ -328,7 +328,7 @@ const V101 = {
   FIXES_MAX: 500,
   HIDDEN_CLASS: '\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u180e\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u2069\\u2800\\u3164\\ud800-\\udfff\\ufe00-\\ufe0f\\ufeff\\uffa0\\ufff9-\\ufffb\\u{1d173}-\\u{1d17a}\\u{e0000}-\\u{e007f}\\u{e0100}-\\u{e01ef}'
 };
-test('the shipped release-pins.json keeps the document rules 1.0.1 applies (size, keys, version, security, notes), as 1.0.1 has them', () => {
+test('the shipped release-pins.json keeps the document rules 1.0.1 applies (size, keys, version, security, notes, the packs\' and the modules\' descriptions), as 1.0.1 has them', () => {
   const bytes = fs.readFileSync(path.join(__dirname, '..', 'lib', 'release-pins.json'));
   assert.ok(bytes.length <= V101.MAX_BYTES, `${bytes.length} bytes`);
   const d = JSON.parse(bytes.toString('utf8'));
@@ -340,6 +340,14 @@ test('the shipped release-pins.json keeps the document rules 1.0.1 applies (size
   assert.ok(keysAre(d.self, ['repository', 'repositoryId', 'ownerId', 'workflow']), 'self');
   assert.ok(keysAre(d.shim, ['packages']) && keysAre(d.shim.packages, V101.SHIM_TARGETS), `shim targets: ${Object.keys((d.shim || {}).packages || {}).join(', ')}`);
   assert.ok(keysAre(d.runtime, ['packages', 'lockfile']), 'runtime');
+  // (each pack, and each module's description, as v1.0.1's modulesProblem has them: exact keys, at most one credential,
+  // and a credential exactly {variable, origin} -- anything more there and 1.0.1 refuses the whole release)
+  for (const [name, pack] of Object.entries(d.packs)) assert.ok(keysAre(pack, ['modules']), `the pack ${name}: ${Object.keys(pack || {}).join(', ')}`);
+  for (const [name, e] of Object.entries(d.modules)) {
+    assert.ok(keysAre(e, ['role', 'credentials', 'calls', 'confirmSettings']), `the description of ${name}: ${Object.keys(e || {}).join(', ')}`);
+    assert.ok(Array.isArray(e.credentials) && e.credentials.length <= 1, `the description of ${name}: at most one credential`);
+    for (const c of e.credentials) assert.ok(keysAre(c, ['variable', 'origin']), `the credential of ${name}: ${Object.keys(c || {}).join(', ')}`);
+  }
   const notes = d.release.notes;
   if (notes === undefined || notes === null) return;
   assert.ok(Array.isArray(notes) && notes.length >= 1 && notes.length <= V101.NOTES_MAX, `${Array.isArray(notes) ? notes.length : typeof notes} notes`);
