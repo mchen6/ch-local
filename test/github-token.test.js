@@ -50,7 +50,7 @@ test('Windows: a system folder that can\'t be named is said, never thrown', asyn
     // start either: refused there, said; elsewhere the home passes and the
     // system folder is the step that refuses. Either way: a reason, gh never
     // run, nothing thrown)
-    assert.match(String(r.why), process.platform === 'win32' ? /could not be found|ACL could not be read/ : /could not be found/);
+    assert.match(String(r.why), process.platform === 'win32' ? /could not be found|access list could not be read/ : /could not be found/);
   } finally {
     if (saved === undefined) delete process.env.SystemRoot; else process.env.SystemRoot = saved;
   }

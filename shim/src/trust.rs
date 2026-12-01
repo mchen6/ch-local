@@ -322,7 +322,7 @@ mod windows {
         }
         let user =
             win_ffi::current_user_sid().map_err(|e| refuse(path, format!("this user's SID cannot be read ({e})")))?;
-        let acl = win_ffi::file_acl(f).map_err(|_| refuse(path, "its ACL could not be read"))?;
+        let acl = win_ffi::file_acl(f).map_err(|_| refuse(path, "its access list could not be read"))?;
         let aces: Vec<Ace<'_>> = acl
             .rules
             .iter()

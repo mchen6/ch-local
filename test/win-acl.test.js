@@ -62,7 +62,7 @@ test('privateProblem: the reader that ran must be the one the caller judges by; 
       for (const directory of [true, false]) {
         const acl = Object.assign(priv(), {reader: odd});
         if (odd === undefined) delete acl.reader;
-        assert.strictEqual(lib.privateProblem('X', acl, {directory}), 'X\'s ACL could not be read', `${whose}: ${JSON.stringify(odd)}, directory ${directory}`);
+        assert.strictEqual(lib.privateProblem('X', acl, {directory}), 'X\'s access list could not be read', `${whose}: ${JSON.stringify(odd)}, directory ${directory}`);
         // (and no icacls lines for an ACL it calls unreadable)
         acl.rules.push(ace('S-1-5-32-545'));
         assert.strictEqual(lib.fixHint('C:\\X', acl, {directory}), null, `${whose}: lines for reader ${JSON.stringify(odd)}`);
@@ -124,6 +124,22 @@ test('foreignChange and fixHint: a malformed reading means move aside, never rep
       const acl = priv(); acl.rules = rules;
       assert.strictEqual(lib.fixHint('C:\\X', acl, {directory: true}), null, `${whose}: rules ${JSON.stringify(rules)}`);
     }
+  }
+});
+
+// The NULL DACL match is anchored to the DACL itself: NO_ACCESS_CONTROL as text inside a conditional ACE's expression
+// is no NULL DACL (the pattern taken from the script and run as PowerShell's -match runs it: case-insensitive). The
+// pattern must keep to syntax JavaScript and .NET read alike (no inline options, named groups or \p classes), and no '
+// inside it, for this to stand for the Windows reader.
+test('noDacl: NO_ACCESS_CONTROL counts only as the DACL itself, never inside a conditional ACE', () => {
+  for (const [whose, lib] of [['ch-local', winAcl], ['the plugin', require('../clients/claude-code/bin/win-acl')]]) {
+    const line = lib.ACL_FN.find((l) => l.includes('$nodacl = '));
+    const m = /-match '([^']*NO_ACCESS_CONTROL[^']*)'/.exec(line);
+    assert.ok(m != null, `${whose}: ${line}`);
+    const re = new RegExp(m[1], 'i');
+    assert.strictEqual(re.test('D:NO_ACCESS_CONTROL'), true, whose);
+    assert.strictEqual(re.test('D:PNO_ACCESS_CONTROL'), true, `${whose}: with a flag`);
+    assert.strictEqual(re.test('D:P(XA;;FA;;;WD;(@User.NO_ACCESS_CONTROL == 1))'), false, `${whose}: text in a conditional ACE`);
   }
 });
 
