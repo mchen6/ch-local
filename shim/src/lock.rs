@@ -357,7 +357,7 @@ fn acquire_with<T>(
         if let Some(t) = stop() {
             return Ok(Waited::Stopped(t));
         }
-        if Instant::now() + POLL > deadline {
+        if crate::clock::now() + POLL > deadline {
             return Err(LockError::Held(holder));
         }
         thread::sleep(POLL);
