@@ -829,3 +829,22 @@ test('a change that stops between the keys\' file and the endpoints\': never a k
     assert.strictEqual(typeof store.readStore(h).modules.get(ACCESS).get(VAR).endpointBad, 'string', JSON.stringify(raw));
   }
 });
+
+// business on 2b: an endpoints.json others can change may already have been widened -- no chmod offered then, only
+// moving it aside; one others can merely read may be made private; the claim says what a start does next, whole
+test('endpoints.json others can change is moved aside, never chmod; one others can read may be made private', POSIX, () => {
+  const h = tmp('ch-cred-endpoints-mode-');
+  const held = require('./store-helpers').FIXTURE_HELD;
+  store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value: made(), endpoint: {url: `${ORIGIN}/mcp/`, headers: {}, tools: ['a']}}, {held});
+  const {endpoints} = store.paths(h);
+  const next = 'move it aside, and the next start records each key\'s endpoint again, narrowed to the tools its module declares (a module that declares none keeps its key for every tool, as before)';
+  fs.chmodSync(endpoints, 0o664);
+  const w = store.readStore(h).modules.get(ACCESS).get(VAR).endpointBad;
+  assert.ok(w.includes(`group or others can change it; it may already have been changed: ${next}`) && !/chmod/.test(w), w);
+  fs.chmodSync(endpoints, 0o644);
+  const r = store.readStore(h).modules.get(ACCESS).get(VAR).endpointBad;
+  assert.ok(r.includes(`make it this user's alone (chmod 600 "${endpoints}"), or ${next}`), r);
+  fs.chmodSync(endpoints, 0o600);
+  fs.writeFileSync(endpoints, '{');
+  assert.ok(store.readStore(h).modules.get(ACCESS).get(VAR).endpointBad.endsWith(`can't be used (not JSON); ${next}`));
+});
