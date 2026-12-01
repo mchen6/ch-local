@@ -1,5 +1,5 @@
 {
-  "_source": "countinghouse docs/superpowers/specs/shared-runtime-wire/vectors.json: controlAnswers at countinghouse 61f99709 (#627): copied, never edited here",
+  "_source": "countinghouse docs/superpowers/specs/shared-runtime-wire/vectors.json: controlAnswers at countinghouse 675f52fc (#660): copied, never edited here",
   "controlAnswers": {
     "rule": "ready names the codes this runtime answers with (CONTROL_CODES, sorted); a code not among them is unconfirmed. A load or reload answers ok with exactly tools (tool names: [a-z0-9_]{1,128}, at most 4096) and kept ([{name, dir, heldBy}]: each module the load found running and did not load, dir the directory it runs from, heldBy a unit holding it or null); an unload with tools only. A loaded-already refusal carries modules ({name: dir}). A dir is an absolute path of at most 4096 characters with no control, line-separator, bidi or zero-width character; a name is a package name (moduleMessages.packagePattern). An answer whose field fails its check is CONTROL_NOT_KNOWN: nothing is taken as done.",
     "codes": [
@@ -31,7 +31,7 @@
           "kept": [
             {
               "name": "@countinghouse/ch-step-shared",
-              "dir": "/home/example/.countinghouse/module-store/@countinghouse/ch-step-shared/1.0.0/node_modules/@countinghouse/ch-step-shared",
+              "dir": "/home/example/.countinghouse/module-store/@countinghouse/ch-step-shared/1.0.0",
               "heldBy": "@countinghouse/ch-pack-other"
             }
           ]
@@ -62,8 +62,8 @@
           "code": "CONTROL_LOADED_ALREADY",
           "message": "@countinghouse/ch-pack-example is loaded already; reload it",
           "modules": {
-            "@countinghouse/ch-pack-example": "/home/example/.countinghouse/module-store/@countinghouse/ch-pack-example/1.0.0/node_modules/@countinghouse/ch-pack-example",
-            "@countinghouse/ch-step-shared": "/home/example/.countinghouse/module-store/@countinghouse/ch-step-shared/1.0.0/node_modules/@countinghouse/ch-step-shared"
+            "@countinghouse/ch-pack-example": "/home/example/.countinghouse/module-store/@countinghouse/ch-pack-example/1.0.0",
+            "@countinghouse/ch-step-shared": "/home/example/.countinghouse/module-store/@countinghouse/ch-step-shared/1.0.0"
           }
         }
       }
@@ -99,7 +99,7 @@
           "kept": [
             {
               "name": "@countinghouse/ch-step-shared",
-              "dir": "/home/example/.countinghouse/module-store/@countinghouse/ch-step-shared/1.0.0/node_modules/@countinghouse/ch-step-shared\u202e",
+              "dir": "/home/example/.countinghouse/module-store/@countinghouse/ch-step-shared/1.0.0\u202e",
               "heldBy": null
             }
           ]
@@ -111,7 +111,7 @@
           "kept": [
             {
               "name": "Not A Name",
-              "dir": "/home/example/.countinghouse/module-store/@countinghouse/ch-step-shared/1.0.0/node_modules/@countinghouse/ch-step-shared",
+              "dir": "/home/example/.countinghouse/module-store/@countinghouse/ch-step-shared/1.0.0",
               "heldBy": null
             }
           ]
