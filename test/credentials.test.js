@@ -1124,7 +1124,7 @@ test('Windows (win-acl stubbed): a batch whose create fails stores nothing, and 
   // (the create fails: refused, nothing there)
   const h = tmp('ch-cred-winbatch-');
   assert.throws(() => store.bind(h, ACCESS, VAR, entry(), {held, platform: 'win32', acl: {...base, createPrivates: () => { throw new Error('file 2 of the batch was not made (IOException)'); }}}),
-    (e) => e.code === 'CREDENTIALS_WRITE' && e.message === `${path.join(fs.realpathSync(h), 'credentials', 'endpoints.json')} could not be written (IOException); nothing was stored`);
+    (e) => e.code === 'CREDENTIALS_WRITE' && e.message === `${path.join(fs.realpathSync.native(h), 'credentials', 'endpoints.json')} could not be written (IOException); nothing was stored`);
   assert.deepStrictEqual(fs.readdirSync(path.join(h, 'credentials')), []);
   // (a run killed at its bound after it made two files: they are removed here, and no file is named)
   const h1 = tmp('ch-cred-winbatch-');
