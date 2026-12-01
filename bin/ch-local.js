@@ -68,6 +68,13 @@ function parse(argv, {flags = [], values = []}) {
 // this returns, and the hints' pin (test/command-line.test.js) parses every
 // printed command with it. Checks that read the disk (an absolute --home, a
 // directory) stay with the command.
+// The commands that make TLS calls in their own process (through io.fetch, the one seam: test/fetch-seam.test.js):
+// install (the release, the shim) and upgrade (the check, the release, the shim; --apply-auto, start's background
+// check, is this command in a child). Only these take the full TLS-trust start (lib/extra-ca.js applyAtStart: a
+// restart, a rebuilt store or a refusal for a variable Node read at launch, then the setting's trust); every other
+// command drops the variables and nothing more (dropAtStart), and its io.fetch refuses to run (main). The runtime and
+// npm are children, given the setting's trust at each spawn (childEnv).
+const FETCHES = new Set(['install', 'upgrade']);
 const ON_HOME = new Set(['add-pack', 'remove-pack', 'add-module', 'remove-module', 'rollback', 'status', 'add', 'credentials', 'uninstall', 'settings', 'upgrade', 'restart']);
 function parseCommand(argv) {
   const [command, ...rest] = argv;
@@ -175,6 +182,11 @@ function snippetCommand(client, io) {
 }
 
 async function main(argv, io) {
+  // (a command outside FETCHES never makes a TLS call: its store may be one the environment shaped at launch)
+  if (argv.length > 0 && !FETCHES.has(argv[0])) {
+    const command = String(argv[0]).slice(0, 40);
+    io.fetch = async () => { throw new Error(`the ${command} command makes no TLS call of its own; this one was refused (a bug)`); };
+  }
   if (!check(io.version).ok) {
     io.stderr.write(`ch-local: needs Node 22.16 or later; this is ${io.version}\n`);
     await offerNode(io);
@@ -498,11 +510,12 @@ function trustWhere(argv, env) {
 
 function run() {
   // TLS trust from the setting extraCaCerts only, never this process's inherited environment (a client's or a
-  // terminal's): first, before any command and any TLS use (lib/extra-ca.js; 1.1). A variable
-  // Node read at launch: on POSIX this process becomes itself again without it (the same pid and stdio); on Windows,
-  // where Node can't rebuild its store, ch-local refuses to run.
+  // terminal's): first, before any command and any TLS use (lib/extra-ca.js; 1.1). Every command drops the variables;
+  // a fetching one (FETCHES) also takes the setting's trust, and for a variable Node read at launch, on POSIX it
+  // becomes itself again without it (the same pid and stdio), and on Windows, where Node can't rebuild its store, it
+  // refuses to run. Any other command makes no TLS call of its own, so it neither restarts nor refuses.
   const ca = require('../lib/extra-ca');
-  const extraCa = ca.applyAtStart(trustWhere(process.argv.slice(2), process.env));
+  const extraCa = FETCHES.has(process.argv[2]) ? ca.applyAtStart(trustWhere(process.argv.slice(2), process.env)) : ca.dropAtStart();
   if (extraCa.action === 'restart') {
     try {
       process.execve(process.execPath, [process.execPath, ...process.execArgv, ...process.argv.slice(1)], process.env);
@@ -526,4 +539,4 @@ function run() {
 
 if (require.main === module) run();
 
-module.exports = {main, run, parseCommand, realIo, trustWhere};
+module.exports = {main, run, parseCommand, realIo, trustWhere, FETCHES};

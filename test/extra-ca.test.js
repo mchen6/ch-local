@@ -109,12 +109,13 @@ test('one read at launch, on Windows: fixed in-process from the bundled store wh
   assert.deepStrictEqual(one.action, {refuse: `can't run here while NODE_EXTRA_CA_CERTS is set in its environment: ${NOTE} is needed to ignore it; unset it, or upgrade Node`});
 });
 
-test('the restart, for real: a ch-local started with NODE_EXTRA_CA_CERTS runs once more, in the same process, without it', {skip: !POSIX || typeof process.execve !== 'function'}, () => {
+// (a fetching command: install, its arguments refused once it runs again -- nothing installed)
+test('the restart, for real: a fetching command started with NODE_EXTRA_CA_CERTS runs once more, in the same process, without it', {skip: !POSIX || typeof process.execve !== 'function'}, () => {
   const dir = tmp('ch-extraca-exec-');
   const probe = path.join(dir, 'probe.js');
   fs.writeFileSync(probe, `require('fs').appendFileSync(${JSON.stringify(path.join(dir, 'seen'))}, process.pid + ' ' + (process.env.NODE_EXTRA_CA_CERTS || '-') + '\\n');`);
   const home = path.join(dir, 'home');
-  const r = require('node:child_process').spawnSync(process.execPath, ['-r', probe, path.join(__dirname, '..', 'bin', 'ch-local.js'), 'help'],
+  const r = require('node:child_process').spawnSync(process.execPath, ['-r', probe, path.join(__dirname, '..', 'bin', 'ch-local.js'), 'install', '--no-such-option'],
     {env: {PATH: process.env.PATH, HOME: dir, COUNTINGHOUSE_HOME: home, NODE_EXTRA_CA_CERTS: path.join(dir, 'client.pem')}, encoding: 'utf8', timeout: 60000});
   // (what the command answers is not the point: the probe sees each start of the process)
   assert.ok(r.error == null && r.status != null, String(r.error));
@@ -122,6 +123,40 @@ test('the restart, for real: a ch-local started with NODE_EXTRA_CA_CERTS runs on
   assert.strictEqual(seen.length, 2, JSON.stringify(seen));
   assert.ok(seen[0][0] === seen[1][0], 'the same process');
   assert.deepStrictEqual([seen[0][1], seen[1][1]], [path.join(dir, 'client.pem'), '-']);
+});
+
+// (a command that makes no TLS call of its own: the variables dropped, nothing else -- no restart, no refusal where Node
+// can't rebuild its store, no setting read -- and its io.fetch refuses to run)
+test('a command that makes no TLS call of its own: started with NODE_EXTRA_CA_CERTS, it runs once, never restarted', {skip: !POSIX}, () => {
+  const dir = tmp('ch-extraca-once-');
+  const probe = path.join(dir, 'probe.js');
+  fs.writeFileSync(probe, `require('fs').appendFileSync(${JSON.stringify(path.join(dir, 'seen'))}, process.pid + '\\n');`);
+  const r = require('node:child_process').spawnSync(process.execPath, ['-r', probe, path.join(__dirname, '..', 'bin', 'ch-local.js'), 'help'],
+    {env: {PATH: process.env.PATH, HOME: dir, COUNTINGHOUSE_HOME: path.join(dir, 'home'), NODE_EXTRA_CA_CERTS: path.join(dir, 'client.pem')}, encoding: 'utf8', timeout: 60000});
+  assert.ok(r.error == null && r.status != null, String(r.error));
+  assert.strictEqual(fs.readFileSync(path.join(dir, 'seen'), 'utf8').trim().split('\n').length, 1, 'started once');
+});
+
+test('dropAtStart: the variables dropped and named, nothing refused, restarted or read, on any platform', () => {
+  for (const platform of ['linux', 'win32']) {
+    const env = {NODE_EXTRA_CA_CERTS: '/c/ca.pem', NODE_USE_SYSTEM_CA: '1', NODE_OPTIONS: '--use-openssl-ca', PATH: '/bin'};
+    const got = ca().dropAtStart({env, platform});
+    assert.deepStrictEqual([got.action, got.inProcess, got.value, got.problem], [null, 'skipped', null, null], platform);
+    assert.deepStrictEqual(got.dropped.slice().sort(), ['NODE_EXTRA_CA_CERTS', 'NODE_OPTIONS', 'NODE_USE_SYSTEM_CA'], platform);
+    assert.deepStrictEqual(Object.keys(env), ['PATH'], platform);
+  }
+});
+
+test('the commands that fetch are install and upgrade; any other one\'s io.fetch refuses to run', async () => {
+  const {main, FETCHES} = require('../bin/ch-local.js');
+  assert.deepStrictEqual([...FETCHES].sort(), ['install', 'upgrade']);
+  const {fakeIo} = require('./fake-io');
+  const io = fakeIo({env: {COUNTINGHOUSE_HOME: tmp('ch-extraca-guard-')}});
+  let fetched = 0;
+  io.fetch = async () => { fetched += 1; return {ok: true}; };
+  await main(['snippet', 'claude-code'], io);
+  await assert.rejects(io.fetch('https://registry.example.invalid/x'), /the snippet command makes no TLS call of its own/);
+  assert.strictEqual(fetched, 0);
 });
 
 test('the setting\'s file: in-process from the default store plus its certificates; children get a private copy', {skip: !POSIX}, () => {
