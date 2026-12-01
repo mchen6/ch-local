@@ -10,6 +10,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const {catalogued} = require('../lib/client-conditions-fixtures');
 const {clientConditions} = require('../lib/client-conditions');
 
 const CC = {name: 'claude-code', version: '2.1.333'};
@@ -32,7 +33,7 @@ function world() {
   const plugins = path.join(home, '.claude', 'plugins');
   const plugin = path.join(plugins, 'cache', 'mkt', 'p', '1.0.0');
   write(path.join(plugin, '.claude-plugin', 'plugin.json'), {name: 'p'});
-  const ask = (extraEnv = {}) => clientConditions({client: CC, home, cwd, env: Object.assign({}, env, extraEnv), managedFile: managed, parentCommandLines: () => [['claude']], stopAt: root});
+  const ask = (extraEnv = {}) => catalogued(path.join(home, '.claude')) || clientConditions({client: CC, home, cwd, env: Object.assign({}, env, extraEnv), managedFile: managed, parentCommandLines: () => [['claude']], stopAt: root});
   // (the marketplace's catalog, where the client keeps it, and its record)
   const catalog = (entries, at = path.join(root, 'mkt-src')) => {
     write(path.join(plugins, 'known_marketplaces.json'), {mkt: {source: {source: 'directory', path: at}, installLocation: at}});
@@ -74,7 +75,8 @@ test('the plugin\'s entry in its marketplace\'s catalog: its inline hooks and it
   assert.deepStrictEqual(w.ask(), UNREADABLE, 'a hooks module');
   // (another plugin's entry, or plain hooks: nothing)
   w = world();
-  w.catalog([{name: 'other', source: './other', hooks: HOOKS}, {name: 'p', source: './p', hooks: PLAIN}]);
+  // (another plugin's entry, from elsewhere: not one read in place)
+  w.catalog([{name: 'other', source: {source: 'github', repo: 'o/other'}, hooks: HOOKS}, {name: 'p', source: './p', hooks: PLAIN}]);
   assert.deepStrictEqual(w.ask(), YES, 'another\'s, or plain');
   // (a catalog there and unreadable: unreadable)
   w = world();
@@ -157,4 +159,115 @@ test('the plugin cache set elsewhere: the records and synced plugins in <config>
   fs.mkdirSync(path.join(cache, 'cache'), {recursive: true});
   w.write(path.join(w.plugins, 'synced', 'acct-1', 'mkt', 'p', 'hooks', 'hooks.json'), HOOKS);
   assert.deepStrictEqual(w.ask({CLAUDE_CODE_PLUGIN_CACHE_DIR: cache}), HOOKED);
+});
+
+const GH = {source: 'github', repo: 'o/r'};
+// (a marketplace record and its catalog, written as given: a test that sets its own leaves catalogued() alone)
+const record = (w, markets) => w.write(path.join(w.plugins, 'known_marketplaces.json'), markets);
+const cached = (w, m, p, v = '1.0.0') => { const d = path.join(w.plugins, 'cache', m, p, v); w.write(path.join(d, '.claude-plugin', 'plugin.json'), {name: p}); return d; };
+
+test('a real-shaped install (a hosted marketplace, its folder holding the catalog, an entry with no hooks) stays readable', () => {
+  const w = world();
+  const at = path.join(w.plugins, 'marketplaces', 'mkt');
+  record(w, {mkt: {source: GH, installLocation: at}});
+  w.write(path.join(at, '.claude-plugin', 'marketplace.json'), {name: 'mkt', owner: {name: 'o'}, plugins: [{name: 'p', source: GH}]});
+  assert.deepStrictEqual(w.ask(), YES);
+});
+
+test('a cached plugin whose marketplace matched no catalog the scan read: unreadable, failing closed (a record gone, a catalog missing)', () => {
+  let w = world();
+  record(w, {});
+  assert.deepStrictEqual(w.ask(), UNREADABLE, 'no record of its marketplace');
+  w = world();
+  record(w, {mkt: {source: GH, installLocation: path.join(w.root, 'gone')}});
+  assert.deepStrictEqual(w.ask(), UNREADABLE, 'its catalog missing');
+  // (a hook found is the answer all the same)
+  w = world();
+  record(w, {});
+  w.write(path.join(w.plugin, 'hooks', 'hooks.json'), HOOKS);
+  assert.deepStrictEqual(w.ask(), HOOKED, 'a hook found');
+});
+
+test('a catalog that is a file: read itself, wherever the record names it', () => {
+  let w = world();
+  const file = path.join(w.plugins, 'marketplaces', 'mkt.json');
+  record(w, {mkt: {source: {source: 'url', url: 'https://example.invalid/m.json'}, installLocation: file}});
+  w.write(file, {name: 'mkt', owner: {name: 'o'}, plugins: [{name: 'p', source: GH, hooks: HOOKS}]});
+  assert.deepStrictEqual(w.ask(), HOOKED, 'a url source');
+  w = world();
+  const own = path.join(w.root, 'elsewhere', 'marketplace.json');
+  record(w, {mkt: {source: {source: 'file', path: own}, installLocation: own}});
+  w.write(own, {name: 'mkt', owner: {name: 'o'}, plugins: [{name: 'p', source: GH, hooks: HOOKS}]});
+  assert.deepStrictEqual(w.ask(), HOOKED, 'a file source');
+});
+
+test('names as the client spells its cache folders: a dot in the marketplace\'s or the plugin\'s name is a -', () => {
+  let w = world();
+  cached(w, 'acme-tools', 'p');
+  const at = path.join(w.plugins, 'marketplaces', 'acme.tools');
+  record(w, {mkt: {source: GH, installLocation: path.join(w.plugins, 'marketplaces', 'mkt')}, 'acme.tools': {source: GH, installLocation: at}});
+  w.write(path.join(w.plugins, 'marketplaces', 'mkt', '.claude-plugin', 'marketplace.json'), {name: 'mkt', plugins: [{name: 'p', source: GH}]});
+  w.write(path.join(at, '.claude-plugin', 'marketplace.json'), {name: 'acme.tools', plugins: [{name: 'p', source: GH, hooks: HOOKS}]});
+  assert.deepStrictEqual(w.ask(), HOOKED, 'acme.tools');
+  w = world();
+  cached(w, 'mkt', 'p-q');
+  const m = path.join(w.plugins, 'marketplaces', 'mkt');
+  record(w, {mkt: {source: GH, installLocation: m}});
+  w.write(path.join(m, '.claude-plugin', 'marketplace.json'), {name: 'mkt', plugins: [{name: 'p', source: GH}, {name: 'p.q', source: GH, hooks: HOOKS}]});
+  assert.deepStrictEqual(w.ask(), HOOKED, 'p.q');
+});
+
+test('a seed folder\'s cached plugin is judged with its entries, from the seed\'s own catalogs (a folder or a .json file)', () => {
+  for (const asFile of [false, true]) {
+    const w = world();
+    const seed = path.join(w.root, 'seed');
+    w.write(path.join(seed, 'cache', 'smkt', 'sp', '1.0.0', '.claude-plugin', 'plugin.json'), {name: 'sp'});
+    const cat = {name: 'smkt', owner: {name: 'o'}, plugins: [{name: 'sp', source: GH, hooks: HOOKS}]};
+    if (asFile) w.write(path.join(seed, 'marketplaces', 'smkt.json'), cat);
+    else w.write(path.join(seed, 'marketplaces', 'smkt', '.claude-plugin', 'marketplace.json'), cat);
+    assert.deepStrictEqual(w.ask({CLAUDE_CODE_PLUGIN_SEED_DIR: seed}), HOOKED, asFile ? 'a .json' : 'a folder');
+  }
+});
+
+test('a project\'s .claude/skills: a hidden folder is adopted too; the folder itself may be a plugin', () => {
+  let w = world();
+  const d = path.join(w.project, '.claude', 'skills', '.x');
+  w.write(path.join(d, '.claude-plugin', 'plugin.json'), {name: 'x'});
+  w.write(path.join(d, 'hooks', 'hooks.json'), HOOKS);
+  assert.deepStrictEqual(w.ask(), HOOKED, 'a hidden folder, in a project\'s');
+  w = world();
+  const skills = path.join(w.project, '.claude', 'skills');
+  w.write(path.join(skills, '.claude-plugin', 'plugin.json'), {name: 'skills'});
+  w.write(path.join(skills, 'hooks', 'hooks.json'), HOOKS);
+  assert.deepStrictEqual(w.ask(), HOOKED, 'the folder itself');
+});
+
+test('a plugin read in place from a local marketplace (a directory or file source, a relative entry): judged with its entry', () => {
+  for (const kind of ['directory', 'file']) {
+    const w = world();
+    const at = path.join(w.root, 'dev-mkt');
+    const file = path.join(at, '.claude-plugin', 'marketplace.json');
+    w.write(file, {name: 'dev', owner: {name: 'o'}, plugins: [{name: 'dp', source: './dp'}]});
+    w.write(path.join(at, 'dp', '.claude-plugin', 'plugin.json'), {name: 'dp'});
+    w.write(path.join(at, 'dp', 'hooks', 'hooks.json'), HOOKS);
+    record(w, {mkt: {source: GH, installLocation: path.join(w.plugins, 'marketplaces', 'mkt')}, dev: {source: {source: kind, path: kind === 'file' ? file : at}, installLocation: kind === 'file' ? file : at}});
+    w.write(path.join(w.plugins, 'marketplaces', 'mkt', '.claude-plugin', 'marketplace.json'), {name: 'mkt', plugins: [{name: 'p', source: GH}]});
+    assert.deepStrictEqual(w.ask(), HOOKED, kind);
+  }
+  // (an entry that leaves the marketplace's folder: unreadable)
+  const w = world();
+  const at = path.join(w.root, 'dev-mkt');
+  w.write(path.join(at, '.claude-plugin', 'marketplace.json'), {name: 'dev', plugins: [{name: 'dp', source: '../outside'}]});
+  record(w, {mkt: {source: GH, installLocation: path.join(w.plugins, 'marketplaces', 'mkt')}, dev: {source: {source: 'directory', path: at}, installLocation: at}});
+  w.write(path.join(w.plugins, 'marketplaces', 'mkt', '.claude-plugin', 'marketplace.json'), {name: 'mkt', plugins: [{name: 'p', source: GH}]});
+  assert.deepStrictEqual(w.ask(), UNREADABLE, 'leaves it');
+});
+
+test('a marketplace the user\'s settings declare (extraKnownMarketplaces), not in the record: its catalog read', () => {
+  const w = world();
+  const at = path.join(w.root, 'dev-mkt');
+  w.write(path.join(at, '.claude-plugin', 'marketplace.json'), {name: 'mkt', plugins: [{name: 'p', source: GH, hooks: HOOKS}]});
+  record(w, {});
+  w.write(path.join(w.home, '.claude', 'settings.json'), {extraKnownMarketplaces: {mkt: {source: {source: 'directory', path: at}}}});
+  assert.deepStrictEqual(w.ask(), HOOKED);
 });
