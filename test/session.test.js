@@ -247,6 +247,29 @@ test('the plugin\'s path (launch.js session, the home rule) and the entry client
   }
 });
 
+// The shared route says it too: a client's NODE_EXTRA_CA_CERTS is named once for the home, on the session's stderr, and
+// recorded in history (status shows it), by the entry clients add and by the plugin's launch.js alike (the Fable high on
+// #260, M5)
+test('a client\'s NODE_EXTRA_CA_CERTS is said once per home on the shared route, by the entry and by the plugin alike', {skip: NO_PROBE}, async() => {
+  const launch = path.join(ROOT, 'clients', 'claude-code', 'bin', 'launch.js');
+  const said = /^ch-local: NODE_EXTRA_CA_CERTS in a client's environment is not used: /m;
+  for (const route of ['entry', 'plugin']) {
+    const h = home();
+    fs.mkdirSync(path.join(h, 'bin'), {recursive: true, mode: 0o700});
+    fs.writeFileSync(path.join(h, 'bin', 'ch-local.js'), `require(${JSON.stringify(path.join(ROOT, 'bin', 'ch-local.js'))}).run();\n`, {mode: 0o600});
+    const go = () => (route === 'entry'
+      ? runIt(process.execPath, [path.join(h, 'bin', 'ch-local.js'), 'session', '--home', h], envWith({NODE_EXTRA_CA_CERTS: '/client/ca.pem'}))
+      : runIt(process.execPath, [launch, 'session'], envWith({COUNTINGHOUSE_HOME: h, NODE_EXTRA_CA_CERTS: '/client/ca.pem'})));
+    const first = await go();
+    assert.match(first.out, /^SHIM /m, `${route}: the shim ran ${first.err}`);
+    assert.match(first.err, said, route);
+    const recorded = fs.readFileSync(path.join(h, 'history.jsonl'), 'utf8').split('\n').filter((l) => /extra certificate authorities from the environment/.test(l));
+    assert.strictEqual(recorded.length, 1, route);
+    const second = await go();
+    assert.doesNotMatch(second.err, said, `${route}: once per home`);
+  }
+});
+
 // The Reviewer on #123: the plugin's path ends as ONE process per session.
 // launch.js execs the home's launcher (POSIX), which execs the shim, so no
 // launch.js Node stays beside it; and nothing touched stdio before either
