@@ -1,13 +1,13 @@
 'use strict';
+require('./tmp-dirs');
 // The shared runtime's stop on Windows (lib/start.js): a SIGTERM there ends
 // a process outright, so start closes the runtime's control channel instead,
 // and the runtime takes that as its drain, then exits (countinghouse's
-// route-manager: "ch-local daemon has gone: draining, then exiting"; its
-// session-runtime 01 tests both the drain after listening and the exit
-// before it). Here, through bin's real spawn, on every platform: a detached
-// child with the control channel, a stand-in that drains on the disconnect,
-// sees the disconnect, drains and exits by itself, never killed.
-require('./tmp-dirs');
+// route-manager: "ch-local daemon has gone: draining, then exiting"). Here,
+// through bin's real spawn, on every platform: a detached child with the
+// control channel, a stand-in that sees the disconnect, drains and exits by
+// itself, never killed. The real runtime through it on Windows: the
+// acceptance run's restart (scripts/acceptance.js).
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');

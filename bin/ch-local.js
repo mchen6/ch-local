@@ -445,12 +445,15 @@ function realIo() {
       const out = output != null ? 'pipe' : 'inherit';
       const child = require('child_process').spawn(cmd, args, {stdio: control ? ['inherit', out, out, 'ipc'] : 'inherit', env, detached, windowsHide: true});
       if (output != null && control) { output.forward(child.stdout); output.forward(child.stderr); }
+      // (spawned: an 'error' after this is no failed start -- a control
+      // message sent once the channel closed (the Windows stop closes it
+      // while the runtime drains), a kill that failed: the runtime still
+      // runs, and its own exit answers; as lib/session.js takes it)
+      let spawned = false;
+      child.on('spawn', () => { spawned = true; });
       const exited = new Promise((resolve) => {
         child.on('error', (err) => {
-          // (a control message sent after the channel closed -- the Windows
-          // stop closes it while the runtime drains -- is no failed start:
-          // the runtime is still running, and its own exit answers)
-          if (err != null && err.code === 'ERR_IPC_CHANNEL_CLOSED') return;
+          if (spawned) return;
           const line = `ch-local: could not start the runtime (${err.code || err.message})\n`;
           process.stderr.write(line);
           // (a shared runtime's: in its log too)

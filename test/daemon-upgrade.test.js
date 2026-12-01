@@ -1797,6 +1797,8 @@ test('stopLeftDaemons stops a daemon whose stop signal joined a drain on held ti
   const {home, io, self, set} = setup();
   delete io.daemonDrainMs;
   io.daemonDrainTimers = heldTimers();
+  // (only the cleanup's second signal can end it: no stop bound inside the wait)
+  io.daemonStopDrainMs = 60000;
   io.spawnDaemon = () => true;
   try {
     const s = scripted(home);
