@@ -1119,8 +1119,15 @@ test('Windows (win-acl stubbed): a batch whose create fails stores nothing, and 
   // (the create fails: refused, nothing there)
   const h = tmp('ch-cred-winbatch-');
   assert.throws(() => store.bind(h, ACCESS, VAR, entry(), {held, platform: 'win32', acl: {...base, createPrivates: () => { throw new Error('file 2 of the batch was not made (IOException)'); }}}),
-    (e) => e.code === 'CREDENTIALS_WRITE' && /file 2 of the batch was not made/.test(e.message));
+    (e) => e.code === 'CREDENTIALS_WRITE' && e.message === `${path.join(fs.realpathSync(h), 'credentials', 'endpoints.json')} could not be written (IOException); nothing was stored`);
   assert.deepStrictEqual(fs.readdirSync(path.join(h, 'credentials')), []);
+  // (a run killed at its bound after it made two files: they are removed here, and no file is named)
+  const h1 = tmp('ch-cred-winbatch-');
+  assert.throws(() => store.bind(h1, ACCESS, VAR, entry(), {held, platform: 'win32', acl: {...base, createPrivates: (list) => {
+    for (const {file, data} of list.slice(0, 2)) fs.writeFileSync(file, data, {flag: 'wx', mode: 0o600});
+    const e = new Error('spawnSync powershell.exe ETIMEDOUT'); e.code = 'ETIMEDOUT'; throw e;
+  }}}), (e) => e.code === 'CREDENTIALS_WRITE' && e.message === 'the stored credentials could not be written (ETIMEDOUT); nothing was stored');
+  assert.deepStrictEqual(fs.readdirSync(path.join(h1, 'credentials')), [], 'no temporary file left');
   // (the third rename fails: the first two are placed, the rest's temporary files removed -- the key, the commit point,
   // never placed)
   const h2 = tmp('ch-cred-winbatch-');
@@ -1132,4 +1139,26 @@ test('Windows (win-acl stubbed): a batch whose create fails stores nothing, and 
       (e) => e.code === 'CREDENTIALS_WRITE' && /endpoints\.json could not be written \(EBUSY\)/.test(e.message));
   } finally { fs.renameSync = realRename; }
   assert.deepStrictEqual(fs.readdirSync(path.join(h2, 'credentials')).sort(), ['endpoints.key', 'endpoints.seen']);
+});
+
+// (the medium on the batch) a plain key added again over a secret gone or unusable, with another key's record still
+// there, puts the store right: the secret is made afresh. Only a home with no record file at all keeps no secret
+test('a plain key added again replaces an unusable secret while records remain; a home with no record makes none', () => {
+  const held = require('./store-helpers').FIXTURE_HELD;
+  const OTHER = '@countinghouse/ch-access-other';
+  const h = tmp('ch-cred-plainfix-');
+  store.bind(h, OTHER, VAR, {origin: ORIGIN, source: 'stored', value: made(), endpoint: {url: `${ORIGIN}/mcp/`, headers: {}, tools: ['a']}}, {held});
+  store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value: made()}, {held});
+  const keyFile = path.join(h, 'credentials', 'endpoints.key');
+  for (const spoil of [() => fs.writeFileSync(keyFile, 'not hex\n', {mode: 0o600}), () => fs.rmSync(keyFile)]) {
+    spoil();
+    store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value: made()}, {held});
+    assert.ok(/^[0-9a-f]{64}\n$/.test(fs.readFileSync(keyFile, 'utf8')), 'a usable secret again');
+    const got = store.readStore(h);
+    const mine = got.modules.get(ACCESS);
+    assert.ok(mine != null && mine.get(VAR) != null && mine.get(VAR).endpointBad == null, 'the plain key is usable again');
+  }
+  const bare = tmp('ch-cred-plainfix-');
+  store.bind(bare, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value: made()}, {held});
+  assert.deepStrictEqual(fs.readdirSync(path.join(bare, 'credentials')), ['credentials.json']);
 });

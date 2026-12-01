@@ -17,7 +17,7 @@ const ace = (sid, rights = FULL, extra = {}) => Object.assign({sid, rights, type
 const priv = () => ({user: USER, owner: USER, otherAces: false, reader: 'directory', rules: [ace(USER), ace(winAcl.SYSTEM)]});
 
 test('the PowerShell it runs names no cmdlet (a lookup rebuilds the module cache, and would load module code)', () => {
-  for (const name of ['FILE_ACL_SCRIPT', 'FILE_ACLS_SCRIPT', 'PRIVATE_DIRS_SCRIPT', 'CREATE_SCRIPT', 'NAMES_SCRIPT', 'FILE_ACLS_EACH_SCRIPT']) {
+  for (const name of ['FILE_ACL_SCRIPT', 'FILE_ACLS_SCRIPT', 'PRIVATE_DIRS_SCRIPT', 'CREATE_SCRIPT', 'NAMES_SCRIPT', 'FILE_ACLS_EACH_SCRIPT', 'CREATE_MANY_SCRIPT']) {
     const code = winAcl[name].replace(/'[^']*'/g, "''").replace(/"[^"]*"/g, '""');
     assert.doesNotMatch(code, /\b[A-Z][a-z]+-[A-Z][A-Za-z]+\b/, name);
   }
@@ -232,7 +232,10 @@ test('on Windows: a folder with an inert inherit-only rule (IO alone) for Users 
 test('createPrivates\' script makes each file with createPrivate\'s own ACL, and removes what it made when one fails', () => {
   const {CREATE_MANY_SCRIPT} = winAcl;
   for (const line of ['$a.SetAccessRuleProtection($true, $false)', '[System.IO.FileMode]::CreateNew', '[System.IO.FileShare]::None']) assert.ok(CREATE_MANY_SCRIPT.includes(line), line);
-  assert.match(CREATE_MANY_SCRIPT, /catch \{\n  foreach \(\$m in \$made\) \{ Remove-Item -LiteralPath \$m -Force/);
+  assert.match(CREATE_MANY_SCRIPT, /catch \{\n  foreach \(\$m in \$made\) \{ try \{ \[System\.IO\.File\]::Delete\(\$m\) \}/);
+  // (the paths from the environment, never stdin: stdin is read in the console's code page)
+  assert.match(CREATE_MANY_SCRIPT, /\$paths = \$env:CH_ACL_FILES\.Split/);
+  assert.doesNotMatch(CREATE_MANY_SCRIPT, /ConvertFrom-Json|Where-Object|ForEach-Object/);
   // (a made file is listed before its bytes are written: one whose write fails is removed too)
   assert.ok(CREATE_MANY_SCRIPT.indexOf('$made.Add($items[$i].f)') < CREATE_MANY_SCRIPT.indexOf('$fs.Write('));
   assert.throws(() => winAcl.createPrivates([{file: 'a\tb', data: 'x'}]), /file 0 of the batch has a control character/);
@@ -242,7 +245,7 @@ test('on Windows: createPrivates makes every file private with its bytes; one th
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-acl-many-'));
   try {
     const one = path.join(dir, 'one.json');
-    const two = path.join(dir, 'two.key');
+    const two = path.join(dir, 'twó-€.key');
     const raw = Buffer.from([0, 255, 128, 0xc3]);
     winAcl.createPrivates([{file: one, data: '{"x":"€"}'}, {file: two, data: raw}]);
     assert.strictEqual(fs.readFileSync(one, 'utf8'), '{"x":"€"}');
