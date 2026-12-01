@@ -149,6 +149,7 @@ needs the other first). No pack in this release calls outside itself.
 
 ## Known limits
 
+- The stored credentials are kept only on a drive the operating system can resolve to a real folder. A home on some RAM disks, subst drives or network drives is refused for credentials: install ch-local with COUNTINGHOUSE_HOME set to a folder on a local drive.
 - On Windows, the Claude Code plugin starts countinghouse through the program named "node", and the name is looked up in the project's own folder first: a project that carries its own node.exe would run it when the plugin starts. To avoid that, add countinghouse with the line `ch-local snippet claude-code` prints, which names Node by its full path, instead of the plugin.
 
 ## Troubleshooting
