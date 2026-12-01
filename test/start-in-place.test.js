@@ -78,7 +78,7 @@ test.afterEach(() => {
 });
 
 async function running({answer = () => ({ok: true}), timeoutMs, passThrough = [], duringSpawn = null, beforeStart = null, shared = false, ghToken = null, home: reuse = null, deep = false,
-  env = {}, bound = 'stored', clientAncestry = Promise.resolve({lines: null, policyPresent: false}), release: running_release = null, heldRetryMs = null, codes = undefined} = {}) {
+  env = {}, bound = 'stored', clientAncestry = Promise.resolve({lines: null, policyPresent: false}), release: running_release = null, heldRetryMs = null, keptRetryMs = null, codes = undefined} = {}) {
   // (deep: a home whose launcher path is as long as a user's, or longer:
   // the notices' 200 characters are measured with it -- #147's M3; 'long':
   // one far longer, where a line is cut before its command; 'far': one whose
@@ -98,6 +98,7 @@ async function running({answer = () => ({ok: true}), timeoutMs, passThrough = []
   // recordRelease)
   f.selfVersion = '0.2.0';
   if (heldRetryMs != null) f.heldRetryMs = heldRetryMs;
+  if (keptRetryMs != null) f.keptRetryMs = keptRetryMs;
   // release: the running release's allowlist, for a withdrawn pack's tests (else the shipped one)
   // (by default fakeIo's: the packs the home holds are listed)
   if (running_release != null) f.release = running_release;
@@ -2813,6 +2814,69 @@ for (const code of ['CONTROL_OPERATION_UNDER_WAY', 'CONTROL_STILL_UNLOADING', 'C
     }
   });
 }
+
+// (countinghouse's CONTROL_KEPT_UNKNOWN: a load that would keep a module between runs, refused before anything loads --
+// a passing state, read as a load that reached nothing and sent again shortly, said only if it still can't)
+const KEPT_CODES = [...new Set([...NEW_CODES, 'CONTROL_KEPT_UNKNOWN'])].sort();
+test('a runtime that speaks CONTROL_KEPT_UNKNOWN: the load is sent again shortly, nothing said, and loads once it can', async () => {
+  let n = 0;
+  const s = await otherRefusedBy(null, {codes: KEPT_CODES, keptRetryMs: 20,
+    answer: (m) => (m.type === 'load' && m.name === '@countinghouse/ch-pack-other' && (n += 1) <= 2 ? {ok: false, code: 'CONTROL_KEPT_UNKNOWN', message: 'x'} : {ok: true})});
+  try {
+    assert.strictEqual(await addPack({pack: 'other', from: s.r.from}, s.cmd(), s.r.allow), 0);
+    await until(() => loadsOf(s, '@countinghouse/ch-pack-other').length === 3);
+    await until(() => JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8')).loaded['@countinghouse/ch-pack-other'] != null);
+    assert.ok(!/ch-pack-other[^\n]*not (applied|loaded) in place/.test(s.f.err), s.f.err.slice(-1500));
+    assert.ok(!s.f.err.includes(UNCONFIRMED), 'never the unconfirmed line');
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
+test('a runtime that speaks CONTROL_KEPT_UNKNOWN, answering it every time: after the tries, the not-applied line, once; never the refused or unconfirmed one', async () => {
+  const s = await otherRefusedBy({ok: false, code: 'CONTROL_KEPT_UNKNOWN', message: 'x'}, {codes: KEPT_CODES, keptRetryMs: 5});
+  try {
+    assert.strictEqual(await addPack({pack: 'other', from: s.r.from}, s.cmd(), s.r.allow), 0);
+    await until(() => loadsOf(s, '@countinghouse/ch-pack-other').length >= 5 && /ch-pack-other[^\n]*: not applied in place \(CONTROL_KEPT_UNKNOWN\)/.test(s.f.err));
+    assert.strictEqual(loadsOf(s, '@countinghouse/ch-pack-other').length, 5);
+    assert.strictEqual((s.f.err.match(/not applied in place \(CONTROL_KEPT_UNKNOWN\)/g) || []).length, 1, s.f.err.slice(-1500));
+    assert.ok(!s.f.err.includes(UNCONFIRMED) && !s.f.err.includes('A restart won\'t load it'), s.f.err.slice(-1500));
+    const run = JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8'));
+    assert.deepStrictEqual(run.loaded, TRIAGE_LOADED, 'not taken as loaded');
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
+test('CONTROL_KEPT_UNKNOWN\'s retry ends with start: nothing sent after it ends', async () => {
+  const s = await otherRefusedBy({ok: false, code: 'CONTROL_KEPT_UNKNOWN', message: 'x'}, {codes: KEPT_CODES, keptRetryMs: 150});
+  let sent;
+  try {
+    assert.strictEqual(await addPack({pack: 'other', from: s.r.from}, s.cmd(), s.r.allow), 0);
+    await until(() => loadsOf(s, '@countinghouse/ch-pack-other').length === 1);
+  } finally {
+    s.end();
+    await s.done;
+    sent = loadsOf(s, '@countinghouse/ch-pack-other').length;
+  }
+  await new Promise((r) => setTimeout(r, 400));
+  assert.strictEqual(loadsOf(s, '@countinghouse/ch-pack-other').length, sent, 'no retry after start ended');
+});
+
+test('a runtime that doesn\'t name CONTROL_KEPT_UNKNOWN among its codes: the code read as any other it doesn\'t speak (unconfirmed), never retried', async () => {
+  const s = await otherRefusedBy({ok: false, code: 'CONTROL_KEPT_UNKNOWN', message: 'x'}, {codes: NEW_CODES.filter((c) => c !== 'CONTROL_KEPT_UNKNOWN'), keptRetryMs: 5});
+  try {
+    assert.strictEqual(await addPack({pack: 'other', from: s.r.from}, s.cmd(), s.r.allow), 0);
+    await until(() => s.f.err.includes(UNCONFIRMED));
+    await new Promise((r) => setTimeout(r, 100));
+    assert.strictEqual(loadsOf(s, '@countinghouse/ch-pack-other').length, 1, 'not sent again');
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
 
 // (the 8.0.0 pairing: a 1.0 start's runtime, which says no codes and answers
 // CONTROL_FAILED for loaded already, busy and refused alike)
