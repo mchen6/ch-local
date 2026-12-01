@@ -286,8 +286,9 @@ the answer is yes only when:
   every project's skills, agents and commands, and in a plugin, every file
   named `SKILL.md` (in any case), wherever it is, since that is the only
   plugin file Claude Code takes a hook from, and a catalog or the plugin's
-  root can make any folder a skills one. Past 20000 folders or 64 levels
-  deep, the scan answers no, so the client isn't asked. The client ignores a
+  root can make any folder a skills one. Past 20000 folders, 64 levels
+  deep, or a second and a half of reading in all, the scan answers no, so
+  the client isn't asked. The client ignores a
   plugin agent's hooks and refuses a plain command's, so the scan doesn't
   read those;
 - every flag on the client's command line is one known not to touch hooks
