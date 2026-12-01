@@ -314,13 +314,38 @@ test('an unknown key in release is a later format', () => {
   assert.strictEqual(r.later, true);
 });
 
-// Every ch-local released so far (1.0.1 included) refuses a whole release whose pins carry a note over 200 characters:
-// it installs nothing (the 1.0.1 -> 1.1 gate run, 11-30). So the shipped notes are held to 200 itself, never to this
-// ch-local's NOTE_MAX, which a later release could raise while 1.0.1 still refuses -- and the whole file to the validator.
-test('the shipped release-pins.json passes the validator, and every note fits the 200 characters each released ch-local allows', () => {
+// Every ch-local released so far (1.0.1 included) refuses a whole release whose release-pins.json breaks one of its own
+// rules: it installs nothing (the 1.0.1 -> 1.1 gate run, 11-30: a note of 223 characters). This ch-local's validator
+// (the first test here) could loosen a rule a later release relies on while 1.0.1 still refuses it, so the rules 1.0.1
+// applies to the document as a whole are held here as 1.0.1 has them, copied from v1.0.1's lib/release-pins.js and
+// lib/clean-text.js: never this ch-local's constants.
+const V101 = {
+  MAX_BYTES: 1024 * 1024,
+  KEYS: ['v', 'release', 'self', 'shim', 'runtime', 'packs', 'modules', 'pins'],
+  SHIM_TARGETS: ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64', 'win32-arm64', 'win32-x64'],
+  NOTES_MAX: 8,
+  NOTE_MAX: 200,
+  FIXES_MAX: 500,
+  HIDDEN_CLASS: '\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u180e\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u2069\\u2800\\u3164\\ud800-\\udfff\\ufe00-\\ufe0f\\ufeff\\uffa0\\ufff9-\\ufffb\\u{1d173}-\\u{1d17a}\\u{e0000}-\\u{e007f}\\u{e0100}-\\u{e01ef}'
+};
+test('the shipped release-pins.json keeps the document rules 1.0.1 applies (size, keys, version, security, notes), as 1.0.1 has them', () => {
   const bytes = fs.readFileSync(path.join(__dirname, '..', 'lib', 'release-pins.json'));
-  const parsed = require('../lib/release-pins').parseReleasePins(bytes);
-  assert.strictEqual(parsed.problem, undefined, parsed.problem);
-  const notes = JSON.parse(bytes.toString('utf8')).release.notes;
-  for (const note of notes || []) assert.ok(note.length <= 200, `${note.length} characters: ${note}`);
+  assert.ok(bytes.length <= V101.MAX_BYTES, `${bytes.length} bytes`);
+  const d = JSON.parse(bytes.toString('utf8'));
+  const keysAre = (o, keys) => o != null && typeof o === 'object' && !Array.isArray(o) && Object.keys(o).length === keys.length && keys.every((k) => Object.prototype.hasOwnProperty.call(o, k));
+  assert.ok(keysAre(d, V101.KEYS) || keysAre(d, [...V101.KEYS, 'floors']), `top-level keys: ${Object.keys(d).join(', ')}`);
+  assert.strictEqual(d.v, 2);
+  assert.ok(keysAre(d.release, ['security']) || keysAre(d.release, ['security', 'notes']), `release keys: ${Object.keys(d.release || {}).join(', ')}`);
+  assert.ok(d.release.security === null || (keysAre(d.release.security, ['fixes']) && typeof d.release.security.fixes === 'string' && d.release.security.fixes.length <= V101.FIXES_MAX), 'release.security');
+  assert.ok(keysAre(d.self, ['repository', 'repositoryId', 'ownerId', 'workflow']), 'self');
+  assert.ok(keysAre(d.shim, ['packages']) && keysAre(d.shim.packages, V101.SHIM_TARGETS), `shim targets: ${Object.keys((d.shim || {}).packages || {}).join(', ')}`);
+  assert.ok(keysAre(d.runtime, ['packages', 'lockfile']), 'runtime');
+  const notes = d.release.notes;
+  if (notes === undefined || notes === null) return;
+  assert.ok(Array.isArray(notes) && notes.length >= 1 && notes.length <= V101.NOTES_MAX, `${Array.isArray(notes) ? notes.length : typeof notes} notes`);
+  const hidden = new RegExp(`[${V101.HIDDEN_CLASS}]`, 'u');
+  for (const note of notes) {
+    assert.ok(typeof note === 'string' && note.length >= 1 && note.length <= V101.NOTE_MAX, `${typeof note === 'string' ? note.length : typeof note} characters: ${note}`);
+    assert.ok(!hidden.test(note), `a character 1.0.1 refuses in: ${JSON.stringify(note)}`);
+  }
 });
