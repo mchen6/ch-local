@@ -2850,7 +2850,7 @@ test('a runtime that speaks CONTROL_KEPT_UNKNOWN, answering it every time: after
   }
 });
 
-test('CONTROL_KEPT_UNKNOWN: other applies meanwhile send the load but use no try; once the tries are used up, nothing retried for that plan', async () => {
+test('CONTROL_KEPT_UNKNOWN: other applies meanwhile send the load but use no try; once the tries are used up, read as a busy load is, never retried on its own', async () => {
   const s = await otherRefusedBy({ok: false, code: 'CONTROL_KEPT_UNKNOWN', message: 'x'}, {codes: KEPT_CODES, keptRetryMs: 400});
   const LINE = /not applied in place \(CONTROL_KEPT_UNKNOWN\)/g;
   const edit = (v) => require('../lib/settings').setSetting(layout({COUNTINGHOUSE_HOME: s.home}), 'upgradeCheck', v, {by: 'cli'});
@@ -2868,11 +2868,31 @@ test('CONTROL_KEPT_UNKNOWN: other applies meanwhile send the load but use no try
     // (its own retries: the line once, at the last)
     await until(() => (s.f.err.match(LINE) || []).length === 1, 30000);
     const after = loadsOf(s, '@countinghouse/ch-pack-other').length;
+    const refusals = () => s.history().filter((h) => h.module === '@countinghouse/ch-pack-other' && /^CONTROL_KEPT_UNKNOWN/.test(h.problem || '')).length;
+    const recorded = refusals();
     edit('weekly');
     await until(() => loadsOf(s, '@countinghouse/ch-pack-other').length === after + 1);
+    // (that apply's refusal recorded, as a busy one's is; its line already said stands)
+    await until(() => refusals() === recorded + 1);
     await new Promise((r) => setTimeout(r, 900));
     assert.strictEqual(loadsOf(s, '@countinghouse/ch-pack-other').length, after + 1, 'no retry of its own after the tries');
-    assert.strictEqual((s.f.err.match(LINE) || []).length, 1, 'said once for the plan');
+    assert.strictEqual((s.f.err.match(LINE) || []).length, 1, s.f.err.slice(-1500));
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
+test('CONTROL_KEPT_UNKNOWN, then busy on its retry: still quiet, retried, and loads', async () => {
+  let n = 0;
+  const answers = [{ok: false, code: 'CONTROL_KEPT_UNKNOWN', message: 'x'}, {ok: false, code: 'CONTROL_BUSY'}];
+  const s = await otherRefusedBy(null, {codes: KEPT_CODES, keptRetryMs: 20,
+    answer: (m) => (m.type === 'load' && m.name === '@countinghouse/ch-pack-other' && n < answers.length ? answers[n++] : {ok: true})});
+  try {
+    assert.strictEqual(await addPack({pack: 'other', from: s.r.from}, s.cmd(), s.r.allow), 0);
+    await until(() => JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8')).loaded['@countinghouse/ch-pack-other'] != null);
+    assert.strictEqual(loadsOf(s, '@countinghouse/ch-pack-other').length, 3);
+    assert.ok(!/ch-pack-other[^\n]*not (applied|loaded) in place/.test(s.f.err), s.f.err.slice(-1500));
   } finally {
     s.end();
     await s.done;
