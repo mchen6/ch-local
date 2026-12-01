@@ -241,7 +241,7 @@ test('a credentials directory or file that fails a check is refused, said with t
   fs.chmodSync(dir, 0o755);
   const loose = io(h, {typed: made()});
   assert.notStrictEqual(await credentials({action: 'add', name: 'ch-access-github'}, loose), 0);
-  assert.match(loose.err, /credentials is open to others \(mode 0755\); make it this user's alone: chmod 700 ".*credentials"/);
+  assert.match(loose.err, /credentials is open to others \(mode 0755\); the keys in it may already have been read: replace them where you made them once it is private; make it this user's alone: chmod 700 ".*credentials"/);
   assert.match(loose.err, /Nothing was changed\./);
   assert.strictEqual(fs.statSync(dir).mode & 0o777, 0o755, 'not repaired');
   assert.strictEqual(fs.readFileSync(file, 'utf8'), before);
@@ -265,6 +265,37 @@ test('a credentials directory or file that fails a check is refused, said with t
   fs.renameSync(`${dir}.real`, dir);
   fs.writeFileSync(file, JSON.stringify({v: 2, modules: {[ACCESS]: {[VAR]: {origin: ORIGIN, source: 'stored', value: 'has a space'}}}}), {mode: 0o600});
   assert.throws(() => store.readStore(h), (e) => /not a credentials file/.test(e.message) && !e.message.includes('has a space'));
+});
+
+// (group or others may write it: it may already have been changed -- moved aside, its keys replaced, never chmod)
+test('a credentials folder group or others can write: moved aside, its keys replaced, never repaired', POSIX, async () => {
+  const h = home();
+  assert.strictEqual(await credentials({action: 'add', name: 'ch-access-github'}, io(h, {typed: made()})), 0);
+  const dir = path.join(h, 'credentials');
+  fs.chmodSync(dir, 0o775);
+  assert.throws(() => store.readStore(h), (e) => {
+    assert.ok(/credentials is open to others \(mode 0775\); it may already have been read or changed: move it aside, replace those keys where you made them, and add the new ones \(.+ credentials add <module>\), which makes a new folder$/.test(e.message), e.message);
+    assert.ok(!/chmod/.test(e.message), e.message);
+    return true;
+  });
+  fs.chmodSync(dir, 0o700);
+});
+
+// (made by another meanwhile -- EEXIST on the create: checked as found, never made private here)
+test('Windows (win-acl stubbed): a credentials folder another made between the look and the make is checked as found, never made private', () => {
+  const h = tmp('ch-cred-race-');
+  const dir = path.join(h, 'credentials');
+  const {privateProblem} = require('../lib/win-acl');
+  const me = 'S-1-5-21-1-2-3-1001';
+  const theirs = {owner: me, user: me, reader: 'directory', otherAces: false, rules: [{sid: me, type: 'Allow', rights: 2032127}, {sid: 'S-1-5-21-1-2-3-1002', type: 'Allow', rights: 0x1301bf}]};
+  let madePrivate = 0;
+  const realMkdir = fs.mkdirSync;
+  fs.mkdirSync = (p, o) => { if (p === dir) { realMkdir(p, o); const e = new Error('EEXIST'); e.code = 'EEXIST'; throw e; } return realMkdir(p, o); };
+  try {
+    assert.throws(() => store.checkDir(dir, {platform: 'win32', create: true, acl: {privateProblem, fileAcl: () => theirs, makePrivateDirs: (dirs) => { madePrivate += 1; return dirs.map(() => theirs); }}}),
+      (e) => /may already have been read or changed: move it aside/.test(e.message));
+    assert.strictEqual(madePrivate, 0, 'never made private');
+  } finally { fs.mkdirSync = realMkdir; }
 });
 
 test('add and remove ask a running daemon to restart its runtime (it drains first), and say what a session on its own runtime sees', POSIX, async (t) => {
@@ -438,7 +469,7 @@ test('Windows (win-acl stubbed): a directory or file whose DACL fails is refused
   const dir = path.join(h, 'credentials');
   const {fixHint} = require('../lib/win-acl');
   assert.throws(() => store.checkDir(dir, {platform: 'win32', acl: acl(open)}), (e) => {
-    assert.strictEqual(e.message, `${privateProblem(dir, asDir(open), {directory: true})}; to make it this user's alone, in Windows PowerShell (powershell.exe):\n  ${fixHint(dir, asDir(open), {directory: true})}`);
+    assert.strictEqual(e.message, `${privateProblem(dir, asDir(open), {directory: true})}; the keys in it may already have been read: replace them where you made them once it is private; to make it this user's alone, in Windows PowerShell (powershell.exe):\n  ${fixHint(dir, asDir(open), {directory: true})}`);
     assert.ok(e.message.includes(`\n  icacls '${dir}' /inheritance:r /grant:r '*${me}:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F'\n  $i = Get-Item -LiteralPath '${dir}' -Force;`), e.message);
     return true;
   });

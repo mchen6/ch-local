@@ -104,3 +104,20 @@ test('a change, failing closed, in both copies: a reading that names no user; a 
     assert.deepStrictEqual(w.openPrincipals({user, rules: [{sid: other, type: 'Allow', rights: 0x200, inherited: false, inheritOnly: false}]}).map((p) => p.change), [true], `${file}: openPrincipals`);
   }
 });
+
+test('the credential store: an inert rule (inherit-only, inheriting nothing) is no change; a reading that names no user or reader is said as it is', () => {
+  const store = require('../lib/credential-store');
+  const {privateProblem} = require('../lib/win-acl');
+  const h = tmp('ch-oa-cred2-');
+  try {
+    const dir = path.join(h, 'credentials');
+    fs.mkdirSync(dir);
+    const OTHER = 'S-1-5-21-1-2-3-1002';
+    const inert = asDir({user: ME, owner: ME, otherAces: false, rules: OWN.concat({sid: OTHER, type: 'Allow', rights: 0x1301bf, inheritOnly: true, inherits: false},
+      {sid: 'S-1-5-32-545', type: 'Allow', rights: 1179817})});
+    assert.throws(() => store.checkDir(dir, {platform: 'win32', acl: {privateProblem, fileAcl: () => inert}}), (e) => !e.message.includes('move it aside') && e.message.includes('icacls'));
+    for (const w of ['../lib/win-acl', '../clients/claude-code/bin/win-acl']) assert.strictEqual(require(w).foreignChange(inert), false, w);
+    const unjudged = {otherAces: false, rules: OWN};
+    assert.throws(() => store.checkDir(dir, {platform: 'win32', acl: {privateProblem, fileAcl: () => unjudged}}), (e) => !e.message.includes('move it aside') && !e.message.includes('may already have been read'));
+  } finally { fs.rmSync(h, {recursive: true, force: true}); }
+});
