@@ -316,36 +316,31 @@ test('an unknown key in release is a later format', () => {
 
 // Every ch-local released so far (1.0.1 included) refuses a whole release whose release-pins.json breaks one of its own
 // rules: it installs nothing (the 1.0.1 -> 1.1 gate run, 11-30: a note of 223 characters). This ch-local's validator
-// (the first test here) could loosen a rule a later release relies on while 1.0.1 still refuses it, so the rules 1.0.1
-// applies to the document as a whole are held here as 1.0.1 has them, copied from v1.0.1's lib/release-pins.js and
-// lib/clean-text.js: never this ch-local's constants.
-const V101 = {
-  MAX_BYTES: 1024 * 1024,
-  KEYS: ['v', 'release', 'self', 'shim', 'runtime', 'packs', 'modules', 'pins'],
-  SHIM_TARGETS: ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64', 'win32-arm64', 'win32-x64'],
-  NOTES_MAX: 8,
-  NOTE_MAX: 200,
-  FIXES_MAX: 500,
-  HIDDEN_CLASS: '\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u180e\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u2069\\u2800\\u3164\\ud800-\\udfff\\ufe00-\\ufe0f\\ufeff\\uffa0\\ufff9-\\ufffb\\u{1d173}-\\u{1d17a}\\u{e0000}-\\u{e007f}\\u{e0100}-\\u{e01ef}'
+// (the first test here) could loosen a rule a later release relies on while 1.0.1 still refuses it, so the shipped
+// bytes go through 1.0.1's own validator too: test/fixtures/v1.0.1-release-pins (its README says what each file is).
+// Each vendored file's sha256, so the claim that they are 1.0.1's holds without the tag in the checkout: the five whole
+// files' as `git show v1.0.1:lib/<f>.js | sha256sum` gives them, the two trimmed ones' as they are (the README).
+const V101_SHA256 = {
+  'release-pins.js': 'b18d3d0f3e781ebfc41c842e530ceb20357dce762d143b492e1592b94766ff39',
+  'names.js': '7cb2f7375ef72529042f4f1de87e2e84a4e58e003c0aaf9f41b8741a465b76d0',
+  'release-tags.js': '6c2eb25e4360d4af343bf16c663297fdc612fc47a55881dbc9952f02df76713d',
+  'semver-order.js': 'd30826e27032ec9d2dc1e3d57a98c51bab6a2f72358afba40f7b7326587bff69',
+  'clean-text.js': '02a58a60e664d5830f7e6122299118fc7256f4bd693ac11b393357e01f6ac7a0',
+  'credential-store.js': '4898802520b3a2b2a51a83e68b90a7fef661a89f4dfad4f25cc3d856f52acd58',
+  'describe-module.js': '917ce2bd21372b50ccc1bd1592e321c762d273afdcee2bfaec27aee86ee2cc0b'
 };
-test('the shipped release-pins.json keeps the document rules 1.0.1 applies (size, keys, version, security, notes), as 1.0.1 has them', () => {
-  const bytes = fs.readFileSync(path.join(__dirname, '..', 'lib', 'release-pins.json'));
-  assert.ok(bytes.length <= V101.MAX_BYTES, `${bytes.length} bytes`);
-  const d = JSON.parse(bytes.toString('utf8'));
-  const keysAre = (o, keys) => o != null && typeof o === 'object' && !Array.isArray(o) && Object.keys(o).length === keys.length && keys.every((k) => Object.prototype.hasOwnProperty.call(o, k));
-  assert.ok(keysAre(d, V101.KEYS) || keysAre(d, [...V101.KEYS, 'floors']), `top-level keys: ${Object.keys(d).join(', ')}`);
-  assert.strictEqual(d.v, 2);
-  assert.ok(keysAre(d.release, ['security']) || keysAre(d.release, ['security', 'notes']), `release keys: ${Object.keys(d.release || {}).join(', ')}`);
-  assert.ok(d.release.security === null || (keysAre(d.release.security, ['fixes']) && typeof d.release.security.fixes === 'string' && d.release.security.fixes.length <= V101.FIXES_MAX), 'release.security');
-  assert.ok(keysAre(d.self, ['repository', 'repositoryId', 'ownerId', 'workflow']), 'self');
-  assert.ok(keysAre(d.shim, ['packages']) && keysAre(d.shim.packages, V101.SHIM_TARGETS), `shim targets: ${Object.keys((d.shim || {}).packages || {}).join(', ')}`);
-  assert.ok(keysAre(d.runtime, ['packages', 'lockfile']), 'runtime');
-  const notes = d.release.notes;
-  if (notes === undefined || notes === null) return;
-  assert.ok(Array.isArray(notes) && notes.length >= 1 && notes.length <= V101.NOTES_MAX, `${Array.isArray(notes) ? notes.length : typeof notes} notes`);
-  const hidden = new RegExp(`[${V101.HIDDEN_CLASS}]`, 'u');
-  for (const note of notes) {
-    assert.ok(typeof note === 'string' && note.length >= 1 && note.length <= V101.NOTE_MAX, `${typeof note === 'string' ? note.length : typeof note} characters: ${note}`);
-    assert.ok(!hidden.test(note), `a character 1.0.1 refuses in: ${JSON.stringify(note)}`);
+test('the vendored 1.0.1 validator is the one pinned: every file, and nothing else, by its sha256', () => {
+  const dir = path.join(__dirname, 'fixtures', 'v1.0.1-release-pins', 'lib');
+  assert.deepStrictEqual(fs.readdirSync(dir).sort(), Object.keys(V101_SHA256).sort());
+  for (const [f, sha] of Object.entries(V101_SHA256)) {
+    assert.strictEqual(require('node:crypto').createHash('sha256').update(fs.readFileSync(path.join(dir, f))).digest('hex'), sha, f);
   }
+});
+
+test('the shipped release-pins.json passes 1.0.1\'s own validator, so a 1.0.1 home can take this release', () => {
+  const bytes = fs.readFileSync(path.join(__dirname, '..', 'lib', 'release-pins.json'));
+  const r = require('./fixtures/v1.0.1-release-pins/lib/release-pins').parseReleasePins(bytes);
+  assert.strictEqual(r.problem, undefined, r.problem);
+  assert.notStrictEqual(r.later, true, 'a format 1.0.1 takes for a later one');
+  assert.ok(r.pins != null && r.pins.v === 2);
 });
