@@ -486,6 +486,19 @@ test('--from with this platform\'s shim in the folder: placed by its pinned sha5
   fs.writeFileSync(path.join(runDir, 'failed.json'), JSON.stringify({v: 1, at: Date.now() - 600001, exit: 1, signal: null, reason: 'restarts-exhausted'}), {mode: 0o600});
   assert.match(await statusOf(), /^the shared runtime: not running; the next session starts it$/m);
   fs.rmSync(path.join(runDir, 'failed.json'));
+  // (a start past its plain bound and still making progress: starting.json, fresh and its daemon alive -- said with
+  // when, in business's words; stale, or its daemon gone, is no start)
+  const starting = path.join(runDir, 'starting.json');
+  const put = (o) => { fs.writeFileSync(starting, JSON.stringify({v: 1, pid: process.pid, at: Date.now() - 25000, until: Date.now() + 30000, ...o}), {mode: 0o600}); };
+  // (alive: this test's own process only)
+  const statusAlive = async() => { const o = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: h}}), {alive: (pid) => pid === process.pid}); await require('../lib/packs-command').status({}, o); return o.out; };
+  put({});
+  assert.match(await statusAlive(), /^the shared runtime: starting \(since [^;]+; slower than usual\)$/m);
+  put({until: Date.now() - 1});
+  assert.match(await statusAlive(), /^the shared runtime: not running; the next session starts it$/m);
+  put({pid: process.pid + 1000000});
+  assert.match(await statusAlive(), /^the shared runtime: not running; the next session starts it$/m);
+  fs.rmSync(starting);
   const d = require('../lib/daemon');
   const realServing = d.daemonServing;
   try {

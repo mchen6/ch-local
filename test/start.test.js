@@ -1258,11 +1258,16 @@ test('start in session mode sends the daemon\'s restore first, passes the table\
   };
   const told = [];
   let request = null;
+  const progress = [];
   const table = {type: 'restore', sessions: [], declines: []};
-  start({passThrough: [], session: {socket: path.join(home, 'run', 'daemon', 'sessions.sock'), home, restore: () => table, onTold: (m) => told.push(m), onControl: (fn) => { request = fn; }}}, f);
+  start({passThrough: [], session: {socket: path.join(home, 'run', 'daemon', 'sessions.sock'), home, restore: () => table, onTold: (m) => told.push(m), onControl: (fn) => { request = fn; }, onProgress: (w) => progress.push(w)}}, f);
   for (let i = 0; i < 100 && deliver == null; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.deepStrictEqual(progress, [], 'nothing before the runtime says it is ready');
   deliver({type: 'ready'});
   for (let i = 0; i < 100 && sent.length === 0; i++) await new Promise((r) => setTimeout(r, 10));
+  // (its progress, for the daemon's wait past its plain bound: its control channel up, then its table taken -- Matt, 12-01)
+  for (let i = 0; i < 100 && progress.length < 2; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.deepStrictEqual(progress, ['control', 'table']);
   assert.strictEqual(sent[0].type, 'restore', 'the restore is the first request');
   assert.deepStrictEqual(Object.assign({}, sent[0], {id: undefined}), Object.assign({}, table, {id: undefined}));
   for (const m of [{type: 'session-resume', session: 'a'.repeat(32), hash: 'f'.repeat(64)}, {type: 'session-state', session: 'a'.repeat(32), state: {}}, {type: 'session-gone', session: 'a'.repeat(32)}, {type: 'decline', kind: 'pack', at: 1}, {type: 'idle'}, {type: 'busy'}]) deliver(m);

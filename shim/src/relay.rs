@@ -471,6 +471,9 @@ impl Relay {
             Ev::Attached(Err(AttachError::DifferentReleases)) => {
                 return self.unreachable_or_end(crate::attach::UNPROVEN_PROTOCOL.to_string());
             }
+            Ev::Attached(Err(AttachError::StillStarting)) => {
+                return self.unreachable_or_end(crate::attach::STILL_STARTING.to_string());
+            }
             Ev::Attached(Err(e)) => return self.unreachable_or_end(e.to_string()),
             Ev::Retry => {
                 if matches!(self.state, State::Unreachable(_)) {
@@ -634,9 +637,12 @@ impl Relay {
         // still retried, never ended)
         let restart = answer::restart_command(self.setup.home.root());
         let releases = why == crate::attach::UNPROVEN_PROTOCOL;
+        let starting = why == crate::attach::STILL_STARTING;
         let one = |id: &[u8]| {
             if releases {
                 answer::different_releases(id, &status, &restart)
+            } else if starting {
+                answer::still_starting(id)
             } else {
                 answer::unreachable_with(id, why, &status)
             }
@@ -1161,6 +1167,8 @@ impl Relay {
                 let line =
                     answer::different_releases_line(&answer::status_command(root), &answer::restart_command(root));
                 let _ = writeln!(io::stderr(), "ch-shim: {line}");
+            } else if why == crate::attach::STILL_STARTING {
+                let _ = writeln!(io::stderr(), "ch-shim: {why}");
             } else {
                 let _ = writeln!(io::stderr(), "ch-shim: countinghouse could not reach its shared runtime ({why})");
             }

@@ -40,7 +40,13 @@ function scripted(home) {
     call.stopped = false;
     opts.signal.addEventListener('abort', () => { call.stopped = true; if (r.ignoresStop !== true) call.exit(143); });
     r.calls.push(call);
-    if (r.listens !== false) opts.onListening({type: 'listening', socket: opts.socket});
+    // (progress: {what, at} -- the runtime's control channel up, its table taken -- told at `at` ms; listening after
+    // r.listenAfterMs, or at once)
+    if (r.progress != null) setTimeout(() => { if (typeof opts.onProgress === 'function') opts.onProgress(r.progress.what); }, r.progress.at);
+    if (r.listens !== false) {
+      if (Number.isInteger(r.listenAfterMs)) setTimeout(() => { if (!call.ended) opts.onListening({type: 'listening', socket: opts.socket}); }, r.listenAfterMs);
+      else opts.onListening({type: 'listening', socket: opts.socket});
+    }
     return exited;
   };
   r.nth = async(n, ms = ADOPT_MS) => {
@@ -510,5 +516,66 @@ test('(6) a refusal reported for a runtime that is no longer current never clear
     assert.strictEqual(await done, 0);
   } finally {
     fs.rmSync(home, {recursive: true, force: true});
+  }
+});
+
+
+// Matt (12-01), the start-timeout fix's (a): a first start that visibly makes progress (its control channel up, its
+// session table taken) is waited for past the plain bound, up to a hard ceiling, with starting.json saying so for the
+// shims; a silent one still fails at the plain bound
+test('a first start that makes progress is waited for past the plain bound, up to the ceiling; a silent one fails at the plain bound', async() => {
+  const bounds = {daemonReadyMs: 300, daemonProgressMs: 1200, daemonHardReadyMs: 3000, daemonGraceMs: 100, daemonStopMs: 2000};
+  // (progress at 100 ms, listening at 900 ms: adopted, starting.json there while it waited, gone after)
+  {
+    const home = tmpHome();
+    try {
+      const io = Object.assign(fast(home), bounds);
+      const s = scripted(home);
+      s.progress = {what: 'control', at: 100};
+      s.listenAfterMs = 900;
+      const done = daemon({home}, io, {run: s.run});
+      const starting = path.join(runDirOf(home), 'starting.json');
+      const until = Date.now() + 3000;
+      while (!fs.existsSync(starting) && Date.now() < until) await tick();
+      const st = JSON.parse(fs.readFileSync(starting, 'utf8'));
+      assert.deepStrictEqual(Object.keys(st).sort(), ['at', 'pid', 'until', 'v']);
+      assert.strictEqual(fs.statSync(starting).mode & 0o777, 0o600);
+      assert.ok(st.until > Date.now() && st.until <= st.at + bounds.daemonHardReadyMs + 1000, JSON.stringify(st));
+      await adopted(home);
+      assert.ok(!fs.existsSync(starting), 'gone once it listens');
+      assert.ok(!fs.existsSync(failedJson(home)));
+      assert.match(io.err, /the runtime is still starting \(its control channel is up\): waiting up to 3 s/);
+      io.signal('SIGTERM');
+      await done;
+    } finally { fs.rmSync(home, {recursive: true, force: true}); }
+  }
+  // (silent, listening at 900 ms: fails at the plain bound, as before)
+  {
+    const home = tmpHome();
+    try {
+      const io = Object.assign(fast(home), bounds);
+      const s = scripted(home);
+      s.listenAfterMs = 900;
+      assert.strictEqual(await daemon({home}, io, {run: s.run}), 1);
+      assert.match(io.err, /the runtime did not listen within \d+ s; it was stopped/);
+      assert.ok(fs.existsSync(failedJson(home)));
+      assert.ok(!fs.existsSync(path.join(runDirOf(home), 'starting.json')));
+    } finally { fs.rmSync(home, {recursive: true, force: true}); }
+  }
+  // (progress at 100 ms, never listening: fails once the extension runs out, 1.3 s, never at the ceiling's 3 s)
+  {
+    const home = tmpHome();
+    try {
+      const io = Object.assign(fast(home), bounds);
+      const s = scripted(home);
+      s.progress = {what: 'table', at: 100};
+      s.listens = false;
+      const began = Date.now();
+      assert.strictEqual(await daemon({home}, io, {run: s.run}), 1);
+      const took = Date.now() - began;
+      assert.ok(took >= 1200 && took < 2900, String(took));
+      assert.match(io.err, /the runtime is still starting \(it took the session table\): waiting up to 3 s/);
+      assert.ok(!fs.existsSync(path.join(runDirOf(home), 'starting.json')), 'gone when it gave up');
+    } finally { fs.rmSync(home, {recursive: true, force: true}); }
   }
 });
