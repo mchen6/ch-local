@@ -3071,6 +3071,40 @@ test('M1, the real path: a callee whose code changed, held by a unit whose load 
   }
 });
 
+// (the caller's load at the kept closure refused once: nothing left guarding it, and a later apply loads it there, its
+// unloaded-for-the-swap record kept while its plan holds)
+test('M1, a caller\'s load at the kept closure refused once: not guarded while out, and loaded there by a later apply', {skip: OWN_SKIP}, async () => {
+  const rt = holdingRuntime({silent: new Set(['my-c'])});
+  let aLoads = 0;
+  const answer = (m) => {
+    if (m.type === 'load' && named(m) === 'my-a' && (aLoads += 1) === 2) return {ok: false, code: 'CONTROL_FAILED', message: 'not now'};
+    return rt.answer(m);
+  };
+  const s = await running({codes: NEW_CODES, timeoutMs: 300, answer});
+  try {
+    const run = () => JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8'));
+    const b = placeOwn(s.home, 'my-b');
+    const a = placeOwn(s.home, 'my-a', {calls: ['my-b/toolService.run']});
+    const c = placeOwn(s.home, 'my-c', {calls: ['my-b/toolService.run']});
+    writeOwnRecord(b.where, {v: 1, modules: {'my-b': b.entry, 'my-a': a.entry, 'my-c': c.entry}});
+    await until(() => run().ownSeen != null && ['my-a', 'my-b', 'my-c'].every((n) => run().ownSeen[n] != null));
+    const b2 = placeOwn(s.home, 'my-b', {body: '// edited\n'});
+    writeOwnRecord(b.where, {v: 1, modules: {'my-b': b2.entry, 'my-a': a.entry, 'my-c': c.entry}});
+    await until(() => aLoads === 2);
+    await until(() => s.f.err.includes('my-a not loaded (CONTROL_FAILED)'));
+    assert.ok(!('my-a' in run().loaded), 'not loaded');
+    const d = placeOwn(s.home, 'my-d').entry;
+    writeOwnRecord(b.where, {v: 1, modules: {'my-b': b2.entry, 'my-a': a.entry, 'my-c': c.entry, 'my-d': d}});
+    await until(() => run().loaded['my-a'] != null);
+    const aLoad = s.requests.filter((m) => m.type === 'load' && named(m) === 'my-a').pop();
+    assert.strictEqual(realDir(aLoad.dirs['my-b']), realDir(require('../lib/own-tree').copyDir(b.where, 'my-b', b.tree)), 'at the kept closure');
+    assert.ok(!s.f.err.includes('my-a not loaded in place: it takes my-b '), s.f.err.slice(-1500));
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
 test('M1, a holder ch-local never asked for: recorded at the code that runs, said once with no added beside it, not swapped again', {skip: OWN_SKIP}, async () => {
   let held = null;
   let firstDir = null;
