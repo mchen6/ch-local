@@ -18,7 +18,7 @@ const WIN = process.platform === 'win32';
 // The table is copied, byte for byte, as countinghouse test/fixtures/win-acl-vectors.json, whose test pins the same
 // sha256 (line endings as LF, so a CRLF checkout reads the same): a change to either copy fails its own repo's test until
 // both copies and both pins move together
-const VECTORS_SHA256 = '9d4820895928de6d8207794d6fa53b06ef1b8fa031642198d7eb4ea0d0f1ea39';
+const VECTORS_SHA256 = 'dac0fb90f378b1fb1eb5f0ce0e3e7d06dfcb295e1d3ac78e826c998a385affa6';
 test('the shared vectors are the content both repos pin', () => {
   const bytes = fs.readFileSync(path.join(__dirname, 'fixtures', 'win-acl-vectors.json'), 'utf8').replace(/\r\n/g, '\n');
   assert.strictEqual(require('node:crypto').createHash('sha256').update(bytes, 'utf8').digest('hex'), VECTORS_SHA256);
@@ -75,7 +75,7 @@ test('the shared vectors: every rule case, as both copies of privateProblem judg
 // be (rules missing or null, rights null or not a number, an inherit-only rule of a type other than Allow or Deny): each
 // is refused, never read as private
 test('the shared vectors: every shape case is refused by both copies of privateProblem, never read as private', () => {
-  assert.strictEqual(VECTORS.shape.length, 14);
+  assert.strictEqual(VECTORS.shape.length, 15);
   for (const c of VECTORS.shape) {
     for (const [whose, lib] of LIBS) {
       const expect = expectOf(c);
