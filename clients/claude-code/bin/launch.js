@@ -37,12 +37,31 @@ function defaultHome(env, platform = process.platform, homedir = os.homedir) {
     err.code = 'HOME_NO_LOCALAPPDATA';
     throw err;
   }
+  // (on a share, the default home would be too: refused as COUNTINGHOUSE_HOME on one is -- the code review of #260, I5)
+  if (isShare(local)) {
+    const err = new Error(`LOCALAPPDATA is on a network share ("${local}"): countinghouse runs code from its home, so the home must be on this computer. Set COUNTINGHOUSE_HOME to a local folder.`);
+    err.code = 'HOME_ON_SHARE';
+    throw err;
+  }
   return path.win32.join(local, 'countinghouse');
+}
+// A home on a network share (\\server\share, //server/share, \\?\UNC\..., any path a Windows process reads through two
+// leading separators) runs code another computer can change: refused (1.1; business's words).
+// lib/home.js's rule, repeated here (the plugin is copied on its own): test/plugin.test.js holds both to the same words.
+// \\server\share and //server/share, and the long form \\?\UNC\server\share; never \\?\C:\ or \\.\C:\, a drive of this computer
+const isShare = (p) => /^[\\/]{2}(?![?.][\\/])/.test(p) || /^[\\/]{2}[?.][\\/]UNC[\\/]/i.test(p);
+function shareProblem(set, platform) {
+  if (platform !== 'win32' || !isShare(set)) return null;
+  const err = new Error(`COUNTINGHOUSE_HOME is on a network share ("${set}"): countinghouse runs code from its home, so the home must be on this computer. Point COUNTINGHOUSE_HOME at a local folder, or unset it.`);
+  err.code = 'HOME_ON_SHARE';
+  return err;
 }
 function whereIs(env, platform = process.platform, homedir = os.homedir) {
   const set = env.COUNTINGHOUSE_HOME;
   const p = platform === 'win32' ? path.win32 : path;
   if (typeof set !== 'string' || set === '') return p.join(defaultHome(env, platform, homedir), 'bin', 'ch-local.js');
+  const share = shareProblem(set, platform);
+  if (share != null) throw share;
   if (!isFullPath(set, platform)) return null;
   return p.join(p.normalize(set), 'bin', 'ch-local.js');
 }
@@ -211,6 +230,20 @@ function main() {
   if (checked.problem != null) fail(`${checked.problem}; nothing was started`, 2);
   // (the path checked is the one run)
   const run = checked.launcher;
+  // (a client's NODE_EXTRA_CA_CERTS never reaches ch-local: extra certificate authorities come from its own setting
+  // extraCaCerts only -- lib/extra-ca.js; 1.1. Any case on Windows.)
+  // (named for the ch-local it hands over to, which says so once for the home: CH_LOCAL_TRUST_IGNORED -- the Fable high
+  // on #260, M5)
+  // (as "<pid>:<names>", this process's pid: the launcher it execs keeps it, and the one it spawns on Windows has it as
+  // its parent's; an inherited marker -- a client's own -- is never passed on)
+  let droppedCa = false;
+  // (names by any case on Windows only: POSIX's are case-sensitive, and node_extra_ca_certs is no variable Node reads)
+  const isName = (k, name) => (process.platform === 'win32' ? k.toUpperCase() === name : k === name);
+  for (const k of Object.keys(process.env)) {
+    if (isName(k, 'CH_LOCAL_TRUST_IGNORED')) delete process.env[k];
+    else if (isName(k, 'NODE_EXTRA_CA_CERTS')) { delete process.env[k]; droppedCa = true; }
+  }
+  if (droppedCa) process.env.CH_LOCAL_TRUST_IGNORED = `${process.pid}:NODE_EXTRA_CA_CERTS`;
   // (a failed execve ends Node 22 and 24 outright, so only a call that can't
   // fail is made: POSIX, this Node's own executable, runnable from where it
   // is. And nothing touches stdin, stdout or stderr before it, so the pipes

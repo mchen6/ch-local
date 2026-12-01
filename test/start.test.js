@@ -839,11 +839,19 @@ test('start in session mode refuses a path it would pass that resolves outside t
   const at = path.join(home, 'app', 'node_modules', 'countinghouse');
   fs.renameSync(at, path.join(outside, 'countinghouse'));
   fs.symlinkSync(path.join(outside, 'countinghouse'), at);
+  // (a home still to be told, its runtime one that shows the setting: the refused start spends no tell -- #265's high, F3)
+  const pj = path.join(outside, 'countinghouse', 'package.json');
+  fs.chmodSync(pj, 0o644);
+  fs.writeFileSync(pj, JSON.stringify({...JSON.parse(fs.readFileSync(pj, 'utf8')), version: require('../lib/auto-default').AUTO_FLAG_RUNTIME}));
+  fs.rmSync(path.join(home, 'upgrade-check.json'), {force: true});
   const f = io(home);
   const code = await start({passThrough: [], session: {socket: path.join(home, 'run', 'daemon', 'sessions.sock'), home}}, ghLoggedIn(f));
   assert.notStrictEqual(code, 0);
   assert.strictEqual(f.spawned.length, 0);
   assert.match(f.err, /outside the home/);
+  assert.doesNotMatch(f.err, /automatic upgrades are now on/);
+  const stamp = fs.existsSync(path.join(home, 'upgrade-check.json')) ? JSON.parse(fs.readFileSync(path.join(home, 'upgrade-check.json'), 'utf8')) : {};
+  assert.strictEqual(stamp.defaultOnTold, undefined, 'the tell is not spent on a start that stops');
 });
 
 // C-daemon-log: a shared runtime's stdout and stderr go to the daemon's
@@ -1354,7 +1362,9 @@ test('a runtime of its own gets an allowlisted environment: no client credential
     OPENAI_API_KEY: 'client-1', ANTHROPIC_API_KEY: 'client-2', GITHUB_TOKEN: 'client-3', GH_TOKEN: 'client-4', AWS_SECRET_ACCESS_KEY: 'client-5', SOME_OTHER: 'client-6', NODE_OPTIONS: '--require /tmp/x.js'}});
   await start({passThrough: []}, f);
   const {env} = f.spawned[0];
-  assert.deepStrictEqual(Object.keys(env).sort(), ['COUNTINGHOUSE_ACCEPTANCE', 'COUNTINGHOUSE_CREDENTIAL_1', 'HOME', 'LANG', 'LC_ALL', 'NODE_EXTRA_CA_CERTS', 'PATH', 'TMPDIR', 'TZ']);
+  // (moved on purpose, 1.1: a client's NODE_EXTRA_CA_CERTS no longer reaches the runtime; its
+  // extra certificate authorities come from the setting extraCaCerts only -- test/extra-ca.test.js)
+  assert.deepStrictEqual(Object.keys(env).sort(), ['COUNTINGHOUSE_ACCEPTANCE', 'COUNTINGHOUSE_CREDENTIAL_1', 'HOME', 'LANG', 'LC_ALL', 'PATH', 'TMPDIR', 'TZ']);
   assert.ok(!Object.values(env).some((v) => /^client-/.test(v)));
 });
 
@@ -1444,4 +1454,27 @@ test('the shared runtime is killed 13 s after its SIGTERM, under the daemon\'s S
   const {STOP_MS} = require('../lib/daemon');
   assert.strictEqual(SESSION_KILL_MS, 13000);
   assert.ok(SESSION_KILL_MS < STOP_MS, `${SESSION_KILL_MS} < ${STOP_MS}`);
+});
+
+// TLS trust reaches the runtime from the setting only: its private copy in <home>/run, never the client's variable; and
+// a copy that can't be written refuses the start (the Fable high on #260, M3 and L10)
+test('start gives the runtime the setting extraCaCerts as its private copy, never the client\'s variable; a copy that can\'t be written refuses the start', {skip: process.platform === 'win32' && 'POSIX modes'}, async () => {
+  const home = installedHome();
+  const where = require('../lib/home').layout({COUNTINGHOUSE_HOME: home});
+  const pem = path.join(fs.realpathSync.native(tmp('ch-start-ca-')), 'ca.pem');
+  fs.writeFileSync(pem, require('node:tls').rootCertificates[0] + '\n', {mode: 0o644});
+  const now = fs.existsSync(where.settings) ? JSON.parse(fs.readFileSync(where.settings, 'utf8')) : {version: 1, values: {}};
+  fs.writeFileSync(where.settings, JSON.stringify({...now, values: {...(now.values || {}), extraCaCerts: pem}}));
+  const f = io(home, {env: {GITHUB_TOKEN: 'secret', NODE_EXTRA_CA_CERTS: '/client/ca.pem'}});
+  assert.strictEqual(await start({passThrough: []}, f), 0, f.err);
+  const copy = path.join(where.run, 'extra-ca.pem');
+  assert.strictEqual(f.spawned[0].env.NODE_EXTRA_CA_CERTS, copy);
+  assert.strictEqual(fs.readFileSync(copy, 'utf8'), require('node:tls').rootCertificates[0].trim() + '\n');
+  fs.rmSync(copy);
+  fs.mkdirSync(copy);
+  fs.writeFileSync(path.join(copy, 'x'), '');
+  const g = io(home);
+  assert.strictEqual(await start({passThrough: []}, g), 1);
+  assert.match(g.err, /extra certificate authorities \(the setting extraCaCerts\) can't be given to the runtime or npm: their private copy .*extra-ca\.pem can't be written/);
+  assert.strictEqual(g.spawned.length, 0, 'no runtime started without the trust the setting asks for');
 });

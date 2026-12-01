@@ -203,12 +203,52 @@ test('launch.js and lib/home.js agree on Windows too: the default under %LOCALAP
   assert.strictEqual(words(() => launch.whereIs({}, 'win32', homedir))[0], 'HOME_NO_LOCALAPPDATA');
 });
 
+// 1.1: a home on a network share runs code another computer can change -- refused alike by both
+// copies of the rule, in business's words, every form of a share (\\server\share, //server/share, \\?\UNC\...)
+test('launch.js and lib/home.js refuse a COUNTINGHOUSE_HOME on a network share alike, in one rule\'s words', () => {
+  const homedir = () => 'C:\\Users\\dev';
+  const words = (fn) => { try { fn(); return null; } catch (e) { return [e.code, e.message]; } };
+  for (const share of ['\\\\server\\share\\ch', '//server/share/ch', '\\\\?\\UNC\\server\\share\\ch']) {
+    const env = {LOCALAPPDATA: 'C:\\x', COUNTINGHOUSE_HOME: share};
+    const got = words(() => launcherPath(env, homedir, 'win32'));
+    assert.deepStrictEqual(got, [`HOME_ON_SHARE`, `COUNTINGHOUSE_HOME is on a network share ("${share}"): countinghouse runs code from its home, so the home must be on this computer. Point COUNTINGHOUSE_HOME at a local folder, or unset it.`], share);
+    assert.deepStrictEqual(words(() => launch.whereIs(env, 'win32', homedir)), got, share);
+  }
+  // (a local absolute path still goes through, the long and device forms of a drive path too: they are this computer's)
+  assert.strictEqual(launch.whereIs({COUNTINGHOUSE_HOME: 'E:\\ch'}, 'win32', homedir), 'E:\\ch\\bin\\ch-local.js');
+  for (const local of ['\\\\?\\C:\\ch', '\\\\.\\C:\\ch']) {
+    const env = {LOCALAPPDATA: 'C:\\x', COUNTINGHOUSE_HOME: local};
+    assert.strictEqual(words(() => launcherPath(env, homedir, 'win32')), null, local);
+    assert.strictEqual(words(() => launch.whereIs(env, 'win32', homedir)), null, local);
+  }
+  // (the default home from LOCALAPPDATA: on a share too, refused alike -- the code review of #260, I5)
+  const viaLocal = {LOCALAPPDATA: '\\\\server\\share\\AppData\\Local'};
+  const lp = words(() => launcherPath(viaLocal, homedir, 'win32'));
+  assert.strictEqual(lp && lp[0], 'HOME_ON_SHARE', JSON.stringify(lp));
+  assert.deepStrictEqual(words(() => launch.whereIs(viaLocal, 'win32', homedir)), lp);
+});
+
 test('launch.js refuses a relative COUNTINGHOUSE_HOME in one line', () => {
   const r = spawnSync(process.execPath, [LAUNCH, 'start'], {encoding: 'utf8', env: {...process.env, COUNTINGHOUSE_HOME: '.countinghouse'}});
   assert.strictEqual(r.status, 1);
   assert.strictEqual(r.stdout, '');
   assert.strictEqual(r.stderr.trim().split('\n').length, 1);
   assert.match(r.stderr, /COUNTINGHOUSE_HOME must be an absolute path/);
+});
+
+// 1.1: a client's NODE_EXTRA_CA_CERTS never reaches ch-local (its extra certificate authorities
+// come from the setting extraCaCerts only): the plugin's launcher hands the launcher an environment without it
+test('launch.js drops a client\'s NODE_EXTRA_CA_CERTS before it hands over to the launcher', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-launch-'));
+  try {
+    fs.mkdirSync(path.join(home, 'bin'), {mode: 0o700});
+    fs.writeFileSync(path.join(home, 'bin', 'ch-local.js'), 'process.stdout.write(JSON.stringify({ca: process.env.NODE_EXTRA_CA_CERTS === undefined ? null : process.env.NODE_EXTRA_CA_CERTS}));\n', {mode: 0o600});
+    const r = spawnSync(process.execPath, [LAUNCH, 'start'], {encoding: 'utf8', env: {...process.env, COUNTINGHOUSE_HOME: home, NODE_EXTRA_CA_CERTS: path.join(home, 'client.pem')}});
+    assert.strictEqual(r.status, 0, r.stderr);
+    assert.deepStrictEqual(JSON.parse(r.stdout), {ca: null});
+  } finally {
+    fs.rmSync(home, {recursive: true, force: true});
+  }
 });
 
 test('a launcher that fails at once makes launch.js fail, with something said', () => {
