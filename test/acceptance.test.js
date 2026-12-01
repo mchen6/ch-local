@@ -622,6 +622,8 @@ test('the shared runtime through the native shim', {timeout: 2400000, skip: SRC 
   const code = await shared.main(['--src', SRC, ...pairs(process.env.CH_ACCEPTANCE_CLONES, '--clone'), ...pairs(process.env.CH_ACCEPTANCE_REFS, '--ref'), '--report', reportFile],
     {stdout: out, stderr: out});
   assert.strictEqual(code, 0, failureText(out.text));
+  // (step (e)'s lines on a pass too: the CI log shows the restart drained the real runtime)
+  for (const l of out.text.split('\n').filter((x) => /\(e\)/.test(x))) process.stdout.write(`${l}\n`);
   const report = JSON.parse(fs.readFileSync(reportFile, 'utf8'));
   assert.strictEqual(report.ok, true, JSON.stringify(report.checks.filter((c) => !c.ok)));
 });

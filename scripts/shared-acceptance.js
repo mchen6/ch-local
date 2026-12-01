@@ -966,6 +966,9 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
     const drained = process.platform === 'win32' ? /ch-local daemon has gone: draining/ : /stopping: draining/;
     check(`(e) the runtime's log says its own drain (${process.platform === 'win32' ? 'its control channel closed' : 'its SIGTERM'})`, drained.test(logged), tail(logged));
     check('(e) nothing was killed at the stop\'s grace', !/it was killed/.test(logged), tail(logged));
+    // (said on a pass too: a green run shows that the step ran, and what it saw)
+    const drainLine = logged.split('\n').find((l) => drained.test(l));
+    say(`step (e): the restart drained: ${drainLine != null ? drainLine.slice(0, 300) : '(no drain line)'}`);
     return 0;
   };
   let code = 1;
