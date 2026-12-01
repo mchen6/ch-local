@@ -281,9 +281,14 @@ the answer is yes only when:
 - no installed plugin has such a hook: the plugin cache, every
   `--plugin-dir` and `--plugin-dir-no-mcp` (a plugin, or a folder of them),
   and `CLAUDE_CODE_PLUGIN_DIRS` and `CLAUDE_CODE_PLUGIN_SEED_DIR`;
-- no skill, agent or command markdown (the user's, any project's, any
-  plugin's whole tree) mentions those events, or holds anything that could
-  spell one without the plain word;
+- no skill, agent or command markdown mentions those events, or holds
+  anything that could spell one without the plain word: the user's and
+  every project's skills, agents and commands, and in a plugin, what Claude
+  Code takes a hook from: a `SKILL.md` in its skills folders (or one folder
+  below), or a `skill.md` its commands folders reach (walked as the client
+  walks them, up to 32 folders deep; past 4096 folders, the scan answers no,
+  so the client isn't asked). The client ignores a plugin agent's hooks and
+  refuses a plain command's, so the scan doesn't read those;
 - every flag on the client's command line is one known not to touch hooks
   or plugins (`SAFE_FLAGS`), and no `CLAUDE_*` variable names a plugin,
   settings, hook, managed, policy, skill, marketplace, mods or config-dir
@@ -309,7 +314,9 @@ through PowerShell, which takes seconds), and scans at once. A hook seen
 holds for the whole start, though it is removed; every `may-elicit` scans
 again. A check waits at most 3 s, under the runtime's 5 s. The scan follows
 the Claude Code version tested; what a later one adds is covered by the
-runtime's exact-version tested list and the automated re-test.
+runtime's exact-version tested list and the automated re-test. Which of a
+plugin's files can carry a hook was checked against Claude Code 2.1.333; a
+later client that reads more could load a hook the scan doesn't see.
 `lib/client-conditions-fixtures.js` (`LOCATIONS`, `plant()`) holds one
 fixture per source, for these tests and for that re-test.
 
