@@ -49,9 +49,18 @@ async function fakeRuntime(runDir, socket, {wrongSecret = false, onHello = null}
 // leaves none running (a daemon's poller would hold the process open until
 // the job's timeout): stopLeftDaemons() after each test
 const made = new Set();
+// A daemon left draining on a test's held timers joins its first signal to
+// that drain, which never ends: a second signal, past the repeat window on a
+// stepped clock, stops it at once.
 function stopLeftDaemons() {
   for (const io of made) {
-    if (typeof io.signal === 'function') { try { io.signal('SIGTERM'); } catch (e) { /* it was ending */ } }
+    if (typeof io.signal !== 'function') continue;
+    try { io.signal('SIGTERM'); } catch (e) { /* it was ending */ }
+    const before = io.daemonNow;
+    io.daemonNow = () => (typeof before === 'function' ? before() : performance.now()) + 60000;
+    try { io.signal('SIGTERM'); } catch (e) { /* it was ending */ }
+    // (the test's own clock back: the io is done with, but never left stepped)
+    if (before === undefined) delete io.daemonNow; else io.daemonNow = before;
   }
   made.clear();
 }

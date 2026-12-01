@@ -449,8 +449,15 @@ function realIo() {
       const out = output != null ? 'pipe' : 'inherit';
       const child = require('child_process').spawn(cmd, args, {stdio: control ? ['inherit', out, out, 'ipc'] : 'inherit', env, detached, windowsHide: true});
       if (output != null && control) { output.forward(child.stdout); output.forward(child.stderr); }
+      // (spawned: an 'error' after this is no failed start -- a control
+      // message sent once the channel closed (the Windows stop closes it
+      // while the runtime drains), a kill that failed: the runtime still
+      // runs, and its own exit answers; as lib/session.js takes it)
+      let spawned = false;
+      child.on('spawn', () => { spawned = true; });
       const exited = new Promise((resolve) => {
         child.on('error', (err) => {
+          if (spawned) return;
           const line = `ch-local: could not start the runtime (${err.code || err.message})\n`;
           process.stderr.write(line);
           // (a shared runtime's: in its log too)
@@ -460,7 +467,11 @@ function realIo() {
         child.on('exit', (code, signal) => resolve(code != null ? code : (signal != null ? 1 : 0)));
       });
       return {kill: (signal) => { try { child.kill(signal); } catch (err) { /* already gone */ } }, exited, pid: child.pid,
-        ...(control ? {send: (m) => child.send(m), onMessage: (fn) => child.on('message', fn)} : {})};
+        // (a send once the channel is closed answers false, never an 'error')
+        ...(control ? {send: (m) => (child.connected ? child.send(m, () => {}) : false), onMessage: (fn) => child.on('message', fn),
+          // (the control channel closed: a shared runtime takes that as its
+          // drain, then exits -- the Windows stop, lib/start.js)
+          disconnect: () => { try { if (child.connected) child.disconnect(); } catch (err) { /* already gone */ } }} : {})};
     }
   };
 }

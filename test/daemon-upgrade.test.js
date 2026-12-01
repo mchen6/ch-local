@@ -794,7 +794,7 @@ test('A5: ch-local restart with no shared runtime, or one that does not restart 
     const r = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: w.home}}), {restartWaitMs: 400});
     // (asked and written, not yet seen: said as standing, never "run it again" -- R1)
     assert.strictEqual(await restart({}, r), 0);
-    assert.match(r.out, /^the restart is asked for and hasn't happened yet after 0\.4 s; it will once its calls finish$/m);
+    assert.match(r.out, /^restart requested; it hasn't happened yet after 0\.4 s\. The request stands, and the next restart serves it: there's no need to run `.*restart` again\.$/m);
     assert.doesNotMatch(r.out + r.err, /again in a minute|go on as before/);
     assert.doesNotMatch(r.out, /restarted/);
     t.mock.restoreAll();
@@ -840,7 +840,7 @@ test('A5: ch-local restart said only as seen: asked of an earlier ch-local\'s da
     then = () => { plant({runtimeStarted: 'r2'}); serving = {serving: true, pid: process.pid, by: 'pid'}; };
     x = await run(500);
     assert.strictEqual(x.code, 0);
-    assert.match(x.r.out, /the restart is asked for and hasn't happened yet after 0\.5 s/);
+    assert.match(x.r.out, /restart requested; it hasn't happened yet after 0\.5 s/);
     assert.doesNotMatch(x.r.out, /restarted;/);
     // (still restarting at the bound: daemon.json names no socket -- never "as before")
     plant();
@@ -1076,7 +1076,7 @@ test('A5: ch-local restart with the daemon gone at the bound, or before the requ
     let r = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: home}}), {restartWaitMs: 400});
     assert.strictEqual(await restart({}, r), 1, r.out + r.err);
     assert.match(r.err, /the shared runtime's daemon has gone without restarting it; the next session starts it/);
-    assert.doesNotMatch(r.out, /it will once its calls finish/);
+    assert.doesNotMatch(r.out, /it hasn't happened yet/);
     // (gone between the check and the request)
     serving = {serving: true, pid: process.pid, by: 'socket'};
     then = () => fs.rmSync(file);
@@ -1671,6 +1671,7 @@ test('a restart reaching its drain during a stop signal\'s drain joins it: one d
 test('a stop signal during a restart\'s own drain joins it: no second drain, not stopped until it is drained, then no new runtime', async() => {
   const {home, io} = setup();
   io.daemonDrainMs = 20000;
+  io.daemonStopDrainMs = 20000;
   try {
     const s = scripted(home);
     const done = daemon({home}, io, {run: s.run});
@@ -1751,9 +1752,7 @@ test('a restart whose drain runs out its bound says so, and what happens to a ca
     await adopted(home);
     await requestRestart(home);
     await s.nth(1);
-    assert.match(io.err, process.platform === 'win32'
-      ? /the drain reached its 1 s limit; restarting the runtime \(on Windows, a call still running ends at once\)/
-      : /the drain reached its 1 s limit; restarting the runtime \(a call still running gets up to 13 s more, then is cut\)/);
+    assert.match(io.err, /the drain reached its 1 s limit; restarting the runtime \(a call still running gets up to 13 s more, then is cut\)/);
     s.hangDrain = false;
     io.signal('SIGTERM');
     const two = s.calls[1];
@@ -1772,7 +1771,8 @@ test('a stop signal\'s drain whose line can\'t be written still stops the runtim
   io.daemonDrainMs = 5000;
   try {
     const write = io.stderr.write.bind(io.stderr);
-    io.stderr.write = (x) => { if (/the drain ended/.test(String(x))) throw Object.assign(new Error('write EPIPE'), {code: 'EPIPE'}); return write(x); };
+    let thrown = 0;
+    io.stderr.write = (x) => { if (/the drain ended/.test(String(x))) { thrown++; throw Object.assign(new Error('write EPIPE'), {code: 'EPIPE'}); } return write(x); };
     const s = scripted(home);
     const done = daemon({home}, io, {run: s.run});
     const one = await s.nth(0);
@@ -1784,6 +1784,61 @@ test('a stop signal\'s drain whose line can\'t be written still stops the runtim
     const ended = await Promise.race([done.then(() => true), tick(5000).then(() => false)]);
     assert.ok(ended, 'stopped');
     assert.strictEqual(one.ended, true);
+    assert.strictEqual(thrown, 1, 'its line was tried, and failed');
+  } finally {
+    fs.rmSync(home, {recursive: true, force: true});
+  }
+});
+
+// (the review of #251, follow-up a: a test that fails while a drain on held
+// timers is open leaves its daemon joined to that drain; the cleanup's second
+// signal, past the repeat window, stops it, never the file's watchdog)
+test('stopLeftDaemons stops a daemon whose stop signal joined a drain on held timers', async() => {
+  const {home, io, self, set} = setup();
+  delete io.daemonDrainMs;
+  io.daemonDrainTimers = heldTimers();
+  // (only the cleanup's second signal can end it: no stop bound inside the wait)
+  io.daemonStopDrainMs = 60000;
+  io.spawnDaemon = () => true;
+  try {
+    const s = scripted(home);
+    const done = daemon({home}, io, {run: s.run});
+    const one = await s.nth(0);
+    await adopted(home);
+    set(self, '1.1.0');
+    await requestUpgrade(home);
+    await drainSeen(one);
+    stopLeftDaemons();
+    const ended = await Promise.race([done.then(() => true), tick(5000).then(() => false)]);
+    assert.ok(ended, 'stopped by the cleanup alone');
+  } finally {
+    fs.rmSync(home, {recursive: true, force: true});
+  }
+});
+
+// (follow-up c: a stop signal joined to a drain on another bound still stops within its own)
+test('a stop signal joined to a restart\'s drain on held timers stops within its own bound on the real clock', async() => {
+  const {home, io, self, set} = setup();
+  delete io.daemonDrainMs;
+  io.daemonDrainTimers = heldTimers();
+  io.daemonStopDrainMs = 1000;
+  io.spawnDaemon = () => true;
+  try {
+    const s = scripted(home);
+    const done = daemon({home}, io, {run: s.run});
+    const one = await s.nth(0);
+    await adopted(home);
+    set(self, '1.1.0');
+    await requestUpgrade(home);
+    await drainSeen(one);
+    io.signal('SIGTERM');
+    const ended = await Promise.race([done.then(() => true), tick(5000).then(() => false)]);
+    assert.ok(ended, 'stopped at its own bound');
+    assert.strictEqual(one.ended, true);
+    // (and said as that bound, never the joined drain's)
+    await tick(50);
+    assert.match(io.err, /a stop signal during the shared runtime's drain: it stops when that drain ends, within 1 s/);
+    assert.match(io.err, /the drain reached its 1 s limit; stopping the shared runtime/);
   } finally {
     fs.rmSync(home, {recursive: true, force: true});
   }

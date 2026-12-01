@@ -278,11 +278,11 @@ test('add and remove ask a running daemon to restart its runtime (it drains firs
   assert.strictEqual(await credentials({action: 'add', name: 'ch-access-github'}, none), 0, none.err);
   assert.doesNotMatch(none.out, /shared runtime/);
   assert.match(none.out, /A session on a runtime of its own takes it at its client's next start/);
-  // (one serves: it restarts once its calls finish)
+  // (one serves: it restarts after its running calls finish, bounded)
   t.mock.method(require('../lib/daemon'), 'daemonServing', async () => ({serving: true, pid: 1, by: 'socket'}));
   const f = io(h, {typed: made()});
   assert.strictEqual(await credentials({action: 'add', name: 'ch-access-github'}, f), 0, f.err);
-  assert.match(f.out, /The shared runtime restarts once its calls finish \(it drains first\)\.\nA session on a runtime of its own takes it at its client's next start/);
+  assert.match(f.out, /The shared runtime restarts after its running calls finish \(up to 40 s\)\.\nA session on a runtime of its own takes it at its client's next start/);
   const r = io(h);
   await credentials({action: 'remove', name: 'ch-access-github'}, r);
   assert.match(r.out, /A session on a runtime of its own unloads the module at once; adding the key it started with loads it again there, another one at its client's next start\./);
