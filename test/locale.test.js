@@ -126,6 +126,7 @@ test('language is a setting the user sets at their terminal: en or zh-CN, record
   const home = tmp('ch-locale-home-');
   const set = await cli(home, ['settings', 'set', 'language', 'zh-CN']);
   assert.deepStrictEqual([set.code, set.io.asked], [0, []]);
+  assert.match(set.io.out, /^language: en -> zh-CN; the questions ch-local asks at your terminal use it from the next one on \(other output stays in English\)$/m);
   const got = await cli(home, ['settings', 'get']);
   assert.match(got.io.out, /^language = zh-CN /m);
   const history = fs.readFileSync(path.join(home, 'history.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
