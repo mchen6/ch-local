@@ -237,9 +237,11 @@ function main() {
   // (as "<pid>:<names>", this process's pid: the launcher it execs keeps it, and the one it spawns on Windows has it as
   // its parent's; an inherited marker -- a client's own -- is never passed on)
   let droppedCa = false;
+  // (names by any case on Windows only: POSIX's are case-sensitive, and node_extra_ca_certs is no variable Node reads)
+  const isName = (k, name) => (process.platform === 'win32' ? k.toUpperCase() === name : k === name);
   for (const k of Object.keys(process.env)) {
-    if (k.toUpperCase() === 'CH_LOCAL_TRUST_IGNORED') delete process.env[k];
-    else if (k.toUpperCase() === 'NODE_EXTRA_CA_CERTS') { delete process.env[k]; droppedCa = true; }
+    if (isName(k, 'CH_LOCAL_TRUST_IGNORED')) delete process.env[k];
+    else if (isName(k, 'NODE_EXTRA_CA_CERTS')) { delete process.env[k]; droppedCa = true; }
   }
   if (droppedCa) process.env.CH_LOCAL_TRUST_IGNORED = `${process.pid}:NODE_EXTRA_CA_CERTS`;
   // (a failed execve ends Node 22 and 24 outright, so only a call that can't

@@ -270,6 +270,17 @@ test('a client\'s NODE_EXTRA_CA_CERTS is said once per home on the shared route,
   }
 });
 
+// launch.js never passes on a marker it didn't make: a client's own CH_LOCAL_TRUST_IGNORED is dropped (the re-check of #260)
+test('launch.js drops an inherited CH_LOCAL_TRUST_IGNORED: the launcher never sees a client\'s own', {skip: process.platform === 'win32' && 'POSIX: execs its launcher'}, async() => {
+  const launch = path.join(ROOT, 'clients', 'claude-code', 'bin', 'launch.js');
+  const h = home();
+  const seen = path.join(h, 'seen-marker');
+  fs.mkdirSync(path.join(h, 'bin'), {recursive: true, mode: 0o700});
+  fs.writeFileSync(path.join(h, 'bin', 'ch-local.js'), `require('fs').writeFileSync(${JSON.stringify(seen)}, String(process.env.CH_LOCAL_TRUST_IGNORED || 'none'));\n`, {mode: 0o600});
+  await runIt(process.execPath, [launch, 'session'], envWith({COUNTINGHOUSE_HOME: h, CH_LOCAL_TRUST_IGNORED: `${process.pid}:NODE_TLS_REJECT_UNAUTHORIZED`}));
+  assert.strictEqual(fs.readFileSync(seen, 'utf8'), 'none');
+});
+
 // The Reviewer on #123: the plugin's path ends as ONE process per session.
 // launch.js execs the home's launcher (POSIX), which execs the shim, so no
 // launch.js Node stays beside it; and nothing touched stdio before either

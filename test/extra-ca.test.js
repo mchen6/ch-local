@@ -332,7 +332,10 @@ test('Windows: the file\'s ACL must be read whole, owned by this user, Administr
     ['another account may write', {...good, rules: [...good.rules, {sid: OTHER, rights: 0x2, type: 'Allow', inheritOnly: false}]}]]) {
     assert.strictEqual(judge(acl), 'another user could change it', name);
   }
-  assert.strictEqual(judge(Object.assign(() => { throw new Error('PowerShell failed'); })), 'not readable');
+  // (a reader that throws -- PowerShell failing -- is no reading)
+  assert.strictEqual(changeProblem('C:\\certs\\ca.pem', {}, 'win32', () => { throw new Error('PowerShell failed'); }), 'not readable');
+  // (a user that isn't a SID is no reading either, as privateProblem reads it)
+  assert.strictEqual(judge({...good, user: 'someone', owner: 'someone'}), 'not readable');
 });
 
 test('Windows, a real file: the user\'s own is used; once another account may write it, it is not', {skip: process.platform !== 'win32' && 'Windows only'}, () => {
@@ -362,10 +365,13 @@ test('applyAtStart: no throw on a Node without the store functions, or a ceiling
   const throwing = ca().applyAtStart(where, {env: {}, platform: 'linux', tls: fakeTls(), canExecve: true, ceilingReader: () => { throw new Error('boom'); }});
   assert.deepStrictEqual([throwing.action, throwing.problem], [null, 'the operator\'s ceiling can\'t be trusted']);
   const {canExecveSelf} = ca();
-  assert.strictEqual(canExecveSelf('linux', () => {}, process.execPath), process.platform !== 'win32');
-  const notRunnable = path.join(home, 'not-node');
-  fs.writeFileSync(notRunnable, '', {mode: 0o644});
-  assert.strictEqual(canExecveSelf('linux', () => {}, notRunnable), false);
+  // (X_OK is F_OK on Windows: these two only where modes mean something)
+  if (POSIX) {
+    assert.strictEqual(canExecveSelf('linux', () => {}, process.execPath), true);
+    const notRunnable = path.join(home, 'not-node');
+    fs.writeFileSync(notRunnable, '', {mode: 0o644});
+    assert.strictEqual(canExecveSelf('linux', () => {}, notRunnable), false);
+  }
   assert.strictEqual(canExecveSelf('linux', null, process.execPath), false, 'no execve');
   assert.strictEqual(canExecveSelf('win32', () => {}, process.execPath), false);
 });
@@ -435,4 +441,30 @@ test('the restart\'s marker is believed for this process only, and a told name n
   ca().tellIgnoredOnce(where, ['NODE_EXTRA_CA_CERTS'], (l) => said.push(l));
   ca().tellIgnoredOnce(where, ['NODE_EXTRA_CA_CERTS'], (l) => said.push(l));
   assert.deepStrictEqual(said.map((l) => l.split(' ')[0]), ['NODE_TLS_REJECT_UNAUTHORIZED', 'NODE_EXTRA_CA_CERTS'], 'each name once; one never hides another');
+});
+
+// The re-check of #260: the private copy written for real on Windows (createPrivate, a private run folder), as a copy
+// that can't be written now refuses every start; and npm is not run at all when the copy can't be given to it
+test('Windows, for real: childEnv writes the private copy, the run folder made private first', {skip: process.platform !== 'win32' && 'Windows only'}, () => {
+  const {where} = setup();
+  fs.rmSync(where.run, {recursive: true, force: true});
+  const file = pemFile(fs.realpathSync.native(tmp('ch-extraca-win-copy-')));
+  setTo(where, file);
+  const got = ca().childEnv(where, {tls: fakeTls(), ceiling: null});
+  assert.deepStrictEqual(got, {NODE_EXTRA_CA_CERTS: path.join(where.run, 'extra-ca.pem')});
+  assert.strictEqual(fs.readFileSync(got.NODE_EXTRA_CA_CERTS, 'utf8'), PEM.trim() + '\n');
+});
+
+test('npm is not run when the setting\'s copy can\'t be given to it: its line is the answer', {skip: !POSIX}, async () => {
+  const {where, home} = setup();
+  setTo(where, pemFile(home));
+  const copy = path.join(where.run, 'extra-ca.pem');
+  fs.mkdirSync(copy);
+  fs.writeFileSync(path.join(copy, 'x'), '');
+  let ran = false;
+  const io = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: where.home, PATH: '/bin'}}), {node: process.execPath, platform: process.platform, exec: async () => { ran = true; return {status: 0, stdout: '', stderr: ''}; }});
+  const r = await require('../lib/npm').npm(io, ['ci'], where.home);
+  assert.strictEqual(ran, false);
+  assert.strictEqual(r.status, 1);
+  assert.match(r.stderr, /^ch-local: extra certificate authorities \(the setting extraCaCerts\) can't be given to the runtime or npm: their private copy .*extra-ca\.pem can't be written/);
 });
