@@ -42,7 +42,8 @@ function scripted(home) {
     r.calls.push(call);
     // (progress: {what, at} -- the runtime's control channel up, its table taken -- told at `at` ms; listening after
     // r.listenAfterMs, or at once)
-    if (r.progress != null) setTimeout(() => { if (typeof opts.onProgress === 'function') opts.onProgress(r.progress.what); }, r.progress.at);
+    // (one progress event, or a list of them)
+    if (r.progress != null) for (const p of [].concat(r.progress)) setTimeout(() => { if (typeof opts.onProgress === 'function') opts.onProgress(p.what); }, p.at);
     if (r.listens !== false) {
       if (Number.isInteger(r.listenAfterMs)) setTimeout(() => { if (!call.ended) opts.onListening({type: 'listening', socket: opts.socket}); }, r.listenAfterMs);
       else opts.onListening({type: 'listening', socket: opts.socket});
@@ -520,7 +521,7 @@ test('(6) a refusal reported for a runtime that is no longer current never clear
 });
 
 
-// Matt (12-01), the start-timeout fix's (a): a first start that visibly makes progress (its control channel up, its
+// The start-timeout fix's (a): a first start that visibly makes progress (its control channel up, its
 // session table taken) is waited for past the plain bound, up to a hard ceiling, with starting.json saying so for the
 // shims; a silent one still fails at the plain bound
 test('a first start that makes progress is waited for past the plain bound, up to the ceiling; a silent one fails at the plain bound', async() => {
@@ -576,6 +577,60 @@ test('a first start that makes progress is waited for past the plain bound, up t
       assert.ok(took >= 1200 && took < 2900, String(took));
       assert.match(io.err, /the runtime is still starting \(it took the session table\): waiting up to 3 s/);
       assert.ok(!fs.existsSync(path.join(runDirOf(home), 'starting.json')), 'gone when it gave up');
+    } finally { fs.rmSync(home, {recursive: true, force: true}); }
+  }
+});
+
+// (the medium on (a)) starting.json and the "still starting" line only once the plain bound has passed: a start whose
+// progress comes, and which listens, inside it is no slower than usual; the file's "at" is when the longer wait began,
+// never moved by a rewrite; and a stop during the longer wait ends it at once, the file gone
+test('a start inside its plain bound writes no starting.json and says nothing; "at" never moves; a stop ends the longer wait', async() => {
+  const bounds = {daemonReadyMs: 600, daemonProgressMs: 1500, daemonHardReadyMs: 4000, daemonGraceMs: 100, daemonStopMs: 2000};
+  // (progress at 50 ms, listening at 300 ms: inside the plain 600 ms)
+  {
+    const home = tmpHome();
+    try {
+      const io = Object.assign(fast(home), bounds);
+      const s = scripted(home);
+      s.progress = {what: 'control', at: 50};
+      s.listenAfterMs = 300;
+      const done = daemon({home}, io, {run: s.run});
+      const starting = path.join(runDirOf(home), 'starting.json');
+      let seen = false;
+      const watch = setInterval(() => { if (fs.existsSync(starting)) seen = true; }, 10);
+      try { await adopted(home); } finally { clearInterval(watch); }
+      assert.strictEqual(seen, false, 'no starting.json for a start inside its plain bound');
+      assert.doesNotMatch(io.err, /still starting/);
+      io.signal('SIGTERM');
+      await done;
+    } finally { fs.rmSync(home, {recursive: true, force: true}); }
+  }
+  // (control at 100 ms, the table at 900 ms, never listening: "at" the same before and after the table's rewrite; then
+  // a stop at about 1.2 s ends the wait: a stop, the file gone, long before the extension's 2.4 s)
+  {
+    const home = tmpHome();
+    try {
+      const io = Object.assign(fast(home), bounds);
+      const s = scripted(home);
+      s.progress = [{what: 'control', at: 100}, {what: 'table', at: 900}];
+      s.listens = false;
+      const began = Date.now();
+      const done = daemon({home}, io, {run: s.run});
+      const starting = path.join(runDirOf(home), 'starting.json');
+      const until = Date.now() + 3000;
+      while (!fs.existsSync(starting) && Date.now() < until) await tick();
+      const first = JSON.parse(fs.readFileSync(starting, 'utf8'));
+      assert.strictEqual(first.until % 1000, 0, 'until rounded to the second');
+      while (Date.now() - began < 1100) await tick();
+      const later = JSON.parse(fs.readFileSync(starting, 'utf8'));
+      assert.ok(later.until > first.until, `rewritten for the table's progress: ${JSON.stringify([first, later])}`);
+      assert.strictEqual(later.at, first.at, '"at" is when the longer wait began');
+      io.signal('SIGTERM');
+      assert.strictEqual(await done, 0);
+      assert.ok(Date.now() - began < 2300, String(Date.now() - began));
+      assert.match(io.err, /stopped while starting/);
+      assert.ok(!fs.existsSync(starting), 'gone on the stop');
+      assert.ok(!fs.existsSync(failedJson(home)));
     } finally { fs.rmSync(home, {recursive: true, force: true}); }
   }
 });

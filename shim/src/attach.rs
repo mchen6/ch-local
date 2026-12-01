@@ -69,9 +69,12 @@ pub struct Attached {
     pub new_session: bool,
 }
 
-/// The reason an unproven PROTOCOL refusal is retried for (and the attach's last reason when the budget runs out on it).
+/// After a wait on a start still making progress ends: how long more for the daemon's own end (failed.json, written
+/// after lib/daemon.js GRACE_MS, 0.5 s), once.
+const SETTLE: Duration = Duration::from_millis(2000);
 /// The waiting session's ceiling, while the shared runtime's start is still making progress (business's words)
 pub const STILL_STARTING: &str = "the shared runtime is still starting (the machine may be busy); try again";
+/// The reason an unproven PROTOCOL refusal is retried for (and the attach's last reason when the budget runs out on it).
 pub const UNPROVEN_PROTOCOL: &str = "a peer that has not proven this home's secret refused the protocol";
 
 #[derive(Debug)]
@@ -216,8 +219,11 @@ fn attach_until(
     // a runtime restarting, the socket gone -- never the generic "no answer")
     let mut unproven = false;
     // (a shared runtime's start still making progress -- a fresh starting.json -- is waited for past this attach's
-    // deadline, never past starting::CEILING from its own start: Matt, 12-01, R-dogfood-daemon-listen-bound (a))
+    // deadline, never past starting::CEILING from its own start)
     let mut starting_until: Option<Instant> = None;
+    // (once such a wait ends: SETTLE more, once, for what the daemon does at its own end -- failed.json comes after its
+    // grace to stop the runtime -- so a session in that gap falls back, never "still starting")
+    let mut settled = false;
     loop {
         let effective = starting_until.map_or(deadline, |s| s.max(deadline));
         if now() >= effective {
@@ -227,6 +233,11 @@ fn attach_until(
                     starting_until = Some(to);
                     continue;
                 }
+            }
+            if starting_until.is_some() && !settled {
+                settled = true;
+                starting_until = Some(now() + SETTLE);
+                continue;
             }
             break;
         }
@@ -280,6 +291,10 @@ fn attach_until(
     if let Some(r) = failed_at_the_end(home, spawned.is_some()) {
         return Err(AttachError::SharedFailed(r));
     }
+    // (an unproven protocol refusal met meanwhile is the real reason, said first)
+    if unproven {
+        return Err(AttachError::DifferentReleases);
+    }
     // (waited on a start still making progress, to the ceiling: said so, and tried again -- never a runtime of this
     // session's own beside it)
     if starting_until.is_some() {
@@ -291,10 +306,6 @@ fn attach_until(
     } else {
         budget.as_secs()
     };
-    // (said as different releases, still retried by the relay)
-    if unproven {
-        return Err(AttachError::DifferentReleases);
-    }
     Err(AttachError::GaveUp(format!("{waited} s ({last})")))
 }
 
@@ -997,7 +1008,7 @@ mod tests {
         (t, spawned, held)
     }
 
-    /// Matt (12-01), the start-timeout fix's (a): a session waits for a start still making progress (a fresh
+    /// The start-timeout fix's (a): a session waits for a start still making progress (a fresh
     /// starting.json) past its own deadline, rather than give up on it, never past the file's `until`; then it says so
     /// in business's words and is tried again -- never a runtime of its own
     #[test]
@@ -1010,11 +1021,39 @@ mod tests {
         assert!(matches!(r, Err(AttachError::StillStarting)), "{:?}", r.as_ref().err());
         let took = now.elapsed();
         assert!(
-            took >= Duration::from_millis(1200) && took < Duration::from_millis(2800),
-            "the file's until: {took:?}"
+            took >= Duration::from_millis(1200) && took < Duration::from_millis(1500 + 2000 + 1300),
+            "the file's until, and SETTLE: {took:?}"
         );
         assert!(!spawned.exists(), "it started nothing");
         assert_eq!(r.err().unwrap().to_string(), STILL_STARTING);
+    }
+
+    /// The daemon's wait ends without a listener: starting.json goes at its `until`, and failed.json follows a moment
+    /// later (its grace to end). A session whose wait ends in that gap falls back to its own runtime, never "still
+    /// starting"
+    #[test]
+    fn a_start_that_gives_up_after_its_wait_is_fallen_back_from() {
+        let (t, spawned, held) = starting_home();
+        write_starting(&t, std::process::id() as i64, 1200);
+        let starting = t.home.run_dir().join(crate::starting::NAME);
+        let file = t.home.run_dir().join("failed.json");
+        let gave_up = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1200));
+            fs::remove_file(&starting).unwrap();
+            std::thread::sleep(Duration::from_millis(600));
+            let body = serde_json::json!({"v": 1, "at": crate::failed::now_ms() as i64, "exit": null, "signal": null, "reason": "never-listened"});
+            private(&file, body.to_string().as_bytes());
+            held
+        });
+        let now = Instant::now();
+        let r = attach_first(&t.home, None, now + Duration::from_millis(400), now + Duration::from_millis(3000));
+        drop(gave_up.join().unwrap());
+        assert!(
+            matches!(r, Err(AttachError::SharedFailed(crate::failed::Reason::NeverListened))),
+            "{:?}",
+            r.as_ref().err()
+        );
+        assert!(!spawned.exists(), "it started nothing");
     }
 
     #[test]
