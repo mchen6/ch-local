@@ -73,7 +73,7 @@ function io(home, {env = {GITHUB_TOKEN: 'secret'}, origin = 'https://github.com/
   // there is no PowerShell here to read it; on Windows the real one is read)
   if (platform === 'win32' && process.platform !== 'win32') {
     const ME = 'S-1-5-21-1-2-3-1001';
-    f.winAcl = {fileAcl: () => ({user: ME, owner: ME, otherAces: false, rules: [{sid: ME, rights: 2032127, type: 'Allow', inheritOnly: false}]})};
+    f.winAcl = {fileAcl: () => ({user: ME, owner: ME, otherAces: false, reader: 'directory', rules: [{sid: ME, rights: 2032127, type: 'Allow', inheritOnly: false}]})};
   }
   f.pid = 4242;
   f.hostname = 'box-1';
@@ -839,11 +839,19 @@ test('start in session mode refuses a path it would pass that resolves outside t
   const at = path.join(home, 'app', 'node_modules', 'countinghouse');
   fs.renameSync(at, path.join(outside, 'countinghouse'));
   fs.symlinkSync(path.join(outside, 'countinghouse'), at);
+  // (a home still to be told, its runtime one that shows the setting: the refused start spends no tell -- #265's high, F3)
+  const pj = path.join(outside, 'countinghouse', 'package.json');
+  fs.chmodSync(pj, 0o644);
+  fs.writeFileSync(pj, JSON.stringify({...JSON.parse(fs.readFileSync(pj, 'utf8')), version: require('../lib/auto-default').AUTO_FLAG_RUNTIME}));
+  fs.rmSync(path.join(home, 'upgrade-check.json'), {force: true});
   const f = io(home);
   const code = await start({passThrough: [], session: {socket: path.join(home, 'run', 'daemon', 'sessions.sock'), home}}, ghLoggedIn(f));
   assert.notStrictEqual(code, 0);
   assert.strictEqual(f.spawned.length, 0);
   assert.match(f.err, /outside the home/);
+  assert.doesNotMatch(f.err, /automatic upgrades are now on/);
+  const stamp = fs.existsSync(path.join(home, 'upgrade-check.json')) ? JSON.parse(fs.readFileSync(path.join(home, 'upgrade-check.json'), 'utf8')) : {};
+  assert.strictEqual(stamp.defaultOnTold, undefined, 'the tell is not spent on a start that stops');
 });
 
 // C-daemon-log: a shared runtime's stdout and stderr go to the daemon's
@@ -971,6 +979,86 @@ test('start in session mode: an aborted signal kills the runtime, and the start 
   ac.abort();
   assert.strictEqual(await done, 143);
   assert.deepStrictEqual(f.killed, ['SIGTERM']);
+});
+
+// (one owner of the stop: under the daemon (session.signal), a SIGTERM to the
+// process reaches the daemon's own trap, which drains the runtime over its
+// control channel and then aborts; start forwards nothing, or the runtime
+// would get the signal now, the drain, and the abort's SIGTERM again later
+// -- the review of ch-local #251, F1)
+test('start under the daemon (session.signal) traps no signal: the daemon owns the stop, and a SIGTERM to the process sends the runtime nothing from start', async () => {
+  const home = installedHome();
+  const f = io(home);
+  // (every handler kept, as the real trapSignals adds each with process.on)
+  const handlers = [];
+  f.trapSignals = (handler, signals) => { handlers.push({handler, signals}); return () => {}; };
+  let finish = null;
+  f.spawn = (cmd, args) => { f.spawned.push({cmd, args}); return {kill: (sig) => { f.killed.push(sig); if (sig === 'SIGKILL' || f.ending) finish(143); }, exited: new Promise((r) => { finish = r; })}; };
+  const ac = new AbortController();
+  const done = start({passThrough: [], session: {socket: path.join(home, 'run', 'daemon', 'sessions.sock'), home, signal: ac.signal}}, ghLoggedIn(f));
+  await new Promise((r) => setTimeout(r, 50));
+  // (the process's SIGTERM, as every trapped handler sees it)
+  for (const h of handlers) if (h.signals == null || h.signals.includes('SIGTERM')) h.handler('SIGTERM');
+  assert.deepStrictEqual(f.killed, [], 'nothing forwarded to the runtime by start');
+  // (the daemon's own stop: its abort, once its drain is done)
+  f.ending = true;
+  ac.abort();
+  assert.strictEqual(await done, 143);
+  assert.deepStrictEqual(f.killed, ['SIGTERM'], 'one SIGTERM, the abort\'s');
+});
+
+// (F2: the kill is said, with what it may lose)
+test('start under the daemon: a runtime still there at the kill grace is killed, and that is said with what it may lose', async () => {
+  const home = installedHome();
+  const f = io(home);
+  f.sessionKillMs = 50;
+  let finish = null;
+  f.spawn = (cmd, args) => { f.spawned.push({cmd, args}); return {kill: (sig) => { f.killed.push(sig); if (sig === 'SIGKILL') finish(137); }, exited: new Promise((r) => { finish = r; })}; };
+  const ac = new AbortController();
+  const done = start({passThrough: [], session: {socket: path.join(home, 'run', 'daemon', 'sessions.sock'), home, signal: ac.signal}}, ghLoggedIn(f));
+  await new Promise((r) => setTimeout(r, 50));
+  ac.abort();
+  await done;
+  assert.deepStrictEqual(f.killed, ['SIGTERM', 'SIGKILL']);
+  assert.match(f.err, /the shared runtime did not end within 0\.05 s of its stop; it was killed: a call still running is cut, and a charge not yet written may be lost$/m);
+});
+
+// (Windows: a SIGTERM there ends the runtime outright, so the stop closes
+// its control channel instead -- the runtime takes the disconnect as its
+// drain and exits -- and kills it only at the grace; POSIX keeps the SIGTERM)
+test('start under the daemon on Windows: the stop disconnects the runtime\'s control channel, never a SIGTERM; it ends by itself', async () => {
+  const home = installedHome();
+  const f = io(home);
+  f.platform = 'win32';
+  f.sessionKillMs = 5000;
+  let finish = null;
+  let disconnects = 0;
+  f.spawn = (cmd, args) => { f.spawned.push({cmd, args}); return {kill: (sig) => { f.killed.push(sig); finish(sig === 'SIGKILL' ? 137 : 143); }, disconnect: () => { disconnects++; setTimeout(() => finish(0), 20); }, exited: new Promise((r) => { finish = r; })}; };
+  const ac = new AbortController();
+  const done = start({passThrough: [], session: {socket: path.join(home, 'run', 'daemon', 'sessions.sock'), home, signal: ac.signal}}, ghLoggedIn(f));
+  await new Promise((r) => setTimeout(r, 50));
+  ac.abort();
+  assert.strictEqual(await done, 0);
+  assert.strictEqual(disconnects, 1);
+  assert.deepStrictEqual(f.killed, [], 'no signal: it drained and ended by itself');
+});
+
+test('start under the daemon on Windows: a runtime still there at the grace after its disconnect is killed, said', async () => {
+  const home = installedHome();
+  const f = io(home);
+  f.platform = 'win32';
+  f.sessionKillMs = 50;
+  let finish = null;
+  let disconnects = 0;
+  f.spawn = (cmd, args) => { f.spawned.push({cmd, args}); return {kill: (sig) => { f.killed.push(sig); if (sig === 'SIGKILL') finish(1); }, disconnect: () => { disconnects++; }, exited: new Promise((r) => { finish = r; })}; };
+  const ac = new AbortController();
+  const done = start({passThrough: [], session: {socket: path.join(home, 'run', 'daemon', 'sessions.sock'), home, signal: ac.signal}}, ghLoggedIn(f));
+  await new Promise((r) => setTimeout(r, 50));
+  ac.abort();
+  await done;
+  assert.strictEqual(disconnects, 1);
+  assert.deepStrictEqual(f.killed, ['SIGKILL']);
+  assert.match(f.err, /the shared runtime did not end within 0\.05 s of its stop; it was killed/);
 });
 
 test('start in session mode passes on the runtime\'s listening message', async () => {
@@ -1274,7 +1362,9 @@ test('a runtime of its own gets an allowlisted environment: no client credential
     OPENAI_API_KEY: 'client-1', ANTHROPIC_API_KEY: 'client-2', GITHUB_TOKEN: 'client-3', GH_TOKEN: 'client-4', AWS_SECRET_ACCESS_KEY: 'client-5', SOME_OTHER: 'client-6', NODE_OPTIONS: '--require /tmp/x.js'}});
   await start({passThrough: []}, f);
   const {env} = f.spawned[0];
-  assert.deepStrictEqual(Object.keys(env).sort(), ['COUNTINGHOUSE_ACCEPTANCE', 'COUNTINGHOUSE_CREDENTIAL_1', 'HOME', 'LANG', 'LC_ALL', 'NODE_EXTRA_CA_CERTS', 'PATH', 'TMPDIR', 'TZ']);
+  // (moved on purpose, 1.1: a client's NODE_EXTRA_CA_CERTS no longer reaches the runtime; its
+  // extra certificate authorities come from the setting extraCaCerts only -- test/extra-ca.test.js)
+  assert.deepStrictEqual(Object.keys(env).sort(), ['COUNTINGHOUSE_ACCEPTANCE', 'COUNTINGHOUSE_CREDENTIAL_1', 'HOME', 'LANG', 'LC_ALL', 'PATH', 'TMPDIR', 'TZ']);
   assert.ok(!Object.values(env).some((v) => /^client-/.test(v)));
 });
 
@@ -1352,4 +1442,39 @@ test('start runs nothing from a home another user could change: exit 2, with the
   } finally {
     fs.chmodSync(home, 0o700);
   }
+});
+
+// The shared runtime's kill grace (1.1): after its SIGTERM, a runtime
+// with no call left still waits for its charges to be written, up to the
+// local store's UPDATE_WAIT_MS (10 s) and its margins -- countinghouse's
+// lib/shutdown.js, whose test pins that bound under 12 s. So SIGKILL comes
+// at 13 s, still under STOP_MS, the daemon's wait for a stopped runtime.
+test('the shared runtime is killed 13 s after its SIGTERM, under the daemon\'s STOP_MS', () => {
+  const {SESSION_KILL_MS} = require('../lib/start');
+  const {STOP_MS} = require('../lib/daemon');
+  assert.strictEqual(SESSION_KILL_MS, 13000);
+  assert.ok(SESSION_KILL_MS < STOP_MS, `${SESSION_KILL_MS} < ${STOP_MS}`);
+});
+
+// TLS trust reaches the runtime from the setting only: its private copy in <home>/run, never the client's variable; and
+// a copy that can't be written refuses the start (the Fable high on #260, M3 and L10)
+test('start gives the runtime the setting extraCaCerts as its private copy, never the client\'s variable; a copy that can\'t be written refuses the start', {skip: process.platform === 'win32' && 'POSIX modes'}, async () => {
+  const home = installedHome();
+  const where = require('../lib/home').layout({COUNTINGHOUSE_HOME: home});
+  const pem = path.join(fs.realpathSync.native(tmp('ch-start-ca-')), 'ca.pem');
+  fs.writeFileSync(pem, require('node:tls').rootCertificates[0] + '\n', {mode: 0o644});
+  const now = fs.existsSync(where.settings) ? JSON.parse(fs.readFileSync(where.settings, 'utf8')) : {version: 1, values: {}};
+  fs.writeFileSync(where.settings, JSON.stringify({...now, values: {...(now.values || {}), extraCaCerts: pem}}));
+  const f = io(home, {env: {GITHUB_TOKEN: 'secret', NODE_EXTRA_CA_CERTS: '/client/ca.pem'}});
+  assert.strictEqual(await start({passThrough: []}, f), 0, f.err);
+  const copy = path.join(where.run, 'extra-ca.pem');
+  assert.strictEqual(f.spawned[0].env.NODE_EXTRA_CA_CERTS, copy);
+  assert.strictEqual(fs.readFileSync(copy, 'utf8'), require('node:tls').rootCertificates[0].trim() + '\n');
+  fs.rmSync(copy);
+  fs.mkdirSync(copy);
+  fs.writeFileSync(path.join(copy, 'x'), '');
+  const g = io(home);
+  assert.strictEqual(await start({passThrough: []}, g), 1);
+  assert.match(g.err, /extra certificate authorities \(the setting extraCaCerts\) can't be given to the runtime or npm: their private copy .*extra-ca\.pem can't be written/);
+  assert.strictEqual(g.spawned.length, 0, 'no runtime started without the trust the setting asks for');
 });

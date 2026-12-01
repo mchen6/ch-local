@@ -23,6 +23,16 @@ fn one(id: &[u8], may_have_run: bool) -> Vec<u8> {
     out
 }
 
+/// A session refused because this shim lost one of its tightenings (the
+/// vectors' sessionTighteningsLostAnswer, exact apart from the id).
+pub fn tightenings_lost(id: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(400 + id.len());
+    out.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":");
+    out.extend_from_slice(id);
+    out.extend_from_slice(b",\"error\":{\"code\":-32603,\"message\":\"this session's own limits (a lower output cap or timeout it set) can no longer be kept, so its requests are refused rather than run with looser limits; start a new session (restart your client, or open a new conversation)\",\"data\":{\"countinghouse/code\":\"SESSION_TIGHTENINGS_LOST\",\"countinghouse/kind\":\"runtime\"}}}");
+    out
+}
+
 /// A mid-session fallback refused because this shim holds records (the
 /// vectors' sessionCantFallBackAnswer, exact apart from the id).
 pub fn cant_fall_back(id: &[u8]) -> Vec<u8> {
@@ -90,6 +100,15 @@ pub fn unreachable(id: &[u8], reason: &str) -> Vec<u8> {
 /// form says it. None for a path a terminal would not read plainly (a quote,
 /// a backtick, a dollar, a control character): the line keeps its words.
 pub fn status_command(root: &std::path::Path) -> Option<String> {
+    launcher_command(root, "status")
+}
+
+/// The home's own restart command, as status_command builds its own.
+pub fn restart_command(root: &std::path::Path) -> Option<String> {
+    launcher_command(root, "restart")
+}
+
+fn launcher_command(root: &std::path::Path, verb: &str) -> Option<String> {
     let launcher = root.join("bin").join("ch-local.js");
     // (only a launcher that is there: a partial install or a moved home
     // names none -- the medium, 4)
@@ -100,7 +119,24 @@ pub fn status_command(root: &std::path::Path) -> Option<String> {
     if s.chars().any(|c| unsafe_in_command(c) && !(cfg!(windows) && c == '\\')) {
         return None;
     }
-    Some(format!("node \"{s}\" status"))
+    Some(format!("node \"{s}\" {verb}"))
+}
+
+/// The line for a runtime of another release (an unproven PROTOCOL refusal: which side is behind can't be trusted from
+/// it, so `status`, which reads trusted local files, says which): business's words, 11-30.
+pub fn different_releases_line(status: &Option<String>, restart: &Option<String>) -> String {
+    // (each command in its runnable form when it resolves, else its bare name: one that resolves never lost for the other)
+    let restart = restart.as_ref().map_or_else(|| "ch-local restart".to_string(), |r| format!("`{r}`"));
+    let status = status.as_ref().map_or_else(|| "ch-local status".to_string(), |s| format!("`{s}`"));
+    format!(
+        "countinghouse's runtime and this session are different releases: restart the shared runtime ({restart}) and this client; {status} says which one is behind"
+    )
+}
+
+/// The answer to a request while a runtime of another release refuses this shim (still retried: an unproven refusal never
+/// ends a session).
+pub fn different_releases(id: &[u8], status: &Option<String>, restart: &Option<String>) -> Vec<u8> {
+    error(id, -32603, &different_releases_line(status, restart))
 }
 
 /// A character a terminal would not read plainly in a printed command:
@@ -148,6 +184,20 @@ mod tests {
         assert_eq!(too_long(t["limit"].as_u64().unwrap() as usize), t["json"].as_str().unwrap().as_bytes());
     }
 
+    // (the runtime's catalogue row for a session refused because it lost one
+    // of its tightenings: one answer whichever side refuses, not the
+    // cant-fall-back one)
+    #[test]
+    fn the_tightenings_lost_answer_is_the_vectors_in_these_words() {
+        let v: serde_json::Value = serde_json::from_str(include_str!("../tests/vectors/contract-2.json")).unwrap();
+        let want = v["sessionTighteningsLostAnswer"]["json"].as_str().unwrap();
+        assert_eq!(String::from_utf8(tightenings_lost(b"7")).unwrap(), want);
+        assert_eq!(
+            want,
+            r#"{"jsonrpc":"2.0","id":7,"error":{"code":-32603,"message":"this session's own limits (a lower output cap or timeout it set) can no longer be kept, so its requests are refused rather than run with looser limits; start a new session (restart your client, or open a new conversation)","data":{"countinghouse/code":"SESSION_TIGHTENINGS_LOST","countinghouse/kind":"runtime"}}}"#
+        );
+    }
+
     #[test]
     fn the_unreachable_answer_keeps_no_control_character_and_is_valid_json() {
         let a = unreachable(b"\"x\"", "a\u{1b}[2Jb\nc");
@@ -188,5 +238,28 @@ mod tests {
             assert!(unsafe_in_command(c), "{c:?}");
         }
         assert!(!unsafe_in_command('a') && !unsafe_in_command('/'));
+    }
+
+    // each command in its runnable form when it resolves, whatever the other does (the code review of the shim PR)
+    #[test]
+    fn the_different_releases_line_keeps_each_command_that_resolves() {
+        let (st, rs) = (
+            Some("node \"/h/bin/ch-local.js\" status".to_string()),
+            Some("node \"/h/bin/ch-local.js\" restart".to_string()),
+        );
+        let both = different_releases_line(&st, &rs);
+        assert!(
+            both.contains("(`node \"/h/bin/ch-local.js\" restart`)")
+                && both.contains("; `node \"/h/bin/ch-local.js\" status` says"),
+            "{both}"
+        );
+        let one = different_releases_line(&st, &None);
+        assert!(
+            one.contains("(ch-local restart)") && one.contains("; `node \"/h/bin/ch-local.js\" status` says"),
+            "{one}"
+        );
+        let answer: serde_json::Value = serde_json::from_slice(&different_releases(b"7", &None, &None)).unwrap();
+        assert_eq!((answer["id"].as_i64(), answer["error"]["code"].as_i64()), (Some(7), Some(-32603)));
+        assert_eq!(answer["error"]["message"].as_str(), Some(different_releases_line(&None, &None).as_str()));
     }
 }

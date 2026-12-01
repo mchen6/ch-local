@@ -2,7 +2,9 @@
   "v": 2,
   "release": {
     "security": null,
-    "notes": null
+    "notes": [
+      "the default request time limit is 60s (it was 30s); a value you set yourself is kept"
+    ]
   },
   "self": {
     "repository": "mchen6/ch-local",
@@ -33,14 +35,14 @@
         "": {
           "name": "countinghouse-home-app",
           "dependencies": {
-            "@countinghouse/ch-local": "file:tarballs/countinghouse-ch-local-1.0.0.tgz",
+            "@countinghouse/ch-local": "file:tarballs/countinghouse-ch-local-1.0.1.tgz",
             "countinghouse": "file:tarballs/countinghouse-8.0.0.tgz"
           }
         },
         "node_modules/@countinghouse/ch-local": {
-          "version": "1.0.0",
-          "resolved": "file:tarballs/countinghouse-ch-local-1.0.0.tgz",
-          "integrity": "sha512-WZicziDqVi4sUQ0rG+3zH6RfZr/OvOMM3L1Jrl88qV4W76Nvp/X5g0urh6yn17ECnwdYywZjYwcLRGxzA2tN5g==",
+          "version": "1.0.1",
+          "resolved": "file:tarballs/countinghouse-ch-local-1.0.1.tgz",
+          "integrity": "sha512-QpRh0NCNoIUvZSbWhxyZ3Ihg7uG7eJ77XgQ4KYVLBuChUU/sqqM16gSMN/J9L+E3V6YInAT46yWRdP3fPGp2AQ==",
           "bundleDependencies": [
             "@sigstore/bundle",
             "@sigstore/core",

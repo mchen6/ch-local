@@ -10,11 +10,11 @@ name: shim
 on:
   push:
     branches: [main]
-    paths: ['shim/**', 'npm-shim/**', '.github/workflows/shim.yml']
+    paths: ['shim/**', 'npm-shim/**', '.github/workflows/shim.yml', 'test/fixtures/win-acl-vectors.json']
     tags: ['shim-v*']
   pull_request:
     branches: [main]
-    paths: ['shim/**', 'npm-shim/**', '.github/workflows/shim.yml']
+    paths: ['shim/**', 'npm-shim/**', '.github/workflows/shim.yml', 'test/fixtures/win-acl-vectors.json']
   workflow_dispatch:
 
 concurrency:

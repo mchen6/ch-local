@@ -1,5 +1,6 @@
 'use strict';
 require('./tmp-dirs');
+const {readAs} = require('./win-acl-reader');
 // C4, the shim's Node side (countinghouse's shared-runtime design, #236,
 // sections 5, 6 and 10): shim.json as install writes it, each client's entry
 // naming the native shim with --home (or the per-session mode where there is
@@ -178,22 +179,22 @@ test('on Windows the installed shim is used only when its directory and file pas
     const run = (acls) => shimFor({home, platform: 'win32', locate: () => ({status: 'found', path: 'C:\\x\\ch-shim.exe'}), acl: {privateProblem, fileAcl: (p) => {
       const a = p === realHome ? (acls.home !== undefined ? acls.home : mine) : acls[p === bin ? 'file' : 'dir'];
       if (a instanceof Error) throw a;
-      return a;
+      return readAs(p, a);
     }}});
     assert.deepStrictEqual(run({dir: mine, file: mine}), {shim: bin, note: null}, 'both private: used');
     let r = run({dir: open, file: mine});
     assert.strictEqual(r.shim, 'C:\\x\\ch-shim.exe');
-    assert.match(r.note, /installed shim is not used: .*shim: .*is accessible by S-1-5-32-545/, 'a directory Users can read and execute (Windows refuses any rule beyond HARMLESS, as private-file does)');
+    assert.match(r.note, /installed shim is not used: [^\n]*[\\/]shim is accessible by S-1-5-32-545/, 'a directory Users can read and execute (Windows refuses any rule beyond HARMLESS, as private-file does)');
     r = run({dir: mine, file: open});
-    assert.match(r.note, /ch-shim\.exe: .*is accessible by S-1-5-32-545/, 'a file Users can read and execute');
+    assert.match(r.note, /ch-shim\.exe is accessible by S-1-5-32-545/, 'a file Users can read and execute');
     r = run({dir: mine, file: Object.assign({}, mine, {owner: 'S-1-5-21-9-9-9-1002'})});
-    assert.match(r.note, /ch-shim\.exe: .*is owned by S-1-5-21-9-9-9-1002/, 'a file another user owns');
+    assert.match(r.note, /ch-shim\.exe is owned by S-1-5-21-9-9-9-1002/, 'a file another user owns');
     r = run({dir: new Error('powershell failed'), file: mine});
     assert.match(r.note, /shim could not be checked \(powershell failed\)/, 'an unreadable DACL fails closed');
     assert.strictEqual(r.shim, 'C:\\x\\ch-shim.exe');
     // the home's own ACL: one that can't be read, or that Users can reach, refuses the install
     r = run({home: new Error('powershell failed'), dir: mine, file: mine});
-    assert.match(r.note, /installed shim is not used: .*its ACL could not be read \(powershell failed\)/, 'an unreadable home ACL fails closed');
+    assert.match(r.note, /installed shim is not used: .*its access list could not be read \(powershell failed\)/, 'an unreadable home ACL fails closed');
     assert.strictEqual(r.shim, 'C:\\x\\ch-shim.exe');
     r = run({home: open, dir: mine, file: mine});
     assert.match(r.note, /installed shim is not used: .*is accessible by S-1-5-32-545/, 'a home Users can reach');
@@ -458,7 +459,9 @@ test('runtimeEnv: the allowlist only; on win32 by case-insensitive name, never a
   const env = {Path: 'C:\\bin', USERPROFILE: 'C:\\Users\\dev', SystemRoot: 'C:\\Windows', LC_ALL: 'C', TZ: 'UTC', NODE_EXTRA_CA_CERTS: 'C:\\ca.pem',
     Github_Token: 'client-1', countinghouse_credential_1: 'planted', OPENAI_API_KEY: 'client-2', NODE_OPTIONS: '--require x'};
   const out = shimConfig.runtimeEnv(env, 'win32');
-  assert.deepStrictEqual(Object.keys(out).sort(), ['LC_ALL', 'NODE_EXTRA_CA_CERTS', 'PATH', 'SystemRoot', 'TZ', 'USERPROFILE']);
+  // (moved on purpose, 1.1: NODE_EXTRA_CA_CERTS is no longer carried -- start adds the setting
+  // extraCaCerts's file itself, never a client's; test/extra-ca.test.js)
+  assert.deepStrictEqual(Object.keys(out).sort(), ['LC_ALL', 'PATH', 'SystemRoot', 'TZ', 'USERPROFILE']);
   assert.ok(!Object.values(out).some((v) => v === 'client-1' || v === 'client-2' || v === 'planted'));
   // no test switch: a client never turns on the runtime's test-only delays
   const posix = shimConfig.runtimeEnv({PATH: '/bin', HOME: '/h', github_token: 'x', COUNTINGHOUSE_TEST_REQUIRE_THREAD_FLAG: '1', COUNTINGHOUSE_TEST_RESTART_HOLD_MS: '9', CH_TEST_LATE_LOADS: '1', AWS_SECRET_ACCESS_KEY: 'y', HTTPS_PROXY: 'http://proxy.example:3128'}, 'linux');
@@ -473,7 +476,8 @@ test('runtimeEnv: the allowlist only; on win32 by case-insensitive name, never a
 // proxy, so one would only be readable by a module that declares it)
 test('runtimeEnv: the locale and extras by any case on win32; never a proxy variable, by any case, on either platform', () => {
   const win = shimConfig.runtimeEnv({Path: 'C:\\bin', lc_all: 'C', node_extra_ca_certs: 'C:\\ca.pem', https_proxy: 'http://proxy.example:3128', No_Proxy: 'localhost', HTTP_PROXY: 'x'}, 'win32');
-  assert.deepStrictEqual(Object.keys(win).sort(), ['PATH', 'lc_all', 'node_extra_ca_certs']);
+  // (no node_extra_ca_certs, by any case: moved on purpose, as above)
+  assert.deepStrictEqual(Object.keys(win).sort(), ['PATH', 'lc_all']);
   const posix = shimConfig.runtimeEnv({PATH: '/bin', HTTPS_PROXY: 'http://proxy.example:3128', no_proxy: 'localhost', ALL_PROXY: 'x', NODE_USE_ENV_PROXY: '1'}, 'linux');
   assert.deepStrictEqual(Object.keys(posix), ['PATH']);
 });

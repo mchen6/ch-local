@@ -15,6 +15,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const {catalogued} = require('../lib/client-conditions-fixtures');
 const {clientConditions} = require('../lib/client-conditions');
 
 const CC = {name: 'claude-code', version: '2.1.323'};
@@ -33,7 +34,7 @@ function world() {
   const env = {CLAUDE_CODE_ENTRYPOINT: 'cli', CLAUDECODE: '1', CLAUDE_PROJECT_DIR: project};
   const write = (file, value) => { fs.mkdirSync(path.dirname(file), {recursive: true}); fs.writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value)); };
   // stopAt: this world's root, so the walk up never reaches the real home
-  const ask = (o = {}) => clientConditions(Object.assign({client: CC, home, cwd, env, managedFile: managed, parentCommandLines: () => [['claude']], stopAt: root}, o));
+  const ask = (o = {}) => catalogued(path.join(home, '.claude')) || clientConditions(Object.assign({client: CC, home, cwd, env, managedFile: managed, parentCommandLines: () => [['claude']], stopAt: root}, o));
   return {root, home, project, cwd, managed, env, write, ask};
 }
 

@@ -1,5 +1,6 @@
 'use strict';
 require('./tmp-dirs');
+const {readAs} = require('./win-acl-reader');
 // `ch-local session` (lib/session.js): every client entry's one decision
 // between the shared runtime's shim and the session's own runtime, made in
 // the home's code at each start (the reviewer's high on #120, 1 (a)).
@@ -246,6 +247,40 @@ test('the plugin\'s path (launch.js session, the home rule) and the entry client
   }
 });
 
+// The shared route says it too: a client's NODE_EXTRA_CA_CERTS is named once for the home, on the session's stderr, and
+// recorded in history (status shows it), by the entry clients add and by the plugin's launch.js alike (the Fable high on
+// #260, M5)
+test('a client\'s NODE_EXTRA_CA_CERTS is said once per home on the shared route, by the entry and by the plugin alike', {skip: NO_PROBE}, async() => {
+  const launch = path.join(ROOT, 'clients', 'claude-code', 'bin', 'launch.js');
+  const said = /^ch-local: NODE_EXTRA_CA_CERTS in a client's environment is not used: /m;
+  for (const route of ['entry', 'plugin']) {
+    const h = home();
+    fs.mkdirSync(path.join(h, 'bin'), {recursive: true, mode: 0o700});
+    fs.writeFileSync(path.join(h, 'bin', 'ch-local.js'), `require(${JSON.stringify(path.join(ROOT, 'bin', 'ch-local.js'))}).run();\n`, {mode: 0o600});
+    const go = () => (route === 'entry'
+      ? runIt(process.execPath, [path.join(h, 'bin', 'ch-local.js'), 'session', '--home', h], envWith({NODE_EXTRA_CA_CERTS: '/client/ca.pem'}))
+      : runIt(process.execPath, [launch, 'session'], envWith({COUNTINGHOUSE_HOME: h, NODE_EXTRA_CA_CERTS: '/client/ca.pem'})));
+    const first = await go();
+    assert.match(first.out, /^SHIM /m, `${route}: the shim ran ${first.err}`);
+    assert.match(first.err, said, route);
+    const recorded = fs.readFileSync(path.join(h, 'history.jsonl'), 'utf8').split('\n').filter((l) => /extra certificate authorities from the environment/.test(l));
+    assert.strictEqual(recorded.length, 1, route);
+    const second = await go();
+    assert.doesNotMatch(second.err, said, `${route}: once per home`);
+  }
+});
+
+// launch.js never passes on a marker it didn't make: a client's own CH_LOCAL_TRUST_IGNORED is dropped (the re-check of #260)
+test('launch.js drops an inherited CH_LOCAL_TRUST_IGNORED: the launcher never sees a client\'s own', {skip: process.platform === 'win32' && 'POSIX: execs its launcher'}, async() => {
+  const launch = path.join(ROOT, 'clients', 'claude-code', 'bin', 'launch.js');
+  const h = home();
+  const seen = path.join(h, 'seen-marker');
+  fs.mkdirSync(path.join(h, 'bin'), {recursive: true, mode: 0o700});
+  fs.writeFileSync(path.join(h, 'bin', 'ch-local.js'), `require('fs').writeFileSync(${JSON.stringify(seen)}, String(process.env.CH_LOCAL_TRUST_IGNORED || 'none'));\n`, {mode: 0o600});
+  await runIt(process.execPath, [launch, 'session'], envWith({COUNTINGHOUSE_HOME: h, CH_LOCAL_TRUST_IGNORED: `${process.pid}:NODE_TLS_REJECT_UNAUTHORIZED`}));
+  assert.strictEqual(fs.readFileSync(seen, 'utf8'), 'none');
+});
+
 // The Reviewer on #123: the plugin's path ends as ONE process per session.
 // launch.js execs the home's launcher (POSIX), which execs the shim, so no
 // launch.js Node stays beside it; and nothing touched stdio before either
@@ -455,7 +490,7 @@ test('Windows: session reads its home\'s ACL once for its owner and its DACL che
   // (no shim: the C probe is built on POSIX only, and this is a home check)
   const h = home({placed: false});
   const ME = 'S-1-5-21-1-2-3-1001';
-  const OPEN = {user: ME, owner: ME, otherAces: false, rules: [{sid: 'S-1-1-0', rights: 1245631, type: 'Allow', inheritOnly: false}]};
+  const OPEN = {user: ME, owner: ME, otherAces: false, reader: 'directory', rules: [{sid: 'S-1-1-0', rights: 1245631, type: 'Allow', inheritOnly: false}]};
   let reads = 0;
   const said = [];
   const io = {env: {}, homedir: os.homedir, platform: 'win32', winAcl: {fileAcl: () => { reads++; return OPEN; }}, stderr: {write: (s) => said.push(s)}, stdout: {write: () => true}};
@@ -478,7 +513,7 @@ test('A2: the session\'s ACL object carries win-acl\'s checks whatever io gives;
   const me = 'S-1-5-21-1-2-3-1001';
   const PRIVATE = {user: me, owner: me, otherAces: false, rules: [{sid: me, rights: 2032127, type: 'Allow', inheritOnly: false}, {sid: 'S-1-5-18', rights: 2032127, type: 'Allow', inheritOnly: false}]};
   let read = 0;
-  const acl = sessionAcl({platform: 'win32', winAcl: {fileAcl: () => { read += 1; return PRIVATE; }}}, layout({COUNTINGHOUSE_HOME: h}, os.homedir));
+  const acl = sessionAcl({platform: 'win32', winAcl: {fileAcl: (p) => { read += 1; return readAs(p, PRIVATE); }}}, layout({COUNTINGHOUSE_HOME: h}, os.homedir));
   assert.strictEqual(typeof acl.privateProblem, 'function', 'win-acl\'s own check');
   const here = require('../lib/shim-binary').installedShim(h, {platform: 'win32', acl});
   assert.deepStrictEqual(here, {file: path.join(h, 'shim', 'ch-shim.exe')});

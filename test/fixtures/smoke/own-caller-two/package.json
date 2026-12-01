@@ -1,0 +1,13 @@
+{
+  "name": "own-caller-two",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Test fixture for ch-local's smoke test: a second own module that calls own-callee, so that two units hold it.",
+  "license": "Apache-2.0",
+  "countinghouse": {
+    "role": "scenario",
+    "calls": [
+      "own-callee/calleeService.callee_which"
+    ]
+  }
+}

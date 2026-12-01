@@ -15,6 +15,10 @@ const frame = (kind, obj) => { const b = Buffer.from(JSON.stringify(obj)); const
 // a fake runtime: writes the secret (0600) in run/daemon, listens on socket,
 // answers each HELLO with a PROVE under that secret -> {close, secret}
 // onHello: called as each HELLO arrives, before it is answered (a test's)
+// A HELLO of another protocol is REFUSED PROTOCOL before any PROVE, as the
+// runtime's listener refuses it (countinghouse lib/session-transport), so a
+// probe that speaks an old protocol is never proven here either.
+const RUNTIME_PROTOCOL = 2;
 async function fakeRuntime(runDir, socket, {wrongSecret = false, onHello = null} = {}) {
   const secret = crypto.randomBytes(32);
   fs.writeFileSync(path.join(runDir, 'secret'), `${secret.toString('hex')}\n`, {mode: 0o600});
@@ -28,9 +32,10 @@ async function fakeRuntime(runDir, socket, {wrongSecret = false, onHello = null}
       if (buf.length < 5 + n) return;
       const hello = JSON.parse(buf.subarray(5, 5 + n).toString('utf8'));
       if (typeof onHello === 'function') onHello(hello);
+      if (hello.protocol !== RUNTIME_PROTOCOL) return c.end(frame('R', {code: 'PROTOCOL', message: 'protocol'}));
       const nc = Buffer.from(hello.nc, 'base64');
       const ns = crypto.randomBytes(32);
-      c.write(frame('P', {ns: ns.toString('base64'), ms: hmac(key, 'ch-server', Buffer.from([1]), nc, ns).toString('base64')}));
+      c.write(frame('P', {ns: ns.toString('base64'), ms: hmac(key, 'ch-server', Buffer.from([RUNTIME_PROTOCOL]), nc, ns).toString('base64')}));
     });
     c.on('error', () => {});
   });
@@ -44,9 +49,18 @@ async function fakeRuntime(runDir, socket, {wrongSecret = false, onHello = null}
 // leaves none running (a daemon's poller would hold the process open until
 // the job's timeout): stopLeftDaemons() after each test
 const made = new Set();
+// A daemon left draining on a test's held timers joins its first signal to
+// that drain, which never ends: a second signal, past the repeat window on a
+// stepped clock, stops it at once.
 function stopLeftDaemons() {
   for (const io of made) {
-    if (typeof io.signal === 'function') { try { io.signal('SIGTERM'); } catch (e) { /* it was ending */ } }
+    if (typeof io.signal !== 'function') continue;
+    try { io.signal('SIGTERM'); } catch (e) { /* it was ending */ }
+    const before = io.daemonNow;
+    io.daemonNow = () => (typeof before === 'function' ? before() : performance.now()) + 60000;
+    try { io.signal('SIGTERM'); } catch (e) { /* it was ending */ }
+    // (the test's own clock back: the io is done with, but never left stepped)
+    if (before === undefined) delete io.daemonNow; else io.daemonNow = before;
   }
   made.clear();
 }
@@ -86,4 +100,4 @@ const makeRunDir = (home) => {
 // observable wait, never a sleep.
 const ADOPT_MS = process.platform === 'win32' ? 60000 : 5000;
 
-module.exports = {ADOPT_MS, fakeRuntime, daemonIo, stopLeftDaemons, tmpHome, runDirOf, socketIn, makeRunDir, hmac, frame};
+module.exports = {ADOPT_MS, RUNTIME_PROTOCOL, fakeRuntime, daemonIo, stopLeftDaemons, tmpHome, runDirOf, socketIn, makeRunDir, hmac, frame};

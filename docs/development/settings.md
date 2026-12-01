@@ -90,7 +90,9 @@ A reset is recorded as `{"setting": "*", "change": "reset"}`.
 More lines, from countinghouse part 3 (guarding settings by conversation):
 
 - `confirmed: "cli"` on a loosening made at a terminal, after the user
-  answered yes. (Conversation's own confirmation is recorded by the runtime.)
+  answered yes; `confirmed: "conversation"` on one made without a terminal
+  while `confirmAtTerminal` is off (below). (The settings tool's own
+  confirmation is recorded by the runtime.)
 - `{"setting", "change": "not made", "problem"}` when the file could not be
   written after the change's line was appended: the change before it, for
   that setting, did not happen.
@@ -104,9 +106,11 @@ More lines, from countinghouse part 3 (guarding settings by conversation):
   written: that change did not happen.
 - `{"by": "start", "setting", "old", "new", "change": "changed outside
   ch-local"}`: see below.
+- `{"by": "start", "setting", "old", "new", "change": "not made, or changed
+  back outside ch-local"}`: see below.
 
-A line with `new` and a `change` label other than `changed outside ch-local`
-or `all sessions` (such as a change for this start only, a session's own
+A line with `new` and a `change` label other than `changed outside ch-local`,
+`not made, or changed back outside ch-local` or `all sessions` (such as a change for this start only, a session's own
 value, or a change for all sessions until the runtime restarts) does not
 change what the file is expected to hold.
 
@@ -120,7 +124,9 @@ at once. A loosening is:
    cannot be trusted;
 2. asked at the terminal: `Loosen <name> from <old> to <new>? ... [y/N]`.
    Only `y` or `yes` makes it. There is no `--yes`. Without a terminal (stdin
-   is not a TTY) it is refused. This stops accidents; an agent with a shell
+   is not a TTY) it is refused, unless the user turned `confirmAtTerminal`
+   off (below): then the client's own approval of the command is the yes,
+   and nothing is asked. This stops accidents; an agent with a shell
    answers through its client's own command approval, which is the user's;
 3. made under the lock, only if the setting still holds the value it had
    when the user was asked.
@@ -136,6 +142,41 @@ kept. Each is checked against the
 ceiling, then one question at the terminal lists them all. A reset that only
 tightens is made at once. A settings file that is not valid is reset only at
 a terminal: what it held cannot be known.
+
+## Where a change is confirmed
+
+One rule, `lib/confirm-rule.js` `confirmBy(op, {settings, setting, next})`,
+says where each gate's change is confirmed: `terminal` or `conversation`.
+
+| Change | `confirmAtTerminal` on (default) | off |
+|---|---|---|
+| upgrade to a newer version (semver precedence, after provenance) that nothing holds back (`heldBack`: not a major, not a 0.x minor or 0.0.x patch, adds nothing, no identity change) | conversation: `upgrade --yes`, or the question at a terminal | the same |
+| upgrade to a newer version held back | terminal | conversation |
+| upgrade to any other version | terminal | conversation |
+| a loosening setting, a loosening reset | terminal | conversation |
+| rollback past a security fix | terminal | conversation |
+| uninstall | terminal | conversation |
+
+- `--yes` is taken by `upgrade` only for a newer version; it never covers
+  another change in the same run. `rollback` takes no `--yes`: it only ever
+  answered the security-fix question.
+- With `confirmAtTerminal` off, a newer version outside a terminal needs no
+  `--yes` either: the client's approval of the command is the yes, as for
+  every other change the setting moves.
+- Turning `confirmAtTerminal` off is a loosening judged before it applies:
+  always at a terminal, and bound by the ceiling. Turning it on is a
+  tightening, refused nowhere.
+- `off` counts only as the history records it (`settingsAt`): a
+  `settings.json` edited by hand to off, which start only reports, leaves
+  every gate at a terminal, as does an operator's ceiling that forbids it (or
+  can't be trusted), read at each gate. The ceiling key that does this today
+  is `"conversation": false` (it forbids conversational loosening entirely);
+  countinghouse's ceiling doesn't accept `confirmAtTerminal` in `forbid` yet.
+  `uninstall --keep-data` keeps `settings.json` and `history.jsonl`, so a
+  counted off stays counted across a reinstall. An unknown change or settings that
+  can't be read: a terminal. This stops accidents, and an edited file
+  passing as the user's choice; it is no barrier to a shell that can write
+  any file in the home.
 
 ## The operator's ceiling
 
@@ -176,7 +217,23 @@ runtime with #195 runs enforce on Windows as everywhere (lib/sandbox-support.js)
 Each `start` replays the history to the last value recorded for each
 setting and compares `settings.json` with it, under the lock. Each
 difference is said on stderr and recorded as `changed outside ch-local`, once.
-The file is the user's: the edit still applies, unless it is a loosening the
+One whose file holds exactly the value from before the setting's last change
+(ch-local's own, or the settings tool's `all sessions`) is said instead as
+`<setting> is <value>; the change to <new> at <time> may not have been made.
+To set it, run \`ch-local settings set ...\`.` and recorded as `not made, or
+changed back outside ch-local`: a change whose write and whose `not made`
+line both failed leaves the file just so, as a hand edit back to that value
+does, and the history cannot tell the two apart. `<time>` is the line's, in
+local time. A removal's line (a leftover `pack.*`, a module value's reset) is
+written before the file too, and is said as `<setting> is still <value>; its
+removal at <time>, with the change to <parent setting>, may not have been
+made. Setting <parent setting> again removes it too.`: a leftover `pack.*` is
+removed with its `enabled.*` turned on, and turning that on again removes it,
+whatever it holds. A module value's reset is said as `<setting> is still
+<value>; its reset at <time> may not have been made. To reset it, run
+\`ch-local settings reset <setting>\`.`: while the file still holds the
+value, that command removes it. The client is told the second
+sentence too when both fit its notice. The file is the user's: the edit still applies, unless it is a loosening the
 ceiling forbids, which is said and recorded at every start and not applied.
 A settings lock held by another writer, or kept fresh on purpose, never
 turns the checks off: a loosening the history has not recorded is not
@@ -221,12 +278,27 @@ the answer is yes only when:
   directory's `.claude` settings (with their ancestors), or a `--settings` or
   `--managed-settings` the client was started with;
 - no project or local settings file enables a plugin or adds a marketplace;
-- no installed plugin has such a hook: the plugin cache, every
-  `--plugin-dir` and `--plugin-dir-no-mcp` (a plugin, or a folder of them),
-  and `CLAUDE_CODE_PLUGIN_DIRS` and `CLAUDE_CODE_PLUGIN_SEED_DIR`;
-- no skill, agent or command markdown (the user's, any project's, any
-  plugin's whole tree) mentions those events, or holds anything that could
-  spell one without the plain word;
+- no installed plugin has such a hook: the plugin cache (with each
+  plugin's entry in its marketplace's catalog, and the catalogs of
+  marketplaces your settings declare), the plugins a local marketplace's
+  folder holds, read in place, the plugins synced from your claude.ai
+  account, those Claude Code adopts from a `.claude/skills` folder (yours
+  or a project's), every `--plugin-dir` and `--plugin-dir-no-mcp` (a
+  plugin, or a folder of them), and `CLAUDE_CODE_PLUGIN_DIRS` and
+  `CLAUDE_CODE_PLUGIN_SEED_DIR`. A plugin whose hooks name a hooks module
+  (code, whose events can't be read without running it), or an installed
+  plugin whose marketplace's catalog the scan can't find, makes the scan
+  answer no, so the client isn't asked;
+- no skill, agent or command markdown mentions those events, or holds
+  anything that could spell one without the plain word: the user's and
+  every project's skills, agents and commands, and in a plugin, every file
+  named `SKILL.md` (in any case), wherever it is, since that is the only
+  plugin file Claude Code takes a hook from, and a catalog or the plugin's
+  root can make any folder a skills one. Past 20000 folders, 64 levels
+  deep, or a second and a half of reading in all, the scan answers no, so
+  the client isn't asked. The client ignores a
+  plugin agent's hooks and refuses a plain command's, so the scan doesn't
+  read those;
 - every flag on the client's command line is one known not to touch hooks
   or plugins (`SAFE_FLAGS`), and no `CLAUDE_*` variable names a plugin,
   settings, hook, managed, policy, skill, marketplace, mods or config-dir
@@ -252,7 +324,9 @@ through PowerShell, which takes seconds), and scans at once. A hook seen
 holds for the whole start, though it is removed; every `may-elicit` scans
 again. A check waits at most 3 s, under the runtime's 5 s. The scan follows
 the Claude Code version tested; what a later one adds is covered by the
-runtime's exact-version tested list and the automated re-test.
+runtime's exact-version tested list and the automated re-test. Which of a
+plugin's files can carry a hook was checked against Claude Code 2.1.333; a
+later client that reads more could load a hook the scan doesn't see.
 `lib/client-conditions-fixtures.js` (`LOCATIONS`, `plant()`) holds one
 fixture per source, for these tests and for that re-test.
 
@@ -272,6 +346,49 @@ vectors, ids 9 and 10). Anywhere else, the unload's own notice is told
 (`<module> turned off`). A module the operator's ceiling refuses is
 unloaded with no reason, its notice saying the operator's settings don't
 allow it.
+
+## Extra certificate authorities (`extraCaCerts`)
+
+A company network that inspects TLS needs its own certificate authorities trusted. They come from ch-local's own
+setting, `extraCaCerts`: the absolute path of a PEM file, `system` (the operating system's certificate store), or
+`none` (the default). They aren't taken from the TLS variables a client or a terminal sets (1.1).
+- **The setting.** A set widens TLS trust, so it's a loosening, and it is confirmed at a terminal always, even with
+  `confirmAtTerminal` off. `ch-local settings set extraCaCerts none` is a tightening and is never refused.
+  A file is checked at the set and again at every start: a regular file on this computer (a path that names a network
+  share is refused; the rule reads the path's form, so a drive letter mapped to a share isn't caught), never a symbolic
+  link, no control or hidden characters in its path, at most 1 MiB, readable, and holding only valid X.509
+  certificates. No other user may be able to change it: on POSIX, its owner is this user or root, it has no write for
+  group or others at all (so no POSIX access ACL write grant either), and every folder above it passes the home's rule;
+  on Windows, its own ACL, read whole, is owned by this user, Administrators or SYSTEM and grants no one else a change.
+  It is read once, through the file that was checked. The operator's ceiling can forbid the setting (`"forbid":
+  ["extraCaCerts"]`). Known limits: macOS's own ACLs (`chmod +a`) don't show in the mode, and on Windows the folders
+  above the file aren't read, as for the home.
+- **The TLS variables in a client's environment.** Every ch-local process (lib/extra-ca.js, first thing in
+  `bin/ch-local.js`) drops `NODE_EXTRA_CA_CERTS`, `NODE_TLS_REJECT_UNAUTHORIZED`, `NODE_USE_SYSTEM_CA`, `SSL_CERT_FILE`,
+  `SSL_CERT_DIR`, npm's `ca`, `cafile` and `strict-ssl`, and a `NODE_OPTIONS` that switches Node's certificate store
+  (quotes inside the flag included). One that Node read when the process started has already shaped its store: on POSIX
+  the process starts itself again without it (the same process, the same standard streams); on Windows it rebuilds the
+  store from Node's bundled certificates where Node can (22.19 or later, 24.5 or later on Node 24), and otherwise
+  refuses to run, saying which variable to unset; a rebuild that fails falls back to the bundled store alone, else
+  refuses. Known limits: a client's environment can still load code into a ch-local process at its launch
+  (`NODE_OPTIONS=--require`, `OPENSSL_CONF`), as it can into any Node program it starts (not yet guarded against); npm still
+  reads the `.npmrc` under the `HOME` it is given, whose `ca` or `cafile` can't be cleared by a flag (npm runs with
+  `--strict-ssl=true`, and checks every package against the lockfile's hash); and `gh` reads its own configuration
+  folder from the environment.
+- **This process** adds the setting's trust to its own store where Node can: the file's certificates, or the
+  operating system's store. On an older Node its own downloads go without a file's certificates (status says so).
+- **Children** get the setting's trust at each start, decided for the home they're for, never through this process's
+  environment: the runtime and npm get a private copy of the file (`<home>/run/extra-ca.pem`, readable by this user
+  only; a copy that can't be written refuses the start, or the install's npm step), or `NODE_USE_SYSTEM_CA=1` for
+  `system`, which needs Node 22.19 or later (24.6 or later on Node 24) and isn't used anywhere on an older one. On
+  Windows and macOS the operating system's store includes certificates installed for the user's own account. npm runs
+  with an allowlisted environment: the runtime's keys plus its proxy, cache and offline switches. `gh` is run by its
+  full path from PATH's absolute entries, without any of these variables.
+- **A setting that can't be used** (a file, a Node too old for `system`, a ceiling that forbids it or can't be
+  trusted) means no extra certificate authorities anywhere, never a silent widening. Status says why.
+- **Status** shows what's in use. When a client's environment carried any of these variables, the names (never their
+  values) are said once per home and recorded in history, which status shows: as a client notice when a session runs
+  its own runtime, and on the session's stderr on the shared runtime, whose daemon never sees the client's environment.
 
 ## Limits
 

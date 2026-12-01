@@ -10,7 +10,7 @@
 //   ch-local add <client>                         writes that entry, and records it
 //   ch-local uninstall [--keep-data]              takes back what install and add wrote
 //   ch-local restart                              the shared runtime takes what is stored; its sessions resume
-//   ch-local upgrade [--check | --auto on|off]    installed and available versions; asks once (--check: never)
+//   ch-local upgrade [--yes | --check | --auto on|off]  installed and available versions; asks once (--check: never)
 //   ch-local session [--home <abs>]               what a client runs: the shared runtime through the shim, or its own
 //   ch-local start --stdio [options]              this session's own runtime with the installed packs
 //   ch-local add-pack <name> --from <dir>         another pack beside the installed ones
@@ -18,7 +18,7 @@
 //   ch-local add-module <dir>                     your own module, asked in your own terminal
 //   ch-local remove-module <name>                 one of your own modules; its data and key kept
 //   ch-local status                               the installed packs, their tools and missing credentials
-//   ch-local rollback [--yes]                     back to the release the last install replaced
+//   ch-local rollback                             back to the release the last install replaced
 //
 // The Node floor is checked before anything else is loaded, with plain
 // require names, so a Node far below it still gets a plain answer.
@@ -36,11 +36,11 @@ const USAGE = `usage: ch-local snippet <${CLIENT_LIST}>
        ch-local add-module <directory of your own module>
        ch-local remove-module <name>
        ch-local status
-       ch-local rollback [--yes]
+       ch-local rollback
        ch-local add <cursor|vscode|codex>
        ch-local uninstall [--keep-data]
        ch-local restart
-       ch-local upgrade [--check | --auto on|off]
+       ch-local upgrade [--yes | --check | --auto on|off]
        ch-local settings [get | set <name> <value> | reset]
        ch-local settings modules [<module>]
        ch-local settings set <module>.<setting> [<value>]
@@ -88,10 +88,9 @@ function parseCommand(argv) {
     case 'remove-pack': return one() ? {command, pack: rest[0]} : null;
     case 'add-module': return one() ? {command, dir: rest[0]} : null;
     case 'remove-module': return one() ? {command, name: rest[0]} : null;
-    case 'rollback': {
-      const a = parse(rest, {flags: ['--yes']});
-      return a == null || a.positional.length > 0 ? null : {command, yes: a.flags['--yes'] === true};
-    }
+    // (no --yes: rolling back past a security fix is confirmed where
+    // lib/confirm-rule.js says, and a rollback past none asks nothing)
+    case 'rollback': return rest.length === 0 ? {command} : null;
     case 'status': return rest.length === 0 ? {command} : null;
     case 'restart': return rest.length === 0 ? {command} : null;
     case 'add': return rest.length === 1 ? {command, client: rest[0]} : null;
@@ -137,13 +136,15 @@ function parseCommand(argv) {
       return null;
     }
     case 'upgrade': {
-      const a = parse(rest, {values: ['--auto'], flags: ['--apply-auto', '--check']});
+      const a = parse(rest, {values: ['--auto'], flags: ['--apply-auto', '--check', '--yes']});
       if (a == null || a.positional.length > 0) return null;
       // (--check is read-only: never with another mode; the medium on the
       // easy upgrades, 1)
       if (a.flags['--check'] && (a.values['--auto'] !== undefined || a.flags['--apply-auto'])) return null;
       if (a.flags['--apply-auto'] && a.values['--auto'] !== undefined) return null;
-      return {command, auto: a.values['--auto'], check: a.flags['--check'] === true, applyAuto: a.flags['--apply-auto'] === true};
+      // (--yes confirms installing a newer version: never with --check, --auto or --apply-auto)
+      if (a.flags['--yes'] && (a.flags['--check'] || a.flags['--apply-auto'] || a.values['--auto'] !== undefined)) return null;
+      return {command, auto: a.values['--auto'], check: a.flags['--check'] === true, applyAuto: a.flags['--apply-auto'] === true, yes: a.flags['--yes'] === true};
     }
     default: return null;
   }
@@ -209,8 +210,8 @@ async function main(argv, io) {
     if (command === 'snippet') return snippetCommand(p.client, io);
     if (command === 'install') {
       const code = await require('../lib/install').install({pack: p.pack, from: p.from, unreleasedPins: p.unreleasedPins}, io);
-      // asked once whether to turn automatic upgrades on (off with no
-      // terminal), and the last line, what to do next (A-firstrun d1): a
+      // the notice, once, that automatic upgrades are on by default
+      // (lib/auto-default.js), and the last line, what to do next (A-firstrun d1): a
       // first install's, never a reinstall's (the medium on the install
       // hints, 10). A reinstall at a terminal still asks for a credential
       // a module is missing, as every install does; with none, it names
@@ -229,7 +230,7 @@ async function main(argv, io) {
     if (command === 'remove-pack') return await require('../lib/packs-command').removePack({pack: p.pack}, io);
     if (command === 'add-module') return await require('../lib/own-command').addModule({dir: p.dir}, io);
     if (command === 'remove-module') return await require('../lib/own-command').removeModule({name: p.name}, io);
-    if (command === 'rollback') return await require('../lib/rollback').rollback({yes: p.yes}, io);
+    if (command === 'rollback') return await require('../lib/rollback').rollback({}, io);
     if (command === 'status') return await require('../lib/packs-command').status({}, io);
     if (command === 'restart') return await require('../lib/restart-command').restart({}, io);
     if (command === 'add') return await require('../lib/clients').add(p.client, io);
@@ -319,14 +320,18 @@ async function main(argv, io) {
       // environment (lib/auto-upgrade.js); it re-checks everything itself
       if (p.applyAuto) {
         const r = await require('../lib/auto-apply').autoApply({io});
+        // (the open sessions' line BEFORE the outcome's line: a start of an older release keeps only the last line, so it
+        // keeps the upgrade line and its way back; this release's start says the two in the passed order --
+        // lib/auto-upgrade.js, the Reviewer on #262)
+        for (const l of r.after || []) io.stdout.write(`${l}\n`);
         if (r.line != null) io.stdout.write(`${r.line}\n`);
         return 0;
       }
-      return await require('../lib/upgrade').upgrade({auto: p.auto, check: p.check}, io);
+      return await require('../lib/upgrade').upgrade({auto: p.auto, check: p.check, yes: p.yes}, io);
     }
   } catch (err) {
     // (a home that can't be placed: COUNTINGHOUSE_HOME relative, or on Windows no absolute LOCALAPPDATA: one line, exit 2)
-    if (err.code === 'HOME_RELATIVE' || err.code === 'HOME_NO_LOCALAPPDATA') { io.stderr.write(`ch-local: ${err.message}\n`); return 2; }
+    if (err.code === 'HOME_RELATIVE' || err.code === 'HOME_NO_LOCALAPPDATA' || err.code === 'HOME_ON_SHARE') { io.stderr.write(`ch-local: ${err.message}\n`); return 2; }
     throw err;
   }
   return usage();
@@ -365,7 +370,7 @@ function realIo() {
     }),
     fetch: (url, options) => globalThis.fetch(url, options),
     pid: process.pid,
-    // A terminal to ask on: rollback over a security fix asks, or needs --yes.
+    // A terminal to ask on: where lib/confirm-rule.js confirms a change.
     get interactive() { return Boolean(process.stdin.isTTY); },
     // A terminal both ways (credentials add: the prompt seen, the typing not)
     get terminal() { return Boolean(process.stdin.isTTY && process.stderr.isTTY); },
@@ -446,8 +451,15 @@ function realIo() {
       const out = output != null ? 'pipe' : 'inherit';
       const child = require('child_process').spawn(cmd, args, {stdio: control ? ['inherit', out, out, 'ipc'] : 'inherit', env, detached, windowsHide: true});
       if (output != null && control) { output.forward(child.stdout); output.forward(child.stderr); }
+      // (spawned: an 'error' after this is no failed start -- a control
+      // message sent once the channel closed (the Windows stop closes it
+      // while the runtime drains), a kill that failed: the runtime still
+      // runs, and its own exit answers; as lib/session.js takes it)
+      let spawned = false;
+      child.on('spawn', () => { spawned = true; });
       const exited = new Promise((resolve) => {
         child.on('error', (err) => {
+          if (spawned) return;
           const line = `ch-local: could not start the runtime (${err.code || err.message})\n`;
           process.stderr.write(line);
           // (a shared runtime's: in its log too)
@@ -457,13 +469,56 @@ function realIo() {
         child.on('exit', (code, signal) => resolve(code != null ? code : (signal != null ? 1 : 0)));
       });
       return {kill: (signal) => { try { child.kill(signal); } catch (err) { /* already gone */ } }, exited, pid: child.pid,
-        ...(control ? {send: (m) => child.send(m), onMessage: (fn) => child.on('message', fn)} : {})};
+        // (a send once the channel is closed answers false, never an 'error')
+        ...(control ? {send: (m) => (child.connected ? child.send(m, () => {}) : false), onMessage: (fn) => child.on('message', fn),
+          // (the control channel closed: a shared runtime takes that as its
+          // drain, then exits -- the Windows stop, lib/start.js)
+          disconnect: () => { try { if (child.connected) child.disconnect(); } catch (err) { /* already gone */ } }} : {})};
     }
   };
 }
 
+// The home whose setting decides this process's own TLS trust: the command's own --home (daemon, session, conditions,
+// start), else the environment's home rule; null when that is no home (no trust added; the command itself then refuses
+// it) -- the Reviewer's ruling on #260's round: trust follows the home the command acts on
+function trustWhere(argv, env) {
+  const {layout, isFullPath} = require('../lib/home');
+  let home;
+  if (argv[0] === 'start') {
+    const i = argv.indexOf('--home');
+    home = i >= 0 ? (argv[i + 1] == null ? null : argv[i + 1]) : undefined;
+  } else {
+    const c = parseCommand(argv);
+    if (c != null && Object.prototype.hasOwnProperty.call(c, 'home') && c.home !== undefined) home = c.home;
+    else if (argv.includes('--home')) home = null;
+  }
+  if (home === null || (home !== undefined && (typeof home !== 'string' || !isFullPath(home)))) return null;
+  try { return layout(home !== undefined ? {...env, COUNTINGHOUSE_HOME: home} : env); } catch (err) { return null; }
+}
+
 function run() {
-  main(process.argv.slice(2), realIo()).then((code) => { process.exitCode = code; }, (err) => {
+  // TLS trust from the setting extraCaCerts only, never this process's inherited environment (a client's or a
+  // terminal's): first, before any command and any TLS use (lib/extra-ca.js; 1.1). A variable
+  // Node read at launch: on POSIX this process becomes itself again without it (the same pid and stdio); on Windows,
+  // where Node can't rebuild its store, ch-local refuses to run.
+  const ca = require('../lib/extra-ca');
+  const extraCa = ca.applyAtStart(trustWhere(process.argv.slice(2), process.env));
+  if (extraCa.action === 'restart') {
+    try {
+      process.execve(process.execPath, [process.execPath, ...process.execArgv, ...process.argv.slice(1)], process.env);
+    } catch (err) {
+      process.stderr.write(`ch-local: ${ca.restartFailedLine(err.code || 'an error', extraCa.dropped)}\n`);
+      process.exitCode = 1;
+      return;
+    }
+  }
+  if (extraCa.action != null && extraCa.action.refuse != null) {
+    process.stderr.write(`ch-local: ${extraCa.action.refuse}\n`);
+    process.exitCode = 2;
+    return;
+  }
+  const io = Object.assign(realIo(), {extraCa});
+  main(process.argv.slice(2), io).then((code) => { process.exitCode = code; }, (err) => {
     process.stderr.write(`ch-local: ${err && err.message ? err.message : err}\n`);
     process.exitCode = 1;
   });
@@ -471,4 +526,4 @@ function run() {
 
 if (require.main === module) run();
 
-module.exports = {main, run, parseCommand, realIo};
+module.exports = {main, run, parseCommand, realIo, trustWhere};
