@@ -491,7 +491,8 @@ test('Windows (win-acl stubbed): a store path the batch could not answer goes to
   const me = 'S-1-5-21-1-2-3-1001';
   const mine = {owner: me, user: me, otherAces: false, rules: [{sid: me, type: 'Allow', rights: 2032127}, {sid: 'S-1-5-18', type: 'Allow', rights: 2032127}]};
   const {privateProblem} = require('../lib/win-acl');
-  store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value: made()}, {held: require('./store-helpers').FIXTURE_HELD});
+  // (with an endpoint, so all four store files are there: a plain key writes no record file)
+  store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value: made(), endpoint: {url: `${ORIGIN}/mcp/`, headers: {}, tools: ['a']}}, {held: require('./store-helpers').FIXTURE_HELD});
   const asked = [];
   const acl = {privateProblem, fileAcl: (p) => { asked.push(path.resolve(p)); return readAs(p, mine); },
     prefetch: (paths, opts) => require('../lib/win-acl').prefetch(paths, Object.assign({}, opts, {run: () => { throw new Error('the run failed'); }}))};
@@ -1057,4 +1058,78 @@ test('a line in endpoints.seen without a record is always refused; endpoints.see
   }
   assert.strictEqual(refused, 1);
   assert.ok(before.length === 3);
+});
+
+// #273 on Windows (the Reviewer, 12-01): each private file a change writes was its own PowerShell runs -- the home's
+// ACL, the folder's, the create, the read-back -- so a bind that also records an endpoint cost four times a plain one,
+// and the start-in-place leg ran past its watchdog. A change's files are made in one batch (createPrivates) and read
+// back from one prefetch, and a file whose content didn't change is not written: a bind with its endpoint, and a
+// start's narrowing, cost the runs a plain bind did
+test('Windows (win-acl stubbed): a change\'s files are made in one run and read back from one; nothing unchanged is written', () => {
+  const me = 'S-1-5-21-1-2-3-1001';
+  const mine = {owner: me, user: me, otherAces: false, rules: [{sid: me, type: 'Allow', rights: 2032127}, {sid: 'S-1-5-18', type: 'Allow', rights: 2032127}]};
+  const {privateProblem} = require('../lib/win-acl');
+  const counted = () => {
+    const runs = {n: 0, made: []};
+    const acl = {privateProblem,
+      fileAcl: (p) => { runs.n++; return fs.statSync(p).isDirectory() ? asDir(mine) : readAs(p, mine); },
+      prefetch: (paths) => { runs.n++; return (p) => (fs.statSync(p).isDirectory() ? asDir(mine) : readAs(p, mine)); },
+      makePrivateDirs: (dirs) => { runs.n++; for (const d of dirs) fs.mkdirSync(d, {recursive: true, mode: 0o700}); return dirs.map(() => asDir(mine)); },
+      createPrivate: (file, data) => { runs.n++; runs.made.push(path.basename(file)); fs.writeFileSync(file, data, {flag: 'wx', mode: 0o600}); },
+      createPrivates: (list) => { runs.n++; for (const {file, data} of list) { runs.made.push(path.basename(file)); fs.writeFileSync(file, data, {flag: 'wx', mode: 0o600}); } }};
+    return {runs, opts: {held: require('./store-helpers').FIXTURE_HELD, platform: 'win32', acl}};
+  };
+  const h = tmp('ch-cred-wincount-');
+  // (a plain bind, no endpoint: the store's one file, as before 2b)
+  const plain = counted();
+  store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value: made()}, plain.opts);
+  assert.ok(plain.runs.made.every((f) => /credentials\.json/.test(f)), `no record file for a key with no endpoint: ${plain.runs.made}`);
+  // (with an endpoint: four files, in the runs a plain bind takes)
+  const h2 = tmp('ch-cred-wincount-');
+  const full = counted();
+  store.bind(h2, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value: made(), endpoint: {url: `${ORIGIN}/mcp/`, headers: {}, tools: ['a']}}, full.opts);
+  assert.ok(full.runs.made.some((f) => /endpoints\.json/.test(f)), 'the record made');
+  // (each a PowerShell run on Windows: the store's read, the home's ACL, the folder made private and checked, the batch's
+  // one create, the one read-back prefetch -- 10 for a plain bind, and 10 with the endpoint's three files beside it)
+  assert.deepStrictEqual([plain.runs.n, full.runs.n], [10, 10], `a plain bind, and one with its endpoint`);
+  // (a start's narrowing of an old key: no more than a plain bind; the same key bound again with nothing changed writes
+  // no record file)
+  const h3 = tmp('ch-cred-wincount-');
+  const v = made();
+  store.bind(h3, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value: v}, {held: require('./store-helpers').FIXTURE_HELD});
+  const narrow = counted();
+  assert.strictEqual(store.bindEndpoint(h3, ACCESS, VAR, ORIGIN, {url: `${ORIGIN}/mcp/`, headers: {}, tools: ['a']}, {...narrow.opts, entry: {origin: ORIGIN, source: 'stored', value: v}}), true);
+  assert.strictEqual(narrow.runs.n, 8, 'a narrowing: its records only, in one batch');
+  const again = counted();
+  store.bind(h2, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value: made()}, again.opts);
+  const again2 = counted();
+  store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value: made()}, again2.opts);
+  assert.deepStrictEqual(again2.runs.made.filter((f) => /endpoints/.test(f)), [], 'a plain bind over a plain one writes no record file');
+});
+
+test('Windows (win-acl stubbed): a batch whose create fails stores nothing, and a rename that fails leaves no file of the batch behind', () => {
+  const me = 'S-1-5-21-1-2-3-1001';
+  const mine = {owner: me, user: me, otherAces: false, rules: [{sid: me, type: 'Allow', rights: 2032127}, {sid: 'S-1-5-18', type: 'Allow', rights: 2032127}]};
+  const {privateProblem} = require('../lib/win-acl');
+  const base = {privateProblem, fileAcl: (p) => (fs.statSync(p).isDirectory() ? asDir(mine) : readAs(p, mine)),
+    prefetch: () => (p) => (fs.statSync(p).isDirectory() ? asDir(mine) : readAs(p, mine)),
+    makePrivateDirs: (dirs) => { for (const d of dirs) fs.mkdirSync(d, {recursive: true, mode: 0o700}); return dirs.map(() => asDir(mine)); }};
+  const entry = () => ({origin: ORIGIN, source: 'stored', value: made(), endpoint: {url: `${ORIGIN}/mcp/`, headers: {}, tools: ['a']}});
+  const held = require('./store-helpers').FIXTURE_HELD;
+  // (the create fails: refused, nothing there)
+  const h = tmp('ch-cred-winbatch-');
+  assert.throws(() => store.bind(h, ACCESS, VAR, entry(), {held, platform: 'win32', acl: {...base, createPrivates: () => { throw new Error('file 2 of the batch was not made (IOException)'); }}}),
+    (e) => e.code === 'CREDENTIALS_WRITE' && /file 2 of the batch was not made/.test(e.message));
+  assert.deepStrictEqual(fs.readdirSync(path.join(h, 'credentials')), []);
+  // (the third rename fails: the first two are placed, the rest's temporary files removed -- the key, the commit point,
+  // never placed)
+  const h2 = tmp('ch-cred-winbatch-');
+  const realRename = fs.renameSync;
+  let n = 0;
+  fs.renameSync = (a, b) => { if (++n === 3) { const e = new Error('busy'); e.code = 'EBUSY'; throw e; } return realRename(a, b); };
+  try {
+    assert.throws(() => store.bind(h2, ACCESS, VAR, entry(), {held, platform: 'win32', acl: {...base, createPrivates: (list) => { for (const {file, data} of list) fs.writeFileSync(file, data, {flag: 'wx', mode: 0o600}); }}}),
+      (e) => e.code === 'CREDENTIALS_WRITE' && /endpoints\.json could not be written \(EBUSY\)/.test(e.message));
+  } finally { fs.renameSync = realRename; }
+  assert.deepStrictEqual(fs.readdirSync(path.join(h2, 'credentials')).sort(), ['endpoints.key', 'endpoints.seen']);
 });
