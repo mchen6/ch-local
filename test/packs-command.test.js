@@ -463,3 +463,24 @@ test('status with nothing installed, as Windows prints it: the npx line names a 
   assert.strictEqual(await status({}, io), 1);
   assert.match(io.out, new RegExp(`nothing is installed; run \`npx @countinghouse/ch-local install --pack <name>\` \\(with COUNTINGHOUSE_HOME set to "${h.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')}"\\)`));
 });
+
+// 2b: a key narrowed at a start to the tools its module declares is said, with when (business's words), while the
+// binding is still that one
+test('status says a key narrowed to the tools its module declares, with when, while it is still bound so', async () => {
+  const {appendHistory} = require('../lib/history');
+  const s = await installed();
+  const where = layout({COUNTINGHOUSE_HOME: s.home});
+  const ACCESS = '@countinghouse/ch-access-github';
+  const GH = 'https://api.githubcopilot.com';
+  const tools = ['actions_list', 'get_job_logs', 'list_commits'];
+  const bindWith = (endpoint) => require('../lib/credential-store').bind(s.home, ACCESS, 'GITHUB_TOKEN', {origin: GH, source: 'stored', value: 'test-stored-value-1', ...(endpoint != null ? {endpoint} : {})}, {held: require('./store-helpers').FIXTURE_HELD});
+  bindWith({url: `${GH}/mcp/`, headers: {}, tools});
+  appendHistory(where, {change: 'key narrowed', module: ACCESS, variable: 'GITHUB_TOKEN', origin: GH, tools}, {now: Date.parse('2026-11-21T10:00:00Z')});
+  const said = async () => { const io = s.io({TZ: 'UTC'}); assert.strictEqual(await status({}, io), 0, io.err); return io.out; };
+  assert.ok((await said()).includes(`\nch-access-github's key (GITHUB_TOKEN for ${GH}) is now used only for the tools it declares: actions_list, get_job_logs and list_commits (narrowed 2026-11-21T10:00:00+00:00)\n`));
+  // (added again since, for other tools, or with no endpoint: not said)
+  bindWith({url: `${GH}/mcp/`, headers: {}, tools: ['actions_list']});
+  assert.doesNotMatch(await said(), /is now used only for the tools/);
+  bindWith(null);
+  assert.doesNotMatch(await said(), /is now used only for the tools/);
+});

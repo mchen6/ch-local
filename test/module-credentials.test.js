@@ -317,9 +317,38 @@ test('forStart: the endpoint a key was given for in the file; an old binding nar
   const s = await mc.forStart(where, record(), {env: {PATH: '/bin'}, ghToken: async () => assert.fail('no gh binding')});
   assert.deepStrictEqual(s.file.modules[ACCESS], {[GH]: {[VAR]: {slot: 'COUNTINGHOUSE_CREDENTIAL_1', ...declaredEp}}});
   assert.deepStrictEqual(s.narrowed, [{module: ACCESS, variable: VAR, origin: GH, endpoint: declaredEp}]);
-  // (bound already: the store's endpoint, whatever is declared now, and nothing narrowed)
-  bind(h, ACCESS, VAR, {...stored(GH, 'test-value-access'), endpoint: {...declaredEp, tools: ['list_commits']}});
+  // (bound already, for more tools than declared now: the store's endpoint goes in the file, and nothing is narrowed)
+  const wide = ['actions_list', 'get_job_logs', 'list_commits'];
+  bind(h, ACCESS, VAR, {...stored(GH, 'test-value-access'), endpoint: {...declaredEp, tools: wide}});
   const t = await mc.forStart(where, record(), {env: {PATH: '/bin'}, ghToken: async () => assert.fail('no gh binding')});
-  assert.deepStrictEqual(t.file.modules[ACCESS][GH][VAR], {slot: 'COUNTINGHOUSE_CREDENTIAL_1', ...declaredEp, tools: ['list_commits']});
+  assert.deepStrictEqual(t.file.modules[ACCESS][GH][VAR], {slot: 'COUNTINGHOUSE_CREDENTIAL_1', ...declaredEp, tools: wide});
   assert.deepStrictEqual(t.narrowed, []);
+  // (bound for fewer tools than declared now: no key and not in the file, until it is added again)
+  bind(h, ACCESS, VAR, {...stored(GH, 'test-value-access'), endpoint: {...declaredEp, tools: ['list_commits']}});
+  const u = await mc.forStart(where, record(), {env: {PATH: '/bin'}, ghToken: async () => assert.fail('no gh binding')});
+  assert.strictEqual(u.states.get(ACCESS).state, 'tools-changed');
+  assert.strictEqual(u.file.modules[ACCESS], undefined);
+});
+
+// 2b: a key bound to an endpoint, and a version that declares another one or wider tools: no key and not loaded, said
+// as the runtime refuses it (business's words), until it is added again; the same or narrower is ok
+test('stateOf: a key bound to an endpoint and tools gets no key for another endpoint or for tools outside them', () => {
+  const {where} = homeOn020();
+  const EP = {url: `${GH}/mcp/`, headers: {'X-MCP-Readonly': 'true'}, tools: ['actions_list', 'list_commits']};
+  const read = {problem: null, bindings: new Map([[ACCESS, new Map([['GITHUB_TOKEN', {origin: GH, source: 'stored', value: 'test-v2-value-1', endpoint: EP}]])]])};
+  const decl = (endpoint) => ({variable: 'GITHUB_TOKEN', origin: GH, remote: 'github', endpoint});
+  const st = (endpoint) => mc.stateOf(ACCESS, decl(endpoint), read, null, where);
+  assert.strictEqual(st({...EP, tools: ['list_commits']}).state, 'ok', 'narrower');
+  assert.strictEqual(st({...EP, headers: {'x-mcp-readonly': 'true'}}).state, 'ok', 'a header name\'s case is no change');
+  const wider = st({...EP, tools: ['actions_list', 'create_issue']});
+  assert.strictEqual(wider.state, 'tools-changed');
+  assert.match(wider.reason, /^it asks to use its credential GITHUB_TOKEN for tools you haven't allowed \(create_issue\)\. It gets no key, and is not loaded, until you run `[^`]*credentials add ch-access-github` again$/);
+  assert.match(st({...EP, tools: null}).reason, /for every tool on its remote, which you haven't allowed\./);
+  const moved = st({...EP, url: `${GH}/other/?k=1`, headers: {}});
+  assert.strictEqual(moved.state, 'endpoint-changed');
+  assert.match(moved.reason, /^it asks to send its credential GITHUB_TOKEN to https:\/\/api\.githubcopilot\.com differently from what you allowed \(the path is now \/other\/; the header X-MCP-Readonly is no longer sent\)\. It gets no key/);
+  assert.ok(!moved.reason.includes('k=1'), 'a query is never shown');
+  // (a key bound before endpoints were: narrowed at the next start, ok here)
+  read.bindings.get(ACCESS).get('GITHUB_TOKEN').endpoint = undefined;
+  assert.strictEqual(st({...EP, tools: null}).state, 'ok');
 });

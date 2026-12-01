@@ -54,9 +54,13 @@ const everything = (h, f) => {
   const history = fs.existsSync(path.join(h, 'history.jsonl')) ? fs.readFileSync(path.join(h, 'history.jsonl'), 'utf8') : '';
   return `${f.out}\n${f.err}\n${history}\n${(f.prompts || []).join('\n')}`;
 };
-const bound = (h, m = ACCESS) => {
+// (the binding without the endpoint an add records with it: the endpoint is pinned in its own test, 2b)
+const bound = (h, m = ACCESS, {endpoint = false} = {}) => {
   const vars = store.readStore(h).modules.get(m);
-  return vars != null ? vars.get(VAR) || null : null;
+  const b = vars != null ? vars.get(VAR) || null : null;
+  if (b == null || endpoint) return b;
+  const {endpoint: ep, ...rest} = b;
+  return rest;
 };
 const historyOf = (h) => (fs.existsSync(path.join(h, 'history.jsonl')) ? fs.readFileSync(path.join(h, 'history.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
 
@@ -68,6 +72,7 @@ test('add at a terminal: shown where it goes before asking; stored for that modu
   assert.match(f.err, /^ch-access-github 1\.0\.0 declares one credential:\n {2}COUNTINGHOUSE_GITHUB_TOKEN, sent to https:\/\/api\.githubcopilot\.com \(its remote "github"\)\n/);
   assert.match(f.prompts[0], /^COUNTINGHOUSE_GITHUB_TOKEN for ch-access-github \(input hidden\): $/);
   assert.deepStrictEqual(bound(h), {origin: ORIGIN, source: 'stored', value});
+  assert.deepStrictEqual(bound(h, ACCESS, {endpoint: true}).endpoint, {url: `${ORIGIN}/mcp/`, headers: {}, tools: null}, 'with the endpoint it was given for: no tools declared, every tool');
   assert.strictEqual(fs.statSync(path.join(h, 'credentials')).mode & 0o777, 0o700);
   assert.strictEqual(fs.statSync(path.join(h, 'credentials', 'credentials.json')).mode & 0o777, 0o600);
   assert.strictEqual(JSON.parse(fs.readFileSync(path.join(h, 'credentials', 'credentials.json'), 'utf8')).v, 2);
@@ -229,7 +234,7 @@ test('a version 1 store is read in place as a binding for its recorded module, t
   const rotated = made();
   assert.strictEqual(await credentials({action: 'add', name: 'ch-access-github', to: ORIGIN}, io(h, {terminal: false, stdin: rotated})), 0);
   const doc = JSON.parse(fs.readFileSync(path.join(h, 'credentials', 'credentials.json'), 'utf8'));
-  assert.deepStrictEqual(doc, {v: 2, modules: {[ACCESS]: {[VAR]: {origin: ORIGIN, source: 'stored', value: rotated}}}});
+  assert.deepStrictEqual(doc, {v: 2, modules: {[ACCESS]: {[VAR]: {origin: ORIGIN, source: 'stored', value: rotated, endpoint: {url: `${ORIGIN}/mcp/`, headers: {}, tools: null}}}}});
 });
 
 test('a credentials directory or file that fails a check is refused, said with the fix, never repaired, and nothing is written through or beside it', POSIX, async () => {
@@ -749,5 +754,5 @@ test('add: the consent names the tools the module declares, and the binding reco
   const f = io(h, {typed: value});
   assert.strictEqual(await credentials({action: 'add', name: 'ch-access-github'}, f), 0, f.err);
   assert.match(f.err, /^ch-access-github 1\.0\.0 declares one credential:\n {2}COUNTINGHOUSE_GITHUB_TOKEN, sent to https:\/\/api\.githubcopilot\.com \(its remote "github"\), to call only actions_list, get_job_logs and list_commits\n/);
-  assert.deepStrictEqual(bound(h), {origin: ORIGIN, source: 'stored', value, endpoint: {url: `${ORIGIN}/mcp/`, headers: {'X-MCP-Readonly': 'true'}, tools}});
+  assert.deepStrictEqual(bound(h, ACCESS, {endpoint: true}), {origin: ORIGIN, source: 'stored', value, endpoint: {url: `${ORIGIN}/mcp/`, headers: {'X-MCP-Readonly': 'true'}, tools}});
 });
