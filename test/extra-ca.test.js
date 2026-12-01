@@ -127,7 +127,7 @@ test('the restart, for real: a fetching command started with NODE_EXTRA_CA_CERTS
 
 // (a command that makes no TLS call of its own: the variables dropped, nothing else -- no restart, no refusal where Node
 // can't rebuild its store, no setting read -- and its io.fetch refuses to run)
-test('a command that makes no TLS call of its own: started with NODE_EXTRA_CA_CERTS, it runs once, never restarted', {skip: !POSIX}, () => {
+test('a command that makes no TLS call of its own: started with NODE_EXTRA_CA_CERTS, it runs once, never restarted', {skip: !POSIX || typeof process.execve !== 'function'}, () => {
   const dir = tmp('ch-extraca-once-');
   const probe = path.join(dir, 'probe.js');
   fs.writeFileSync(probe, `require('fs').appendFileSync(${JSON.stringify(path.join(dir, 'seen'))}, process.pid + '\\n');`);

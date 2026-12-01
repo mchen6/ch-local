@@ -63,11 +63,6 @@ function parse(argv, {flags = [], values = []}) {
   return out;
 }
 
-// argv -> {command, ...its arguments} | null (a usage error). The command
-// line's syntax alone, the one place it is decided: main dispatches on what
-// this returns, and the hints' pin (test/command-line.test.js) parses every
-// printed command with it. Checks that read the disk (an absolute --home, a
-// directory) stay with the command.
 // The commands that make TLS calls in their own process (through io.fetch, the one seam: test/fetch-seam.test.js):
 // install (the release, the shim) and upgrade (the check, the release, the shim; --apply-auto, start's background
 // check, is this command in a child). Only these take the full TLS-trust start (lib/extra-ca.js applyAtStart: a
@@ -75,6 +70,11 @@ function parse(argv, {flags = [], values = []}) {
 // command drops the variables and nothing more (dropAtStart), and its io.fetch refuses to run (main). The runtime and
 // npm are children, given the setting's trust at each spawn (childEnv).
 const FETCHES = new Set(['install', 'upgrade']);
+// argv -> {command, ...its arguments} | null (a usage error). The command
+// line's syntax alone, the one place it is decided: main dispatches on what
+// this returns, and the hints' pin (test/command-line.test.js) parses every
+// printed command with it. Checks that read the disk (an absolute --home, a
+// directory) stay with the command.
 const ON_HOME = new Set(['add-pack', 'remove-pack', 'add-module', 'remove-module', 'rollback', 'status', 'add', 'credentials', 'uninstall', 'settings', 'upgrade', 'restart']);
 function parseCommand(argv) {
   const [command, ...rest] = argv;
@@ -184,7 +184,7 @@ function snippetCommand(client, io) {
 async function main(argv, io) {
   // (a command outside FETCHES never makes a TLS call: its store may be one the environment shaped at launch)
   if (argv.length > 0 && !FETCHES.has(argv[0])) {
-    const command = String(argv[0]).slice(0, 40);
+    const command = String(argv[0]).replace(/[^a-z-]/g, '').slice(0, 40) || 'this';
     io.fetch = async () => { throw new Error(`the ${command} command makes no TLS call of its own; this one was refused (a bug)`); };
   }
   if (!check(io.version).ok) {
@@ -490,8 +490,8 @@ function realIo() {
   };
 }
 
-// The home whose setting decides this process's own TLS trust: the command's own --home (daemon, session, conditions,
-// start), else the environment's home rule; null when that is no home (no trust added; the command itself then refuses
+// The home whose setting decides a fetching command's own TLS trust (FETCHES: only they take it): the command's own
+// --home (as daemon, session, conditions and start would give it, should one of them fetch), else the environment's home rule; null when that is no home (no trust added; the command itself then refuses
 // it) -- the Reviewer's ruling on #260's round: trust follows the home the command acts on
 function trustWhere(argv, env) {
   const {layout, isFullPath} = require('../lib/home');
