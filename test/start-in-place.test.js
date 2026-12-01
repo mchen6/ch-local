@@ -705,7 +705,9 @@ function moduleMessageProblem(m) {
     if (!isObj(m.credentials)) return 'credentials';
     for (const [n, e] of Object.entries(m.credentials)) {
       // (a binding: its slot, or {slot, url, headers, tools} naming one)
-      const slotOf = (b) => (typeof b === 'string' ? b : (isObj(b) && typeof b.slot === 'string' ? b.slot : ''));
+      const shaped = (b) => isObj(b) && JSON.stringify(Object.keys(b).sort()) === '["headers","slot","tools","url"]' && typeof b.url === 'string'
+        && isObj(b.headers) && (b.tools === null || (Array.isArray(b.tools) && b.tools.length > 0));
+      const slotOf = (b) => (typeof b === 'string' ? b : (shaped(b) && typeof b.slot === 'string' ? b.slot : ''));
       if (!(n in m.dirs) || !isObj(e) || !Object.values(e).every((v) => isObj(v) && Object.values(v).every((b) => new RegExp(MODULE_V.slotPattern).test(slotOf(b))))) return 'credentials';
     }
   }
