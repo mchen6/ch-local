@@ -323,16 +323,18 @@ test('in-process trust follows the command\'s own home (--home), never the envir
   const a = tmp('ch-extraca-a-');
   const b = tmp('ch-extraca-b-');
   const env = {COUNTINGHOUSE_HOME: a};
-  for (const argv of [['daemon', '--home', b], ['session', '--home', b], ['conditions', '--for', '1', '--home', b], ['start', '--stdio', '--home', b]]) {
+  for (const argv of [['daemon', '--home', b], ['session', '--home', b], ['conditions', '--for', '1', '--home', b]]) {
     assert.strictEqual(trustWhere(argv, env).home, b, argv.join(' '));
   }
+  // (start's home by the kernel's real path, as start takes it: macOS's /var is a link, Windows may spell a short name)
+  assert.strictEqual(trustWhere(['start', '--stdio', '--home', b], env).home, fs.realpathSync.native(b), 'start --stdio --home');
   assert.strictEqual(trustWhere(['session'], env).home, a, 'no --home: the environment\'s home rule');
   assert.strictEqual(trustWhere(['status'], env).home, a);
   assert.strictEqual(trustWhere(['start', '--home', b], env), null, 'no start without --stdio: no trust added');
   assert.strictEqual(trustWhere(['daemon', '--home'], env), null, 'a --home with no value');
   // (start's home read as start reads it: its own options only, up to the first pass-through flag; a --home after one is
   // the runtime's, never the home whose trust this process takes)
-  assert.strictEqual(trustWhere(['start', '--stdio', '--own-runtime', '--home', b], env).home, b, 'after the hand-over\'s own option');
+  assert.strictEqual(trustWhere(['start', '--stdio', '--own-runtime', '--home', b], env).home, fs.realpathSync.native(b), 'after the hand-over\'s own option');
   assert.strictEqual(trustWhere(['start', '--stdio', '--requestTimeout', '30s', '--home', b], env).home, a, 'a pass-through --home is not start\'s');
   assert.strictEqual(trustWhere(['start', '--stdio', '--home', 'relative/h'], env), null, 'start would refuse it: no trust added');
   assert.strictEqual(trustWhere(['start', '--stdio', '--own-runtime-why', 'x', '--home', b], env), null, 'start would refuse it (no --own-runtime before): no trust added');
