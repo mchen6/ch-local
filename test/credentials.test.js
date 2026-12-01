@@ -62,8 +62,13 @@ const bound = (h, m = ACCESS, {endpoint = false} = {}) => {
   const {endpoint: ep, ...rest} = b;
   return rest;
 };
-// an endpoint record's key: the stored value's sha256, never the value
-const keyOf = (value) => `sha256:${require('node:crypto').createHash('sha256').update(value).digest('hex')}`;
+// an endpoint record's key: the value's HMAC under the home's own secret (endpoints.key), with that secret's
+// generation; never the value, nor a bare hash of it
+const keyOf = (value, h) => {
+  const secret = Buffer.from(fs.readFileSync(store.paths(h).keyFile, 'utf8').trim(), 'hex');
+  const gen = require('node:crypto').createHash('sha256').update(secret).digest('hex').slice(0, 16);
+  return `${gen}:${require('node:crypto').createHmac('sha256', secret).update(value).digest('hex')}`;
+};
 const historyOf = (h) => (fs.existsSync(path.join(h, 'history.jsonl')) ? fs.readFileSync(path.join(h, 'history.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
 
 test('add at a terminal: shown where it goes before asking; stored for that module, 0700 and 0600, the value shown nowhere; list shows no value; remove takes it away', POSIX, async () => {
@@ -237,7 +242,7 @@ test('a version 1 store is read in place as a binding for its recorded module, t
   assert.strictEqual(await credentials({action: 'add', name: 'ch-access-github', to: ORIGIN}, io(h, {terminal: false, stdin: rotated})), 0);
   const doc = JSON.parse(fs.readFileSync(path.join(h, 'credentials', 'credentials.json'), 'utf8'));
   assert.deepStrictEqual(doc, {v: 2, modules: {[ACCESS]: {[VAR]: {origin: ORIGIN, source: 'stored', value: rotated}}}});
-  assert.deepStrictEqual(JSON.parse(fs.readFileSync(store.paths(h).endpoints, 'utf8')).modules[ACCESS][VAR], {origin: ORIGIN, key: keyOf(rotated), url: `${ORIGIN}/mcp/`, headers: {}, tools: null}, 'the endpoint beside it, for that key');
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(store.paths(h).endpoints, 'utf8')).modules[ACCESS][VAR], {origin: ORIGIN, key: keyOf(rotated, h), url: `${ORIGIN}/mcp/`, headers: {}, tools: null}, 'the endpoint beside it, for that key');
 });
 
 test('a credentials directory or file that fails a check is refused, said with the fix, never repaired, and nothing is written through or beside it', POSIX, async () => {
@@ -253,7 +258,7 @@ test('a credentials directory or file that fails a check is refused, said with t
   assert.match(loose.err, /Nothing was changed\./);
   assert.strictEqual(fs.statSync(dir).mode & 0o777, 0o755, 'not repaired');
   assert.strictEqual(fs.readFileSync(file, 'utf8'), before);
-  assert.deepStrictEqual(fs.readdirSync(dir).sort(), ['credentials.json', 'endpoints.json'], 'nothing written beside them (the first add\'s two files)');
+  assert.deepStrictEqual(fs.readdirSync(dir).sort(), ['credentials.json', 'endpoints.json', 'endpoints.key', 'endpoints.seen'], 'nothing written beside them (the first add\'s files)');
   assert.notStrictEqual(await credentials({action: 'remove', name: 'ch-access-github'}, io(h)), 0, 'remove refuses too');
   assert.throws(() => store.readStore(h), /open to others/);
   fs.chmodSync(dir, 0o700);
@@ -398,7 +403,7 @@ test('Windows (win-acl stubbed): reading the store asks the folder\'s and the fi
   const good = reading(mine);
   const got = store.readStore(h, {platform: 'win32', acl: good.acl});
   // (with endpoints.json beside it, in the same batch: one run for the store's read -- 2b)
-  assert.deepStrictEqual(good.seen.prefetched, [[path.resolve(dir), path.resolve(file), path.resolve(dir, 'endpoints.json')]]);
+  assert.deepStrictEqual(good.seen.prefetched, [[path.resolve(dir), path.resolve(file), path.resolve(dir, 'endpoints.json'), path.resolve(dir, 'endpoints.seen'), path.resolve(dir, 'endpoints.key')]]);
   assert.strictEqual(good.seen.single, 0, 'no single read');
   assert.ok(got != null && got.modules != null && got.modules.size === 1, JSON.stringify(got && [...(got.modules || [])]));
   // (a file another user can reach: refused as before, from the prefetched ACL)
@@ -423,7 +428,7 @@ test('Windows (win-acl stubbed): a store path the batch could not answer goes to
   const got = store.readStore(h, {platform: 'win32', acl});
   assert.ok(got.modules.size === 1);
   // (the folder checked for each of the store's two files: the keys', then the endpoints' -- 2b)
-  assert.deepStrictEqual(asked, [path.resolve(h, 'credentials'), path.resolve(h, 'credentials', 'credentials.json'), path.resolve(h, 'credentials'), path.resolve(h, 'credentials', 'endpoints.json')]);
+  assert.deepStrictEqual(asked, ['credentials.json', 'endpoints.json', 'endpoints.seen', 'endpoints.key'].flatMap((n) => [path.resolve(h, 'credentials'), path.resolve(h, 'credentials', n)]));
 });
 
 test('Windows (win-acl stubbed): a directory or file whose DACL fails is refused with icacls to fix it; a new directory is made private', () => {
@@ -743,10 +748,11 @@ test('the store keeps a binding\'s endpoint in endpoints.json beside the keys, b
   assert.strictEqual(require('node:crypto').createHash('sha256').update(fs.readFileSync(frozen)).digest('hex'), '0c81dfcdf28bfe561ad0b86f89c985cd468f575d2e886696dfeeedfaa39cfeb6', 'the frozen parser is 1.0.1\'s');
   assert.deepStrictEqual(require(frozen).parse(fs.readFileSync(file, 'utf8'), file).modules.get(ACCESS).get(VAR), {origin: ORIGIN, source: 'stored', value});
   assert.strictEqual(fs.statSync(endpoints).mode & 0o777, 0o600);
-  assert.deepStrictEqual(JSON.parse(fs.readFileSync(endpoints, 'utf8')), {v: 1, modules: {[ACCESS]: {[VAR]: {origin: ORIGIN, key: keyOf(value), ...endpoint, tools: null}}}}, 'for that key, by its digest: never the value');
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(endpoints, 'utf8')), {v: 1, modules: {[ACCESS]: {[VAR]: {origin: ORIGIN, key: keyOf(value, h), ...endpoint, tools: null}}}}, 'for that key, by its HMAC: never the value');
+  assert.ok(!fs.readFileSync(store.paths(h).seen, 'utf8').includes(require('node:crypto').createHash('sha256').update(value).digest('hex')), 'no bare hash of the key anywhere');
   assert.ok(!fs.readFileSync(endpoints, 'utf8').includes(value), 'the value nowhere in it');
   // (what the runtime takes, no more and no less: no cap it lacks; names once without case; no control characters)
-  const many = Object.fromEntries(Array.from({length: 40}, (_, i) => [`X-H${i}`, 'v'.repeat(2000)]));
+  const many = Object.fromEntries(Array.from({length: 32}, (_, i) => [`X-H${i}`, 'v'.repeat(1024)]));
   assert.doesNotThrow(() => store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'gh', endpoint: {...endpoint, headers: many}}, {held}));
   for (const bad of [{...endpoint, url: 'https://other.invalid/mcp/'}, {...endpoint, url: 'not a url'}, {...endpoint, headers: {A: 1}}, {...endpoint, headers: {'bad name': 'v'}},
     {...endpoint, headers: {'X-A': '1', 'x-a': '2'}}, {...endpoint, headers: {A: 'line\u0001'}},
@@ -758,38 +764,60 @@ test('the store keeps a binding\'s endpoint in endpoints.json beside the keys, b
   assert.deepStrictEqual(JSON.parse(fs.readFileSync(endpoints, 'utf8')).modules, {});
 });
 
-test('endpoints.json: none is no endpoint recorded; one that can\'t be used gives each key nothing and refuses an add, never a fresh binding', POSIX, () => {
-  const h = tmp('ch-cred-endpoints-bad-');
+test('the records: a key that had one never loses it to a missing file (moved, replaced, a lost secret); one that never had one is narrowed; an add rebuilds them', POSIX, () => {
+  const h = tmp('ch-cred-records-');
   const held = require('./store-helpers').FIXTURE_HELD;
-  const value = made();
   const endpoint = {url: `${ORIGIN}/mcp/`, headers: {}, tools: ['actions_list']};
-  store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value, endpoint}, {held});
-  const {endpoints} = store.paths(h);
-  // (no file: none recorded, the key as before 2b)
-  fs.rmSync(endpoints);
-  assert.deepStrictEqual(store.readStore(h).modules.get(ACCESS).get(VAR), {origin: ORIGIN, source: 'stored', value});
-  // (an entry for another origin: ignored, as the key was bound again since)
-  fs.writeFileSync(endpoints, JSON.stringify({v: 1, modules: {[ACCESS]: {[VAR]: {origin: 'https://other.invalid', ...endpoint, url: 'https://other.invalid/mcp/'}}}}), {mode: 0o600});
-  assert.strictEqual(store.readStore(h).modules.get(ACCESS).get(VAR).endpoint, undefined);
-  // (broken: not JSON, another shape, an entry against the rules, not private -- the key's use refused, the file named)
-  for (const [text, mode] of [['{', 0o600], [JSON.stringify({v: 2, modules: {}}), 0o600],
-    [JSON.stringify({v: 1, modules: {[ACCESS]: {[VAR]: {origin: ORIGIN, ...endpoint, tools: 'x'}}}}), 0o600], [JSON.stringify({v: 1, modules: {}}), 0o644]]) {
-    fs.writeFileSync(endpoints, text, {mode});
-    fs.chmodSync(endpoints, mode);
-    const b = store.readStore(h).modules.get(ACCESS).get(VAR);
-    assert.ok(typeof b.endpointBad === 'string' && b.endpoint === undefined, text);
-    const mc = require('../lib/module-credentials');
-    const st = mc.stateOf(ACCESS, {variable: VAR, origin: ORIGIN, remote: 'github', endpoint: {...endpoint, tools: ['actions_list', 'create_issue']}},
-      {problem: null, bindings: new Map([[ACCESS, new Map([[VAR, b]])]])}, null, {home: h, launcher: null});
-    assert.strictEqual(st.state, 'endpoint-problem', text);
+  const OTHER = '@t/other';
+  store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value: made(), endpoint}, {held});
+  store.bind(h, OTHER, VAR, {origin: ORIGIN, source: 'stored', value: made(), endpoint}, {held});
+  const {endpoints, seen, keyFile} = store.paths(h);
+  const of = (m) => store.readStore(h).modules.get(m).get(VAR);
+  // (endpoints.json moved aside: every key that had a record is refused, never narrowed afresh -- the Reviewer's ruling)
+  fs.renameSync(endpoints, `${endpoints}.aside`);
+  for (const m of [ACCESS, OTHER]) assert.match(String(of(m).endpointBad), /its recorded endpoint is gone/, m);
+  // (an add rebuilds the record for that key; the other stays refused until it is added too)
+  store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value: made(), endpoint}, {held});
+  assert.ok(of(ACCESS).endpoint != null && of(ACCESS).endpointBad == null);
+  assert.match(String(of(OTHER).endpointBad), /its recorded endpoint is gone/);
+  // (endpoints.key gone while records remain: every key refused -- a lost secret is never "never recorded"; an add
+  // makes a new one, under which only that key is recorded)
+  fs.rmSync(keyFile);
+  for (const m of [ACCESS, OTHER]) assert.match(String(of(m).endpointBad), /endpoints\.key is gone/, m);
+  store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value: made(), endpoint}, {held});
+  assert.ok(of(ACCESS).endpoint != null);
+  assert.match(String(of(OTHER).endpointBad), /its recorded endpoint is gone/, 'its record named the lost secret');
+  // (endpoints.seen or endpoints.json broken: every key refused; an add rebuilds them, the other still refused)
+  for (const [file, text] of [[seen, '{'], [endpoints, '{'], [endpoints, JSON.stringify({v: 2, modules: {}})]]) {
+    fs.writeFileSync(file, text);
+    for (const m of [ACCESS, OTHER]) assert.match(String(of(m).endpointBad), /can't be used/, `${path.basename(file)} ${text}`);
+    store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value: made(), endpoint}, {held});
+    assert.ok(of(ACCESS).endpoint != null, `${path.basename(file)} rebuilt`);
+    assert.ok(of(OTHER).endpointBad != null, `${path.basename(file)}: the other never narrowed afresh`);
   }
-  // (the whole file broken: an add is refused and nothing is written; the other keys' records stay as they are)
-  fs.writeFileSync(endpoints, '{');
-  fs.chmodSync(endpoints, 0o600);
-  const before = fs.readFileSync(store.paths(h).file, 'utf8');
-  assert.throws(() => store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value: made(), endpoint}, {held}), /endpoints\.json can't be used \(not JSON\); move it aside/);
-  assert.strictEqual(fs.readFileSync(store.paths(h).file, 'utf8'), before);
-  assert.strictEqual(fs.readFileSync(endpoints, 'utf8'), '{');
+  // (an entry that isn't a record: that key refused)
+  const doc = JSON.parse(fs.readFileSync(endpoints, 'utf8'));
+  doc.modules[ACCESS][VAR].tools = 'x';
+  fs.writeFileSync(endpoints, JSON.stringify(doc));
+  assert.match(String(of(ACCESS).endpointBad), /its recorded endpoint has tools/);
+  // (a key that never had one -- from before 2b, or added by an earlier ch-local: none, so narrowed once at a start)
+  const h2 = tmp('ch-cred-records-old-');
+  store.bind(h2, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value: made()}, {held});
+  const b2 = store.readStore(h2).modules.get(ACCESS).get(VAR);
+  assert.ok(b2.endpoint == null && b2.endpointBad == null, 'never recorded: narrowed at a start');
+  // (another key since, under this secret, added by an earlier ch-local (credentials.json alone): narrowed once)
+  const v3 = made();
+  const keys = JSON.parse(fs.readFileSync(store.paths(h).file, 'utf8'));
+  keys.modules[ACCESS][VAR].value = v3;
+  fs.writeFileSync(store.paths(h).file, JSON.stringify(keys));
+  store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value: made(), endpoint}, {held});
+  const raw = JSON.parse(fs.readFileSync(store.paths(h).file, 'utf8'));
+  raw.modules[ACCESS][VAR].value = v3;
+  fs.writeFileSync(store.paths(h).file, JSON.stringify(raw));
+  const ends = JSON.parse(fs.readFileSync(endpoints, 'utf8'));
+  delete ends.modules[ACCESS];
+  fs.writeFileSync(endpoints, JSON.stringify(ends));
+  assert.ok(of(ACCESS).endpointBad == null && of(ACCESS).endpoint == null, 'another key under this secret: never recorded, narrowed');
 });
 
 // 2b: the key is given for the endpoint the module declares: the consent names its tools, and the binding records the
@@ -811,12 +839,19 @@ test('a change that stops between the keys\' file and the endpoints\': never a k
   const h = tmp('ch-cred-between-');
   const held = require('./store-helpers').FIXTURE_HELD;
   const wide = {url: `${ORIGIN}/mcp/`, headers: {}, tools: ['a', 'b', 'c']};
-  store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value: made(), endpoint: wide}, {held});
-  // (a lock check that fails at the third call: the first file is written whole, the second never)
+  const v1 = made();
+  store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value: v1, endpoint: wide}, {held});
+  // (a lock check that fails at the Nth call: each file before it written whole, the rest never -- at every point the
+  // key on disk has its own record, or none it can use: never another key's)
   const stopsAt = (n) => { let calls = 0; return store.testOnlyHeld(() => { calls += 1; if (calls === n) throw new Error('stopped'); }); };
-  assert.throws(() => store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value: made(), endpoint: {...wide, tools: ['a']}}, {held: stopsAt(3)}));
-  const b = store.readStore(h).modules.get(ACCESS).get(VAR);
-  assert.ok(b.endpoint == null && typeof b.endpointBad === 'string', `no key under another's record: ${JSON.stringify({endpoint: b.endpoint, bad: b.endpointBad})}`);
+  for (const n of [1, 2, 3, 4, 5]) {
+    const v2 = made();
+    assert.throws(() => store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value: v2, endpoint: {...wide, tools: ['a']}}, {held: stopsAt(n)}), String(n));
+    const b = store.readStore(h).modules.get(ACCESS).get(VAR);
+    const want = b.value === v2 ? ['a'] : ['a', 'b', 'c'];
+    assert.ok(b.endpointBad != null || (b.endpoint != null && JSON.stringify(b.endpoint.tools) === JSON.stringify(want)), `stopped at ${n}: ${JSON.stringify({tools: b.endpoint && b.endpoint.tools, bad: b.endpointBad, isNew: b.value === v2})}`);
+    store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value: v1, endpoint: wide}, {held});
+  }
   // (a remove that stops between them: the key gone, or still with its record -- never with none)
   store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value: made(), endpoint: wide}, {held});
   assert.throws(() => store.unbind(h, ACCESS, {held: stopsAt(3)}));
@@ -832,19 +867,80 @@ test('a change that stops between the keys\' file and the endpoints\': never a k
 
 // business on 2b: an endpoints.json others can change may already have been widened -- no chmod offered then, only
 // moving it aside; one others can merely read may be made private; the claim says what a start does next, whole
-test('endpoints.json others can change is moved aside, never chmod; one others can read may be made private', POSIX, () => {
+test('a record file others can change is never offered as made private; one others can read may be; adding the key again rewrites it', POSIX, () => {
   const h = tmp('ch-cred-endpoints-mode-');
   const held = require('./store-helpers').FIXTURE_HELD;
   store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value: made(), endpoint: {url: `${ORIGIN}/mcp/`, headers: {}, tools: ['a']}}, {held});
-  const {endpoints} = store.paths(h);
-  const next = 'move it aside, and the next start records each key\'s endpoint again, narrowed to the tools its module declares (a module that declares none keeps its key for every tool, as before)';
-  fs.chmodSync(endpoints, 0o664);
-  const w = store.readStore(h).modules.get(ACCESS).get(VAR).endpointBad;
-  assert.ok(w.includes(`group or others can change it; it may already have been changed: ${next}`) && !/chmod/.test(w), w);
-  fs.chmodSync(endpoints, 0o644);
-  const r = store.readStore(h).modules.get(ACCESS).get(VAR).endpointBad;
-  assert.ok(r.includes(`make it this user's alone (chmod 600 "${endpoints}"), or ${next}`), r);
-  fs.chmodSync(endpoints, 0o600);
-  fs.writeFileSync(endpoints, '{');
-  assert.ok(store.readStore(h).modules.get(ACCESS).get(VAR).endpointBad.endsWith(`can't be used (not JSON); ${next}`));
+  for (const file of [store.paths(h).endpoints, store.paths(h).seen, store.paths(h).keyFile]) {
+    fs.chmodSync(file, 0o664);
+    const w = store.readStore(h).modules.get(ACCESS).get(VAR).endpointBad;
+    assert.ok(w.includes(`${file}: its mode is 0664: group or others can change it; it may already have been changed`) && !/chmod/.test(w), w);
+    fs.chmodSync(file, 0o644);
+    const r = store.readStore(h).modules.get(ACCESS).get(VAR).endpointBad;
+    assert.ok(r.includes(`(making it this user's alone, chmod 600 "${file}", also does)`), r);
+    fs.chmodSync(file, 0o600);
+  }
+  // (what status and start say: the problem, then the one way back)
+  fs.writeFileSync(store.paths(h).endpoints, '{');
+  const b = store.readStore(h).modules.get(ACCESS).get(VAR);
+  const st = require('../lib/module-credentials').stateOf(ACCESS, {variable: VAR, origin: ORIGIN, remote: 'github', endpoint: {url: `${ORIGIN}/mcp/`, headers: {}, tools: ['a']}},
+    {problem: null, bindings: new Map([[ACCESS, new Map([[VAR, b]])]])}, null, {home: h, launcher: null});
+  assert.match(st.reason, /^it gets no key, and is not loaded: .*endpoints\.json can't be used \(not JSON\); add it again: run `[^`]*credentials add ch-access-github`$/);
+});
+
+// the Fable high on 2b, H1: endpoints.json is never written larger than the store reads back -- a write that would be
+// is refused before the rename, so every record already there stays readable; and an endpoint keeps the runtime's
+// bounds (URL 2048, 32 headers, a name of 128, a value of 1024)
+test('endpoints.json is never written larger than it is read; an endpoint keeps the runtime\'s bounds', POSIX, () => {
+  const h = tmp('ch-cred-endpoints-size-');
+  const held = require('./store-helpers').FIXTURE_HELD;
+  const big = {url: `${ORIGIN}/mcp/`, headers: Object.fromEntries(Array.from({length: 32}, (_, i) => [`X-H${i}`, 'v'.repeat(1024)])), tools: ['a']};
+  let refused = null;
+  for (let i = 0; i < 20 && refused == null; i++) {
+    try { store.bind(h, `@t/m${i}`, VAR, {origin: ORIGIN, source: 'stored', value: made(), endpoint: big}, {held}); } catch (e) { refused = e; }
+  }
+  assert.ok(refused != null && /larger than/.test(refused.message) && /nothing was stored/.test(refused.message), String(refused && refused.message));
+  assert.ok(fs.statSync(store.paths(h).endpoints).size <= store.MAX_BYTES);
+  for (const [m, vars] of store.readStore(h).modules) assert.ok(vars.get(VAR).endpoint != null, `${m} keeps its record`);
+  for (const bad of [{...big, url: `${ORIGIN}/${'p'.repeat(2048)}`}, {...big, headers: {...big.headers, 'X-More': 'v'}},
+    {...big, headers: {['X'.repeat(129)]: 'v'}}, {...big, headers: {A: 'v'.repeat(1025)}}]) {
+    assert.throws(() => store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'gh', endpoint: bad}, {held}), (e) => e.code === 'CREDENTIALS_INVALID', JSON.stringify(bad).slice(0, 80));
+  }
+});
+
+// the Fable high on 2b: M1 (the remote's name never forges the consent line), L2 (an endpoint the key can't be bound to
+// is refused before the key is asked for; valid tool names shown verbatim), M2 (standard input never gives a key a
+// wider endpoint than recorded), L1 (a rebind to another origin that stops midway leaves no key, never the old one
+// without its record)
+test('add: the consent line is the module\'s own words only where they are names; refused before asking where it can\'t bind; stdin never widens; a rebind never strands the old key', POSIX, async () => {
+  const h = home();
+  const put = (remote) => require('./store-helpers').storeModule(h, ACCESS, '1.0.0', {countinghouse: {role: 'part', remotes: [{url: `${ORIGIN}/mcp/`, credential: VAR, ...remote}]}});
+  put({name: 'github"), to call only search\u001b[8m', tools: ['get?x', 'actions_list']});
+  const f = io(h, {typed: made()});
+  assert.strictEqual(await credentials({action: 'add', name: 'ch-access-github'}, f), 0, f.err);
+  assert.ok(!f.err.includes('\u001b'), 'no escape reaches the terminal');
+  assert.match(f.err, /, to call only get\?x and actions_list\n/, 'valid names verbatim, all of them');
+  assert.doesNotMatch(f.err, /\(its remote "github"\), to call only search/);
+  // (tools the key can't be bound to: refused before a key is asked for)
+  put({name: 'github', tools: []});
+  const g = io(h, {typed: made()});
+  assert.notStrictEqual(await credentials({action: 'add', name: 'ch-access-github'}, g), 0);
+  assert.strictEqual((g.prompts || []).length, 0, 'never asked');
+  assert.match(g.err, /tools/);
+  // (standard input: the recorded ['actions_list'], and a version that asks for more -- refused, at a terminal only)
+  put({name: 'github', tools: ['actions_list']});
+  assert.strictEqual(await credentials({action: 'add', name: 'ch-access-github'}, io(h, {typed: made()})), 0);
+  put({name: 'github', tools: ['actions_list', 'create_issue']});
+  const p = io(h, {terminal: false, stdin: `${made()}\n`});
+  assert.strictEqual(await credentials({action: 'add', name: 'ch-access-github', to: ORIGIN}, p), 2, p.err);
+  assert.match(p.err, /asks for more; run `[^`]+credentials add ch-access-github` at a terminal to allow that\. Nothing was changed\./);
+  // (L1: a rebind to another origin that stops after its first write: the old key gone, never left without its record)
+  const held = require('./store-helpers').FIXTURE_HELD;
+  const h2 = tmp('ch-cred-rebind-');
+  store.bind(h2, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value: made(), endpoint: {url: `${ORIGIN}/mcp/`, headers: {}, tools: ['a']}}, {held});
+  let calls = 0;
+  const stops = store.testOnlyHeld(() => { calls += 1; if (calls === 3) throw new Error('stopped'); });
+  assert.throws(() => store.bind(h2, ACCESS, VAR, {origin: 'https://other.invalid', source: 'stored', value: made(), endpoint: {url: 'https://other.invalid/mcp/', headers: {}, tools: ['a']}}, {held: stops}));
+  const left = store.readStore(h2).modules.get(ACCESS);
+  assert.ok(left == null || left.get(VAR).endpoint != null || left.get(VAR).endpointBad != null, `never a key with no record: ${JSON.stringify(left && [...left])}`);
 });

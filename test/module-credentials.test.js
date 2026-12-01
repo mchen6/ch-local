@@ -376,9 +376,16 @@ test('forStart: no endpoints.json narrows once; a broken one gives no key and na
   assert.match(b.states.get(ACCESS).reason, /endpoints\.json can't be used \(not JSON\)/);
   assert.strictEqual(b.file.modules[ACCESS], undefined);
   assert.deepStrictEqual(b.narrowed, []);
-  // (gone, and the module now declares more: narrowed to the list declared now)
+  // (endpoints.json gone, and the module now declares more: the key had a record, so it gets nothing -- never narrowed
+  // afresh to the wider list; the Reviewer's ruling on 2b's Fable high)
   require('node:fs').rmSync(endpoints);
   install([...tools, 'create_issue']);
+  const g = await start();
+  assert.strictEqual(g.states.get(ACCESS).state, 'endpoint-problem');
+  assert.strictEqual(g.file.modules[ACCESS], undefined);
+  // (the accepted baseline: endpoints.seen removed too -- write access to the home, which can already replace the keys
+  // and the code -- narrows to the list declared now)
+  require('node:fs').rmSync(store.paths(h).seen);
   const w = await start();
   assert.deepStrictEqual(w.file.modules[ACCESS][GH][VAR].tools, [...tools, 'create_issue']);
 });
@@ -392,4 +399,14 @@ test('forStart: a declared endpoint the runtime would refuse is not narrowed to;
   const s = await mc.forStart(where, record(), {env: {PATH: '/bin'}, ghToken: async () => assert.fail('no gh binding')});
   assert.strictEqual(s.file.modules[ACCESS][GH][VAR], 'COUNTINGHOUSE_CREDENTIAL_1');
   assert.deepStrictEqual(s.narrowed, []);
+});
+
+// the Fable high on 2b, M3: a declared header's name is module text -- cleaned before it reaches a notice or status
+test('stateOf: a header name in what changed is cleaned', () => {
+  const {where} = homeOn020();
+  const EP = {url: `${GH}/mcp/`, headers: {'X-A': '1'}, tools: ['a']};
+  const read = {problem: null, bindings: new Map([[ACCESS, new Map([['GITHUB_TOKEN', {origin: GH, source: 'stored', value: 'test-v2-value-1', endpoint: EP}]])]])};
+  const st = mc.stateOf(ACCESS, {variable: 'GITHUB_TOKEN', origin: GH, remote: 'github', endpoint: {...EP, headers: {'X-B\u001b[2Kforged': '1'}}}, read, null, where);
+  assert.strictEqual(st.state, 'endpoint-changed');
+  assert.ok(!st.reason.includes('\u001b'), st.reason);
 });
