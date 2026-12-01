@@ -354,7 +354,8 @@ test('applyAtStart: no throw on a Node without the store functions, or a ceiling
   const {where, home} = setup();
   setTo(where, pemFile(home));
   const bare = {};
-  const old = ca().applyAtStart(where, {env: {}, platform: 'linux', tls: bare, canExecve: false});
+  // (the setting's file read on this system's own terms: a Windows runner's path is no POSIX one)
+  const old = ca().applyAtStart(where, {env: {}, platform: process.platform, tls: bare, canExecve: false});
   assert.deepStrictEqual([old.action, old.inProcess], [null, 'unavailable'], 'the file, and no way to add it here: said by status');
   const refused = ca().applyAtStart(where, {env: {NODE_EXTRA_CA_CERTS: 'x'}, platform: 'linux', tls: bare, canExecve: false});
   assert.ok(refused.action != null && /^can't run here while NODE_EXTRA_CA_CERTS is set/.test(refused.action.refuse), JSON.stringify(refused.action));
