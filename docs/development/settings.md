@@ -279,13 +279,16 @@ the answer is yes only when:
   `--managed-settings` the client was started with;
 - no project or local settings file enables a plugin or adds a marketplace;
 - no installed plugin has such a hook: the plugin cache (with each
-  plugin's entry in its marketplace's catalog), the plugins synced from
-  your claude.ai account, those Claude Code adopts from a `.claude/skills`
-  folder (yours or a project's), every `--plugin-dir` and
-  `--plugin-dir-no-mcp` (a plugin, or a folder of them), and
-  `CLAUDE_CODE_PLUGIN_DIRS` and `CLAUDE_CODE_PLUGIN_SEED_DIR`. A plugin
-  whose hooks name a hooks module (code, whose events can't be read without
-  running it) makes the scan answer no, so the client isn't asked;
+  plugin's entry in its marketplace's catalog, and the catalogs of
+  marketplaces your settings declare), the plugins a local marketplace's
+  folder holds, read in place, the plugins synced from your claude.ai
+  account, those Claude Code adopts from a `.claude/skills` folder (yours
+  or a project's), every `--plugin-dir` and `--plugin-dir-no-mcp` (a
+  plugin, or a folder of them), and `CLAUDE_CODE_PLUGIN_DIRS` and
+  `CLAUDE_CODE_PLUGIN_SEED_DIR`. A plugin whose hooks name a hooks module
+  (code, whose events can't be read without running it), or an installed
+  plugin whose marketplace's catalog the scan can't find, makes the scan
+  answer no, so the client isn't asked;
 - no skill, agent or command markdown mentions those events, or holds
   anything that could spell one without the plain word: the user's and
   every project's skills, agents and commands, and in a plugin, every file
