@@ -1,0 +1,62 @@
+{
+  "ask.loosen": {
+    "en": "10319af8c81b9d87",
+    "text": "把 {name} 从 {from} 放宽到 {to}？会一直保持，直到你改回来。[y/N] "
+  },
+  "ask.rollbackSecurity": {
+    "en": "73b2051e532dfb50",
+    "text": "ch-local {from} 是安全修复版：{fixes}。仍要回退到 {to} 吗？(yes/no) "
+  },
+  "ask.resetLoosens": {
+    "en": "be271503e10e9542",
+    "text": "把所有设置恢复默认？这会放宽：{what}。（模块的设置保留不变。）[y/N] "
+  },
+  "ask.addModule": {
+    "en": "2cdd965f14dfbe88",
+    "text": "添加吗？[y/N] "
+  },
+  "ask.moduleValue": {
+    "en": "64b053f48332fb14",
+    "text": "{module} 的 {setting}（{allowed}）： "
+  },
+  "ask.moduleChange": {
+    "en": "c5b36e8b68b521f4",
+    "text": "把 {module} 的 {setting} 从 {from} 改为 {to}？[y/N] "
+  },
+  "value.unset": {
+    "en": "6cbf83e080936a8f",
+    "text": "未设置"
+  },
+  "ask.uninstallKeep": {
+    "en": "611426c706fbeb72",
+    "text": "删除客户端里的配置项和程序，保留数据？(yes/no) "
+  },
+  "ask.uninstall": {
+    "en": "b48488151873e22a",
+    "text": "删除客户端里的配置项，以及 {home} 里 ch-local 的文件？(yes/no) "
+  },
+  "ask.upgrade": {
+    "en": "7575f55fbfe8c0c7",
+    "text": "升级到 {to}？(yes/no) "
+  },
+  "ask.ghToken": {
+    "en": "8bdd69b474a4f06f",
+    "text": "要把你 gh 登录的 token 用于 {module} 吗？[y/N]（输入不会显示）： "
+  },
+  "ask.credential": {
+    "en": "17147834f7b35a4a",
+    "text": "{module} 的 {variable}（输入不会显示）： "
+  },
+  "ask.majorCaller": {
+    "en": "355037c0af7a5bdf",
+    "text": "{module} {from} -> {to} 是大版本更新，行为可能会变。\n下面这些已安装的模块会调用它：\n{callers}\n仍要更新 {module} 吗？[y/N] "
+  },
+  "ask.packNewerMajor": {
+    "en": "506a25894834e70f",
+    "text": "已安装的 {module} {from}，是比包 \"{pack}\" 发布时所用版本（{to}）更新的大版本。\n{callers}仍要安装这个包吗？[y/N] "
+  },
+  "ask.packCallers": {
+    "en": "3db7ca9da052f7d4",
+    "text": "这个包里的以下模块会调用它，可能与它不兼容：\n{list}\n"
+  }
+}

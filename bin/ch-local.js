@@ -378,6 +378,8 @@ function realIo() {
     get stdinIsTTY() { return Boolean(process.stdin.isTTY); },
     // (add-module's lines are seen: standard output a terminal too)
     get stdoutTTY() { return Boolean(process.stdout.isTTY); },
+    // (stderr's, for the language of what is said there: lib/locale.js)
+    get stderrTTY() { return Boolean(process.stderr.isTTY); },
     readHidden: (prompt) => require('../lib/hidden-input').readHidden(prompt),
     // standard input, read whole up to max bytes (credentials add --to: a
     // key piped in); more than max is cut there, and the caller refuses it

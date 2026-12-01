@@ -19,7 +19,8 @@
   "files": [
     "bin/",
     "lib/",
-    "clients/"
+    "clients/",
+    "locales/"
   ],
   "scripts": {
     "test": "node scripts/test.js"
