@@ -267,7 +267,8 @@ async function main(argv, io) {
         // (whose it is, and how open, is the session's choice to judge: a
         // home the shared runtime's daemon would refuse runs the session's
         // own runtime, said -- never a session that ends here)
-        home = fs.realpathSync(v);
+        // (the kernel's real path, as every home path here is taken: the JS one spells some Windows paths otherwise)
+        home = fs.realpathSync.native(v);
       }
       return await require('../lib/session').session({home}, io);
     }
