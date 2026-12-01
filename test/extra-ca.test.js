@@ -338,3 +338,26 @@ test('Windows, a real file: the user\'s own is used; once another account may wr
   assert.strictEqual(r.status, 0, r.stderr);
   assert.strictEqual(ca().stateOf(where, {tls: fakeTls(), ceiling: null}).problem, 'another user could change it');
 });
+
+// applyAtStart never throws once it has dropped the variables: an older Node's missing store functions, or a ceiling
+// reader that throws, leave no extra trust and the command running (a tightening such as `settings set extraCaCerts none`
+// is never blocked); and a restart is tried only where this Node's own executable can be run, as a failed execve ends
+// Node outright (the Fable high on #260, L5)
+test('applyAtStart: no throw on a Node without the store functions, or a ceiling that can\'t be read; a restart only where it can run', () => {
+  const {where, home} = setup();
+  setTo(where, pemFile(home));
+  const bare = {};
+  const old = ca().applyAtStart(where, {env: {}, platform: 'linux', tls: bare, canExecve: false});
+  assert.deepStrictEqual([old.action, old.inProcess], [null, 'unavailable'], 'the file, and no way to add it here: said by status');
+  const refused = ca().applyAtStart(where, {env: {NODE_EXTRA_CA_CERTS: 'x'}, platform: 'linux', tls: bare, canExecve: false});
+  assert.ok(refused.action != null && /can't run here while NODE_EXTRA_CA_CERTS is set/.test(refused.action.refuse), JSON.stringify(refused.action));
+  const throwing = ca().applyAtStart(where, {env: {}, platform: 'linux', tls: fakeTls(), canExecve: true, ceilingReader: () => { throw new Error('boom'); }});
+  assert.deepStrictEqual([throwing.action, throwing.problem], [null, 'the operator\'s ceiling can\'t be trusted']);
+  const {canExecveSelf} = ca();
+  assert.strictEqual(canExecveSelf('linux', () => {}, process.execPath), process.platform !== 'win32');
+  const notRunnable = path.join(home, 'not-node');
+  fs.writeFileSync(notRunnable, '', {mode: 0o644});
+  assert.strictEqual(canExecveSelf('linux', () => {}, notRunnable), false);
+  assert.strictEqual(canExecveSelf('linux', null, process.execPath), false, 'no execve');
+  assert.strictEqual(canExecveSelf('win32', () => {}, process.execPath), false);
+});
