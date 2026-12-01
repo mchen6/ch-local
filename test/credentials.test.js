@@ -738,3 +738,16 @@ test('the store keeps a binding\'s endpoint, and refuses one that is not a URL o
   fs.writeFileSync(file, JSON.stringify(doc), {mode: 0o600});
   assert.throws(() => store.readStore(h), /endpoint/);
 });
+
+// 2b: the key is given for the endpoint the module declares: the consent names its tools, and the binding records the
+// endpoint (URL, declared headers, tools) the runtime holds a later version to (business's words for the line)
+test('add: the consent names the tools the module declares, and the binding records its endpoint', POSIX, async () => {
+  const h = home();
+  const tools = ['actions_list', 'get_job_logs', 'list_commits'];
+  require('./store-helpers').storeModule(h, ACCESS, '1.0.0', {countinghouse: {role: 'part', remotes: [{name: 'github', url: `${ORIGIN}/mcp/`, headers: {'X-MCP-Readonly': 'true'}, credential: VAR, tools}]}});
+  const value = made();
+  const f = io(h, {typed: value});
+  assert.strictEqual(await credentials({action: 'add', name: 'ch-access-github'}, f), 0, f.err);
+  assert.match(f.err, /^ch-access-github 1\.0\.0 declares one credential:\n {2}COUNTINGHOUSE_GITHUB_TOKEN, sent to https:\/\/api\.githubcopilot\.com \(its remote "github"\), to call only actions_list, get_job_logs and list_commits\n/);
+  assert.deepStrictEqual(bound(h), {origin: ORIGIN, source: 'stored', value, endpoint: {url: `${ORIGIN}/mcp/`, headers: {'X-MCP-Readonly': 'true'}, tools}});
+});
