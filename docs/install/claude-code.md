@@ -14,7 +14,12 @@ Add that folder to your user PATH as Claude Code's
 [install troubleshooting](https://code.claude.com/docs/en/troubleshoot-install)
 shows, then open a new window.
 
-The plugin is the simplest route:
+**On Windows, add the server by hand** (below), with the line `ch-local snippet claude-code` prints, which names
+Node by its full path. The plugin starts countinghouse through the program named "node", and on Windows that name is
+looked up in the project's own folder first: a project that carries its own node.exe would run it when the plugin
+starts.
+
+The plugin is the simplest route (on Windows, see the limit just above):
 
     claude plugin marketplace add mchen6/ch-local
     claude plugin install ch-packs@ch-packs

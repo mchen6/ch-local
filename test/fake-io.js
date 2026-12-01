@@ -40,6 +40,8 @@ function fakeIo({env = {}, answers = [], exec, fetch, version = 'v24.21.0', home
     stdout: {write: (s) => { io.out += s; }},
     stderr: {write: (s) => { io.err += s; }},
     ask: async (q) => { io.asked.push(q); return answers.length > 0 ? answers.shift() : ''; },
+    // (gh as a bare name: lib/github-token.js looks it up on PATH for real; test/extra-ca.test.js pins that lookup)
+    ghPath: () => 'gh',
     exec: async (cmd, args, opts) => {
       io.execs.push({cmd, args, cwd: opts && opts.cwd});
       return exec != null ? exec(cmd, args, opts) : {status: 0, stdout: '', stderr: ''};
