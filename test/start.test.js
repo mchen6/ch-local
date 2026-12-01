@@ -839,11 +839,19 @@ test('start in session mode refuses a path it would pass that resolves outside t
   const at = path.join(home, 'app', 'node_modules', 'countinghouse');
   fs.renameSync(at, path.join(outside, 'countinghouse'));
   fs.symlinkSync(path.join(outside, 'countinghouse'), at);
+  // (a home still to be told, its runtime one that shows the setting: the refused start spends no tell -- #265's high, F3)
+  const pj = path.join(outside, 'countinghouse', 'package.json');
+  fs.chmodSync(pj, 0o644);
+  fs.writeFileSync(pj, JSON.stringify({...JSON.parse(fs.readFileSync(pj, 'utf8')), version: require('../lib/auto-default').AUTO_FLAG_RUNTIME}));
+  fs.rmSync(path.join(home, 'upgrade-check.json'), {force: true});
   const f = io(home);
   const code = await start({passThrough: [], session: {socket: path.join(home, 'run', 'daemon', 'sessions.sock'), home}}, ghLoggedIn(f));
   assert.notStrictEqual(code, 0);
   assert.strictEqual(f.spawned.length, 0);
   assert.match(f.err, /outside the home/);
+  assert.doesNotMatch(f.err, /automatic upgrades are now on/);
+  const stamp = fs.existsSync(path.join(home, 'upgrade-check.json')) ? JSON.parse(fs.readFileSync(path.join(home, 'upgrade-check.json'), 'utf8')) : {};
+  assert.strictEqual(stamp.defaultOnTold, undefined, 'the tell is not spent on a start that stops');
 });
 
 // C-daemon-log: a shared runtime's stdout and stderr go to the daemon's

@@ -33,8 +33,8 @@ function world() {
   const write = (file, value) => { fs.mkdirSync(path.dirname(file), {recursive: true}); fs.writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value)); };
   const plugin = path.join(home, '.claude', 'plugins', 'cache', 'mkt', 'p', '1.0.0');
   write(path.join(plugin, '.claude-plugin', 'plugin.json'), {name: 'p'});
-  const ask = (extraEnv = {}) => clientConditions({client: CC, home, cwd, env: Object.assign({}, env, extraEnv), managedFile: managed, parentCommandLines: () => [['claude']], stopAt: root});
-  return {root, plugin, write, ask};
+  const ask = (extraEnv = {}, more = {}) => clientConditions({client: CC, home, cwd, env: Object.assign({}, env, extraEnv), managedFile: managed, parentCommandLines: () => [['claude']], stopAt: root, ...more});
+  return {root, home, plugin, write, ask};
 }
 const deep = (base, n) => path.join(base, ...Array.from({length: n}, (_, i) => `d${i}`));
 
@@ -175,7 +175,7 @@ test('skills as the client takes them: any case of skill.md read (never less tha
 test('newly unreadable: more skill files than the scan\'s 2000, across a plugin', () => {
   const w = world();
   for (let i = 0; i < 2001; i++) w.write(path.join(w.plugin, 'skills', `s${i}`, 'SKILL.md'), PLAIN_MD);
-  assert.deepStrictEqual(w.ask(), UNREADABLE);
+  assert.deepStrictEqual(w.ask({}, {clock: () => 0}), UNREADABLE);
 });
 
 test('still unreadable: a manifest path that leaves the plugin, or one that is not a string; newly, a segment ending in a dot or a space', () => {
@@ -227,20 +227,106 @@ test('a link loop ends, and a hook beside it is still found', () => {
 test('the bounds still read: 64 levels deep, and 20000 folders in all', () => {
   const w = world();
   w.write(path.join(deep(path.join(w.plugin, 'x'), 63), 'SKILL.md'), HOOK_MD);
-  assert.deepStrictEqual(w.ask(), HOOKED, '64 levels');
-  // (the root, .claude-plugin, node_modules and 19997 below it: 20000 folders)
+  assert.deepStrictEqual(w.ask({}, {clock: () => 0}), HOOKED, '64 levels');
+  // (the root, .claude-plugin, node_modules and 19997 below it: 20000 folders; a clock standing still, as this pins the
+  // folder bound, not the time)
   const v = world();
   for (let i = 0; i < 19996; i++) fs.mkdirSync(path.join(v.plugin, 'node_modules', `m${i}`), {recursive: true});
   v.write(path.join(v.plugin, 'node_modules', 'zz', 'SKILL.md'), HOOK_MD);
-  assert.deepStrictEqual(v.ask(), HOOKED, '20000 folders');
+  assert.deepStrictEqual(v.ask({}, {clock: () => 0}), HOOKED, '20000 folders');
 });
 
 test('newly unreadable: a plugin swept past 20000 folders, or past 64 levels', () => {
   const w = world();
   const base = path.join(w.plugin, 'node_modules');
   for (let i = 0; i < 20001; i++) fs.mkdirSync(path.join(base, `m${i}`), {recursive: true});
-  assert.deepStrictEqual(w.ask(), UNREADABLE, 'folders');
+  assert.deepStrictEqual(w.ask({}, {clock: () => 0}), UNREADABLE, 'folders');
   const v = world();
   fs.mkdirSync(deep(path.join(v.plugin, 'x'), 65), {recursive: true});
-  assert.deepStrictEqual(v.ask(), UNREADABLE, 'levels');
+  assert.deepStrictEqual(v.ask({}, {clock: () => 0}), UNREADABLE, 'levels');
+});
+
+// (the scan's time: a clock that moves `step` milliseconds each time it is read: per plugin, per folder opened, per
+// entry listed, per file read -- a few times a folder in all)
+const stepping = (step) => { let t = 0; return () => { const now = t; t += step; return now; }; };
+
+test('newly unreadable: a scan past its time, though under every folder and file bound', () => {
+  const w = world();
+  for (let i = 0; i < 1600; i++) fs.mkdirSync(path.join(w.plugin, 'node_modules', `m${i}`), {recursive: true});
+  assert.deepStrictEqual(w.ask({}, {clock: stepping(1)}), UNREADABLE, 'a millisecond a folder');
+  assert.deepStrictEqual(w.ask({}, {clock: stepping(0)}), YES, 'the same plugin in no time');
+});
+
+test('a scan within its time answers as before: a hook found, a plain plugin may elicit', () => {
+  const w = world();
+  for (let i = 0; i < 100; i++) fs.mkdirSync(path.join(w.plugin, 'node_modules', `m${i}`), {recursive: true});
+  assert.deepStrictEqual(w.ask({}, {clock: stepping(1)}), YES);
+  w.write(path.join(w.plugin, 'skills', 's', 'SKILL.md'), HOOK_MD);
+  assert.deepStrictEqual(w.ask({}, {clock: stepping(1)}), HOOKED);
+});
+
+test('the time is the whole scan\'s: 150 of the user\'s skills and a plugin of 400 folders, each within it alone, past it together', () => {
+  const w = world();
+  for (let i = 0; i < 150; i++) w.write(path.join(w.home, '.claude', 'skills', `u${i}`, 'SKILL.md'), PLAIN_MD);
+  assert.deepStrictEqual(w.ask({}, {clock: stepping(1)}), YES, 'the user\'s skills alone');
+  const v = world();
+  for (let i = 0; i < 400; i++) fs.mkdirSync(path.join(v.plugin, 'node_modules', `m${i}`), {recursive: true});
+  assert.deepStrictEqual(v.ask({}, {clock: stepping(1)}), YES, 'the plugin alone');
+  for (let i = 0; i < 150; i++) v.write(path.join(v.home, '.claude', 'skills', `u${i}`, 'SKILL.md'), PLAIN_MD);
+  assert.deepStrictEqual(v.ask({}, {clock: stepping(1)}), UNREADABLE, 'together');
+});
+
+test('the scan\'s time is 1500 ms exactly: at it, still read; a millisecond past it, unreadable', () => {
+  const w = world();
+  w.write(path.join(w.plugin, 'skills', 's', 'SKILL.md'), PLAIN_MD);
+  // (the clock read at the start, then `then` at every later read)
+  const jumpTo = (then) => { let first = true; return () => { if (first) { first = false; return 0; } return then; }; };
+  assert.deepStrictEqual(w.ask({}, {clock: jumpTo(1500)}), YES, 'at 1500');
+  assert.deepStrictEqual(w.ask({}, {clock: jumpTo(1501)}), UNREADABLE, 'at 1501');
+});
+
+test('the scan\'s time covers each entry listed: a .claude folder of many files that are no markdown', () => {
+  const w = world();
+  const dir = path.join(w.home, '.claude', 'commands');
+  fs.mkdirSync(dir, {recursive: true});
+  for (let i = 0; i < 1600; i++) fs.writeFileSync(path.join(dir, `f${i}.txt`), '');
+  assert.deepStrictEqual(w.ask({}, {clock: stepping(1)}), UNREADABLE, 'a millisecond an entry');
+  assert.deepStrictEqual(w.ask({}, {clock: stepping(0)}), YES, 'in no time');
+});
+
+test('every folder the scan opens is closed: when it finishes, runs out of time mid-folder, or meets one it can\'t read', () => {
+  // (fs.opendirSync counted: each handle it gives must be closed by the time the scan answers)
+  const opendir = fs.opendirSync;
+  let open = 0;
+  let opened = 0;
+  fs.opendirSync = (...a) => {
+    const d = opendir(...a);
+    open += 1; opened += 1;
+    const close = d.closeSync.bind(d);
+    d.closeSync = () => { open -= 1; return close(); };
+    return d;
+  };
+  const restore = [];
+  try {
+    const w = world();
+    for (let i = 0; i < 300; i++) fs.mkdirSync(path.join(w.plugin, 'node_modules', `m${i}`), {recursive: true});
+    w.write(path.join(w.home, '.claude', 'commands', 'a.md'), PLAIN_MD);
+    assert.deepStrictEqual(w.ask({}, {clock: stepping(0)}), YES, 'finished');
+    assert.strictEqual(open, 0, 'finished: all closed');
+    // (out of time inside node_modules' listing: the budget's edge falls mid-folder)
+    assert.deepStrictEqual(w.ask({}, {clock: stepping(5)}), UNREADABLE, 'out of time');
+    assert.strictEqual(open, 0, 'out of time: all closed');
+    if (process.platform !== 'win32' && !(typeof(process.getuid) === 'function' && process.getuid() === 0)) {
+      const v = world();
+      w.write(path.join(v.plugin, 'a', 'b', 'SKILL.md'), PLAIN_MD);
+      fs.mkdirSync(path.join(v.plugin, 'a', 'locked'), {recursive: true});
+      fs.chmodSync(path.join(v.plugin, 'a', 'locked'), 0o000); restore.push(path.join(v.plugin, 'a', 'locked'));
+      assert.deepStrictEqual(v.ask({}, {clock: stepping(0)}), UNREADABLE, 'a folder it can\'t read');
+      assert.strictEqual(open, 0, 'unreadable: all closed');
+    }
+    assert.ok(opened > 300, `the scan opened its folders (${opened})`);
+  } finally {
+    fs.opendirSync = opendir;
+    for (const d of restore) fs.chmodSync(d, 0o755);
+  }
 });
