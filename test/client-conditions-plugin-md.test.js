@@ -246,7 +246,8 @@ test('newly unreadable: a plugin swept past 20000 folders, or past 64 levels', (
   assert.deepStrictEqual(v.ask({}, {clock: () => 0}), UNREADABLE, 'levels');
 });
 
-// (the scan's time: a clock that moves `step` milliseconds each time it is read, once per folder and per file read)
+// (the scan's time: a clock that moves `step` milliseconds each time it is read: per plugin, per folder opened, per
+// entry listed, per file read -- a few times a folder in all)
 const stepping = (step) => { let t = 0; return () => { const now = t; t += step; return now; }; };
 
 test('newly unreadable: a scan past its time, though under every folder and file bound', () => {
