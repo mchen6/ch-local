@@ -126,6 +126,9 @@ test('foreignChange and fixHint: a malformed reading means move aside, never rep
       const acl = priv(); acl.rules = rules;
       assert.strictEqual(lib.fixHint('C:\\X', acl, {directory: true}), null, `${whose}: rules ${JSON.stringify(rules)}`);
     }
+    // (no DACL at all: no repair lines, which can't put one on a FAT32 or exFAT volume)
+    assert.strictEqual(lib.fixHint('C:\\X', Object.assign(priv(), {noDacl: true, otherAces: true, rules: [ace('S-1-1-0', -1, {inherits: true})]}), {directory: true}), null, `${whose}: no DACL`);
+    assert.notStrictEqual(lib.fixHint('C:\\X', Object.assign(priv(), {rules: [ace(USER), ace('S-1-1-0', FULL)]}), {directory: true}), null, `${whose}: a DACL to repair`);
   }
 });
 

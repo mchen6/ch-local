@@ -467,6 +467,8 @@ function fixHint(file, acl, {directory = false} = {}) {
   // for one whose reader isn't said, which privateProblem refuses as unreadable)
   if (readerMismatch(acl, directory)) return null;
   if (acl == null || (acl.reader !== 'directory' && acl.reader !== 'file')) return null;
+  // (none for a reading with no DACL at all: lines can't put one on a volume that has none, FAT32 or exFAT)
+  if (acl.noDacl === true) return null;
   const user = acl != null && typeof(acl.user) === 'string' ? acl.user : null;
   if (user == null || !SID_TEXT.test(user)) return null;
   // (none for an ACL whose rules weren't given: privateProblem refuses it as unreadable, and lines made from no rules
