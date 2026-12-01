@@ -441,6 +441,9 @@ function principalNames(sids) {
 // the Windows home, as for POSIX's group or world write).
 function foreignChange(acl) {
   if (acl == null || typeof(acl) !== 'object' || typeof(acl.user) !== 'string') return false;
+  // (a rule the listing leaves out -- a conditional one, which GetAccessRules doesn't list: otherAces -- is a rule not read,
+  // and so taken as one that changes it, as below; a reading that doesn't say plainly that there is none, too)
+  if (acl.otherAces !== false) return true;
   const own = new Set([acl.user, SYSTEM, ADMINISTRATORS]);
   const rules = Array.isArray(acl.rules) ? acl.rules : (acl.rules != null ? [acl.rules] : []);
   // (a rule that can't be read, or of a type other than Allow or Deny, is taken as one that changes it: fail closed, as
