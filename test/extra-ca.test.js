@@ -302,3 +302,39 @@ test('in-process trust follows the command\'s own home (--home), never the envir
   assert.strictEqual(trustWhere(['start', '--home', 'relative/h'], env), null, 'not a home: no trust added');
   assert.strictEqual(trustWhere(['daemon', '--home'], env), null, 'a --home with no value');
 });
+
+
+// Windows: the file's own ACL, read whole: an incomplete reading is no reading, and the owner counts -- another account
+// that can write the folder could make the file anew as its owner with a clean ACL (the Fable high on #260, M1). Judged
+// through the reading's vectors on every system; one real file on Windows.
+test('Windows: the file\'s ACL must be read whole, owned by this user, Administrators or SYSTEM, and changed by no one else', () => {
+  const {changeProblem} = ca();
+  const {SYSTEM, ADMINISTRATORS} = require('../lib/win-acl');
+  const USER = 'S-1-5-21-1-2-3-1001';
+  const OTHER = 'S-1-5-21-1-2-3-1002';
+  const good = {user: USER, owner: USER, reader: 'file', otherAces: false, noDacl: false, rules: [{sid: USER, rights: 2032127, type: 'Allow', inheritOnly: false}, {sid: SYSTEM, rights: 2032127, type: 'Allow', inheritOnly: false}]};
+  const judge = (acl) => changeProblem('C:\\certs\\ca.pem', {}, 'win32', () => acl);
+  assert.strictEqual(judge(good), null);
+  assert.strictEqual(judge({...good, owner: ADMINISTRATORS}), null, 'Administrators own it');
+  for (const [name, acl] of [['no user', {...good, user: undefined}], ['no owner', {...good, owner: undefined}], ['read as a folder', {...good, reader: 'directory'}],
+    ['another kind of rule', {...good, otherAces: true}], ['otherAces not said', {...good, otherAces: undefined}], ['noDacl not said', {...good, noDacl: undefined}],
+    ['rules not a list', {...good, rules: undefined}], ['nothing', null]]) {
+    assert.strictEqual(judge(acl), 'not readable', name);
+  }
+  for (const [name, acl] of [['owned by another account', {...good, owner: OTHER}], ['no DACL: anyone may write', {...good, noDacl: true, rules: []}],
+    ['another account may write', {...good, rules: [...good.rules, {sid: OTHER, rights: 0x2, type: 'Allow', inheritOnly: false}]}]]) {
+    assert.strictEqual(judge(acl), 'another user could change it', name);
+  }
+  assert.strictEqual(judge(Object.assign(() => { throw new Error('PowerShell failed'); })), 'not readable');
+});
+
+test('Windows, a real file: the user\'s own is used; once another account may write it, it is not', {skip: process.platform !== 'win32' && 'Windows only'}, () => {
+  const {where, home} = setup();
+  const dir = fs.realpathSync.native(tmp('ch-extraca-win-'));
+  const file = pemFile(dir);
+  setTo(where, file);
+  assert.deepStrictEqual([ca().stateOf(where, {tls: fakeTls(), ceiling: null}).problem], [null], home);
+  const r = require('node:child_process').spawnSync(path.win32.join(process.env.SystemRoot, 'System32', 'icacls.exe'), [file, '/grant', '*S-1-1-0:(W)'], {encoding: 'utf8'});
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(ca().stateOf(where, {tls: fakeTls(), ceiling: null}).problem, 'another user could change it');
+});
