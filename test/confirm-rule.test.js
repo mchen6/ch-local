@@ -224,7 +224,7 @@ test('settings reset: with confirmAtTerminal off, a loosening reset passes from 
         assert.strictEqual(history.filter((h) => h.change === 'reset').pop().confirmed, 'conversation');
       } else {
         assert.strictEqual(code, 2);
-        assert.match(shell.err, /a reset that loosens a guarding setting is confirmed at a terminal/);
+        assert.match(shell.err, /a reset that loosens a guarding setting is confirmed at a terminal: run `[^`]*settings reset` in one/);
         assert.match(shell.err, /settings\.json says confirmAtTerminal is off, but that wasn't set through ch-local, so it doesn't count/);
       }
     } finally {
@@ -277,7 +277,7 @@ test('extraCaCerts: a file or system only at a terminal, even with the confirmat
     for (const value of [pem, 'system']) {
       const shell = fakeIo({env: {COUNTINGHOUSE_HOME: home}});
       assert.strictEqual((await cliSet(where, 'extraCaCerts', value, shell)).code, 2, `${value}: ${shell.err}`);
-      assert.match(shell.err, /^ch-local: changing extraCaCerts to .+ loosens a guarding setting, which is confirmed at a terminal: run it in one; nothing was changed$/m, 'the terminal-only words');
+      assert.match(shell.err, /^ch-local: changing extraCaCerts to .+ loosens a guarding setting, which is confirmed at a terminal: run `[^`]*settings set extraCaCerts (?:system|\S+ca\.pem|"[^"]+ca\.pem")` in one; nothing was changed$/m, 'the terminal-only words, naming the command (business, 11-30)');
     }
     assert.strictEqual(require('../lib/settings').readSettings(where).values.extraCaCerts, undefined, 'nothing stored');
     const yes = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: home}, answers: ['y']}), {interactive: true});

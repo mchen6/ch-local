@@ -63,14 +63,14 @@ test('without a terminal a loosening is refused, and nothing is recorded or chan
   const home = tmp('ch-home-');
   const r = await run(home, ['settings', 'set', 'requestTimeout', '120s'], {interactive: false});
   assert.strictEqual(r.code, 2);
-  assert.match(r.io.err, /loosens a guarding setting, which is confirmed at a terminal: run it in one; nothing was changed/);
+  assert.match(r.io.err, /loosens a guarding setting, which is confirmed at a terminal: run `[^`]*settings set requestTimeout \S+` in one; nothing was changed/);
   assert.deepStrictEqual(history(home), []);
   assert.ok(!fs.existsSync(path.join(home, 'settings.json')));
   // (autoUpgrade is on by default: turning it on loosens a stored off, refused without a terminal as well)
   assert.strictEqual((await run(home, ['upgrade', '--auto', 'off'], {interactive: false})).code, 0, 'a tightening is anyone\'s');
   const on = await run(home, ['upgrade', '--auto', 'on'], {interactive: false});
   assert.strictEqual(on.code, 2);
-  assert.match(on.io.err, /loosens a guarding setting, which is confirmed at a terminal: run it in one; nothing was changed/);
+  assert.match(on.io.err, /loosens a guarding setting, which is confirmed at a terminal: run `[^`]*settings set autoUpgrade on` in one; nothing was changed/);
   assert.strictEqual(JSON.parse(fs.readFileSync(path.join(home, 'settings.json'), 'utf8')).values.autoUpgrade, false, 'still off');
   const flag = await run(home, ['settings', 'set', 'requestTimeout', '120s', '--yes'], {interactive: false});
   assert.notStrictEqual(flag.code, 0, 'no --yes');
@@ -457,7 +457,7 @@ test('the review of #18: settings reset is the loosenings it implies: bound by t
   setSetting(where, 'enabled.@countinghouse/ch-pack-other', 'off', {by: 'cli'});
   const headless = await run(home, ['settings', 'reset'], {interactive: false});
   assert.strictEqual(headless.code, 2);
-  assert.match(headless.io.err, /a reset that loosens a guarding setting is confirmed at a terminal/);
+  assert.match(headless.io.err, /a reset that loosens a guarding setting is confirmed at a terminal: run `[^`]*settings reset` in one; nothing was changed/);
   assert.strictEqual(readSettings(where).values.maxOutputBytes, 8 * MiB, 'nothing changed');
   const no = await run(home, ['settings', 'reset'], {answers: ['n']});
   assert.strictEqual(no.code, 1);
