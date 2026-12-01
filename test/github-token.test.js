@@ -18,7 +18,7 @@ const fakeExec = (seen) => async (cmd, args, opts) => { seen.push({cmd, args, cw
 test('Windows: gh runs from the Windows system folder, never the home', async () => {
   const home = tmp('ch-ghtoken-');
   const seen = [];
-  const r = await ghToken({env: {SystemRoot: 'C:\\Windows'}, platform: 'win32', exec: fakeExec(seen)}, home);
+  const r = await ghToken({env: {SystemRoot: 'C:\\Windows'}, platform: 'win32', ghPath: () => 'gh', exec: fakeExec(seen)}, home);
   assert.strictEqual(r.token, TOKEN);
   assert.strictEqual(seen.length, 1);
   assert.strictEqual(seen[0].cwd, 'C:\\Windows\\System32');

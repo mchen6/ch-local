@@ -462,11 +462,28 @@ function realIo() {
 }
 
 function run() {
-  // Extra certificate authorities from the setting extraCaCerts only, never this process's inherited environment (a
-  // client's or a terminal's): first, before any command and any TLS use (lib/extra-ca.js; the 1.1 trust must-fix (c))
+  // TLS trust from the setting extraCaCerts only, never this process's inherited environment (a client's or a
+  // terminal's): first, before any command and any TLS use (lib/extra-ca.js; the 1.1 trust must-fix (c)). A variable
+  // Node read at launch: on POSIX this process becomes itself again without it (the same pid and stdio); on Windows,
+  // where Node can't rebuild its store, ch-local refuses to run.
   const ca = require('../lib/extra-ca');
-  let extraCa;
-  try { extraCa = ca.applyAtStart(require('../lib/home').layout(process.env)); } catch (err) { extraCa = ca.dropOnly(); }
+  let where = null;
+  try { where = require('../lib/home').layout(process.env); } catch (err) { where = null; }
+  const extraCa = ca.applyAtStart(where);
+  if (extraCa.action === 'restart') {
+    try {
+      process.execve(process.execPath, [process.execPath, ...process.execArgv, ...process.argv.slice(1)], process.env);
+    } catch (err) {
+      process.stderr.write(`ch-local: could not restart without the environment's TLS-trust variables (${err.code || err.message}); unset them, and run it again\n`);
+      process.exitCode = 1;
+      return;
+    }
+  }
+  if (extraCa.action != null && extraCa.action.refuse != null) {
+    process.stderr.write(`ch-local: ${extraCa.action.refuse}\n`);
+    process.exitCode = 2;
+    return;
+  }
   const io = Object.assign(realIo(), {extraCa});
   main(process.argv.slice(2), io).then((code) => { process.exitCode = code; }, (err) => {
     process.stderr.write(`ch-local: ${err && err.message ? err.message : err}\n`);

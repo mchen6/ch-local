@@ -1,39 +1,52 @@
 'use strict';
 require('./tmp-dirs');
 // Extra certificate authorities come only from ch-local's own setting extraCaCerts (the 1.1 trust must-fix (c); Matt's
-// pick), never from a client's environment: lib/extra-ca.js, applied first thing in every ch-local process.
+// pick), never from a client's environment: lib/extra-ca.js, applied first thing in every ch-local process. The code
+// review of #260 widened it (the Reviewer's rulings, Matt's `system`): every variable a client's environment could use to
+// widen or switch off TLS trust is ignored and named; one read at launch restarts the process without it; the file is
+// checked for who could change it, read once, and handed to children as a private copy; `system` trusts the OS store.
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
+const tlsReal = require('node:tls');
 const {fakeIo, tmp} = require('./fake-io');
 const {layout} = require('../lib/home');
 
-const PEM = '-----BEGIN CERTIFICATE-----\nMIIBszCCAVmgAwIBAgIUTESTtest\n-----END CERTIFICATE-----\n';
+// a real, public certificate (one of Node's bundled roots): parses as X.509, holds no secret
+const PEM = tlsReal.rootCertificates[0];
+const PEM2 = tlsReal.rootCertificates[1];
+const POSIX = process.platform !== 'win32';
 function setup(values = {}) {
   const home = fs.realpathSync.native(tmp('ch-extraca-'));
   const where = layout({COUNTINGHOUSE_HOME: home});
+  fs.mkdirSync(where.run, {recursive: true});
   fs.writeFileSync(where.settings, JSON.stringify({version: 1, values}));
   return {home, where};
 }
-const pemFile = (dir, text = PEM) => { const f = path.join(dir, 'ca.pem'); fs.writeFileSync(f, text); return f; };
-// a tls stand-in: the default store, the inherited extras, and what a process's store became
-const fakeTls = ({extra = ['INHERITED'], available = true} = {}) => {
-  const t = {set: null, getCACertificates: (k) => (k === 'default' ? ['BUNDLED', ...extra] : k === 'extra' ? extra : [])};
+const setTo = (where, v) => fs.writeFileSync(where.settings, JSON.stringify({version: 1, values: {extraCaCerts: v}}));
+const pemFile = (dir, text = PEM + '\n', name = 'ca.pem') => { const f = path.join(dir, name); fs.writeFileSync(f, text, {mode: 0o644}); return f; };
+// a tls stand-in: the stores a Node has, and what this process's store became
+const fakeTls = ({available = true, extra = []} = {}) => {
+  const t = {set: null, getCACertificates: (k) => ({default: ['BUNDLED', ...extra], bundled: ['BUNDLED'], extra, system: ['SYSTEM']})[k] || []};
   if (available) t.setDefaultCACertificates = (certs) => { t.set = certs; };
   return t;
 };
+const ca = () => require('../lib/extra-ca');
+const NOTE = 'Node 22.19 or later (on Node 24, 24.5 or later)';
 
-test('the setting: an absolute path to a readable regular file, a loosening; none clears it; anything else refused', () => {
+test('the setting: an absolute path to a readable regular file or system, a loosening; none clears it; anything else refused', () => {
   const {where, home} = setup();
   const settings = require('../lib/settings');
   const file = pemFile(home);
   const plan = settings.planSetting(where, 'extraCaCerts', file);
   assert.deepStrictEqual([plan.next, plan.old, plan.loosened], [file, null, true]);
+  const sys = settings.planSetting(where, 'extraCaCerts', 'system');
+  assert.deepStrictEqual([sys.next, sys.loosened], ['system', true]);
   assert.strictEqual(settings.planSetting(where, 'extraCaCerts', 'none').next, null);
   fs.symlinkSync(file, path.join(home, 'link.pem'));
   // (a share or a driveless path on Windows: refused as the home's rule refuses it -- the code review of #260, I6)
-  const {fileProblem} = require('../lib/extra-ca');
+  const {fileProblem} = ca();
   for (const share of ['\\\\server\\pub\\ca.pem', '//server/pub/ca.pem', '\\\\?\\UNC\\server\\pub\\ca.pem']) assert.strictEqual(fileProblem(share, 'win32'), 'on a network share', share);
   assert.strictEqual(fileProblem('\\ca.pem', 'win32'), 'not an absolute path', 'driveless');
   for (const bad of ['ca.pem', path.join(home, 'missing.pem'), path.join(home, 'link.pem'), home]) {
@@ -41,89 +54,215 @@ test('the setting: an absolute path to a readable regular file, a loosening; non
   }
 });
 
-test('applied at a process\'s start: the inherited variable dropped; the setting\'s file passed to children and added in-process', () => {
-  const {where, home} = setup();
-  const file = pemFile(home);
-  fs.writeFileSync(where.settings, JSON.stringify({version: 1, values: {extraCaCerts: file}}));
-  const env = {NODE_EXTRA_CA_CERTS: '/client/ca.pem', PATH: '/bin'};
-  const tls = fakeTls();
-  const got = require('../lib/extra-ca').applyAtStart(where, {env, tls});
-  assert.deepStrictEqual([got.file, got.problem, got.inProcess, got.dropped], [file, null, 'applied', true]);
-  assert.strictEqual(env.NODE_EXTRA_CA_CERTS, file, 'children get the setting, never the client\'s');
-  assert.deepStrictEqual(tls.set, ['BUNDLED', PEM.trim()], 'the default store, minus what was inherited, plus the file\'s');
+test('every TLS-trust variable a client\'s environment carries is dropped and named, never its value; the rest kept', () => {
+  const env = {NODE_EXTRA_CA_CERTS: '/c/ca.pem', NODE_TLS_REJECT_UNAUTHORIZED: '0', NODE_USE_SYSTEM_CA: '1', SSL_CERT_FILE: '/c/a.pem',
+    SSL_CERT_DIR: '/c', npm_config_cafile: '/c/a.pem', NPM_CONFIG_CA: 'x', 'npm_config_strict-ssl': 'false', npm_config_strict_ssl: 'false',
+    NODE_OPTIONS: '--max-old-space-size=4096 --use_system_ca', PATH: '/bin', npm_config_cache: '/c/cache', HTTPS_PROXY: 'http://p.invalid:3128'};
+  const names = ca().dropTrustEnv(env, 'linux');
+  assert.deepStrictEqual(names, ['NODE_EXTRA_CA_CERTS', 'NODE_TLS_REJECT_UNAUTHORIZED', 'NODE_USE_SYSTEM_CA', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_OPTIONS', 'npm_config_ca', 'npm_config_cafile', 'npm_config_strict_ssl']);
+  assert.deepStrictEqual(Object.keys(env).sort(), ['HTTPS_PROXY', 'PATH', 'npm_config_cache']);
+  // (NODE_OPTIONS without a trust flag is kept; on Windows every name by any case)
+  const kept = {NODE_OPTIONS: '--max-old-space-size=4096'};
+  assert.deepStrictEqual(ca().dropTrustEnv(kept, 'linux'), []);
+  assert.strictEqual(kept.NODE_OPTIONS, '--max-old-space-size=4096');
+  const win = {node_extra_ca_certs: 'x', Node_Options: '--use-openssl-ca', node_tls_reject_unauthorized: '0'};
+  assert.deepStrictEqual(ca().dropTrustEnv(win, 'win32'), ['NODE_EXTRA_CA_CERTS', 'NODE_TLS_REJECT_UNAUTHORIZED', 'NODE_OPTIONS']);
+  assert.deepStrictEqual(Object.keys(win), []);
+  // (on POSIX a name is its own spelling: node_extra_ca_certs is no variable Node reads)
+  assert.deepStrictEqual(ca().dropTrustEnv({node_extra_ca_certs: 'x'}, 'linux'), []);
 });
 
-test('no setting: the inherited variable dropped, in-process too; nothing added', () => {
+test('one read at launch, on POSIX: the process restarts itself without it (execve), carrying only the names', () => {
   const {where} = setup();
-  const env = {NODE_EXTRA_CA_CERTS: '/client/ca.pem'};
-  const tls = fakeTls();
-  const got = require('../lib/extra-ca').applyAtStart(where, {env, tls});
-  assert.deepStrictEqual([got.file, env.NODE_EXTRA_CA_CERTS, tls.set], [null, undefined, ['BUNDLED']]);
+  const env = {NODE_EXTRA_CA_CERTS: '/c/ca.pem', NODE_TLS_REJECT_UNAUTHORIZED: '0', PATH: '/bin'};
+  const got = ca().applyAtStart(where, {env, platform: 'linux', tls: fakeTls(), canExecve: true});
+  assert.deepStrictEqual(got.action, 'restart');
+  assert.deepStrictEqual(Object.keys(env).sort(), ['CH_LOCAL_TRUST_IGNORED', 'PATH']);
+  assert.strictEqual(env.CH_LOCAL_TRUST_IGNORED, 'NODE_EXTRA_CA_CERTS,NODE_TLS_REJECT_UNAUTHORIZED');
+  // (after the restart: the names are said, the marker gone; a marker naming anything else is not believed)
+  const again = ca().applyAtStart(where, {env, platform: 'linux', tls: fakeTls(), canExecve: true});
+  assert.deepStrictEqual([again.action, again.dropped, 'CH_LOCAL_TRUST_IGNORED' in env], [null, ['NODE_EXTRA_CA_CERTS', 'NODE_TLS_REJECT_UNAUTHORIZED'], false]);
+  const forged = {CH_LOCAL_TRUST_IGNORED: 'PATH,`rm`'};
+  assert.deepStrictEqual(ca().applyAtStart(where, {env: forged, platform: 'linux', tls: fakeTls(), canExecve: true}).dropped, []);
+  // (one read later -- NODE_TLS_REJECT_UNAUTHORIZED -- needs no restart: deleting it is enough)
+  const later = {NODE_TLS_REJECT_UNAUTHORIZED: '0'};
+  const l = ca().applyAtStart(where, {env: later, platform: 'linux', tls: fakeTls(), canExecve: true});
+  assert.deepStrictEqual([l.action, l.dropped, later], [null, ['NODE_TLS_REJECT_UNAUTHORIZED'], {}]);
 });
 
-test('a file that can\'t be read at start: no extra CAs anywhere, and why', () => {
+test('one read at launch, on Windows: fixed in-process from the bundled store where Node can; refused where it can\'t', () => {
+  const {where} = setup();
+  const tls = fakeTls({extra: ['INHERITED']});
+  const env = {NODE_EXTRA_CA_CERTS: 'C:\\c\\ca.pem'};
+  const got = ca().applyAtStart(where, {env, platform: 'win32', tls, canExecve: false});
+  assert.deepStrictEqual([got.action, got.dropped, tls.set], [null, ['NODE_EXTRA_CA_CERTS'], ['BUNDLED']]);
+  const old = ca().applyAtStart(where, {env: {NODE_USE_SYSTEM_CA: '1', NODE_EXTRA_CA_CERTS: 'x'}, platform: 'win32', tls: fakeTls({available: false}), canExecve: false});
+  assert.deepStrictEqual(old.action, {refuse: `ch-local can't run here while NODE_EXTRA_CA_CERTS and NODE_USE_SYSTEM_CA are set in its environment: ${NOTE} is needed to ignore them; unset them, or upgrade Node`});
+  const one = ca().applyAtStart(where, {env: {NODE_EXTRA_CA_CERTS: 'x'}, platform: 'win32', tls: fakeTls({available: false}), canExecve: false});
+  assert.deepStrictEqual(one.action, {refuse: `ch-local can't run here while NODE_EXTRA_CA_CERTS is set in its environment: ${NOTE} is needed to ignore it; unset it, or upgrade Node`});
+});
+
+test('the restart, for real: a ch-local started with NODE_EXTRA_CA_CERTS runs once more, in the same process, without it', {skip: !POSIX || typeof process.execve !== 'function'}, () => {
+  const dir = tmp('ch-extraca-exec-');
+  const probe = path.join(dir, 'probe.js');
+  fs.writeFileSync(probe, `require('fs').appendFileSync(${JSON.stringify(path.join(dir, 'seen'))}, process.pid + ' ' + (process.env.NODE_EXTRA_CA_CERTS || '-') + '\\n');`);
+  const home = path.join(dir, 'home');
+  const r = require('node:child_process').spawnSync(process.execPath, ['-r', probe, path.join(__dirname, '..', 'bin', 'ch-local.js'), 'help'],
+    {env: {PATH: process.env.PATH, HOME: dir, COUNTINGHOUSE_HOME: home, NODE_EXTRA_CA_CERTS: path.join(dir, 'client.pem')}, encoding: 'utf8', timeout: 60000});
+  // (what the command answers is not the point: the probe sees each start of the process)
+  assert.ok(r.error == null && r.status != null, String(r.error));
+  const seen = fs.readFileSync(path.join(dir, 'seen'), 'utf8').trim().split('\n').map((l) => l.split(' '));
+  assert.strictEqual(seen.length, 2, JSON.stringify(seen));
+  assert.ok(seen[0][0] === seen[1][0], 'the same process');
+  assert.deepStrictEqual([seen[0][1], seen[1][1]], [path.join(dir, 'client.pem'), '-']);
+});
+
+test('the setting\'s file: in-process from the default store plus its certificates; children get a private copy', {skip: !POSIX}, () => {
   const {where, home} = setup();
-  fs.writeFileSync(where.settings, JSON.stringify({version: 1, values: {extraCaCerts: path.join(home, 'gone.pem')}}));
-  const env = {};
-  const tls = fakeTls({extra: []});
-  const got = require('../lib/extra-ca').applyAtStart(where, {env, tls});
-  assert.deepStrictEqual([got.problem, env.NODE_EXTRA_CA_CERTS, tls.set], ['not found', undefined, ['BUNDLED']]);
+  const file = pemFile(home, PEM + '\n' + PEM2 + '\n');
+  setTo(where, file);
+  const tls = fakeTls();
+  const got = ca().applyAtStart(where, {env: {}, platform: process.platform, tls, canExecve: true});
+  assert.deepStrictEqual([got.value, got.problem, got.inProcess], [file, null, 'applied']);
+  assert.deepStrictEqual(tls.set, ['BUNDLED', PEM.trim(), PEM2.trim()]);
+  const child = ca().childEnv(where, {platform: process.platform, tls});
+  const copy = path.join(where.run, 'extra-ca.pem');
+  assert.deepStrictEqual(child, {NODE_EXTRA_CA_CERTS: copy});
+  assert.strictEqual(fs.readFileSync(copy, 'utf8'), PEM.trim() + '\n' + PEM2.trim() + '\n');
+  assert.strictEqual(fs.statSync(copy).mode & 0o777, 0o600);
+  // (the setting reset: the next child gets nothing, and the copy is gone -- decided at each spawn, from this home: I3)
+  setTo(where, null);
+  assert.deepStrictEqual(ca().childEnv(where, {platform: process.platform, tls}), {});
+  assert.ok(!fs.existsSync(copy));
 });
 
-test('a Node without setDefaultCACertificates: the children still get the file; in-process says unavailable', () => {
+test('a file another user could change, one that is not certificates, or one swapped while read: not used', {skip: !POSIX}, () => {
   const {where, home} = setup();
   const file = pemFile(home);
-  fs.writeFileSync(where.settings, JSON.stringify({version: 1, values: {extraCaCerts: file}}));
+  setTo(where, file);
+  fs.chmodSync(file, 0o666);
+  assert.deepStrictEqual([ca().stateOf(where, {tls: fakeTls()}).problem, ca().childEnv(where, {tls: fakeTls()})], ['another user could change it', {}]);
+  fs.chmodSync(file, 0o644);
+  fs.chmodSync(home, 0o777);
+  try {
+    // (no ceiling read: one in an open home is itself not trusted, which would answer first)
+    assert.strictEqual(ca().stateOf(where, {tls: fakeTls(), ceiling: null}).problem, 'another user could change it', 'a folder above it');
+  } finally { fs.chmodSync(home, 0o700); }
+  fs.writeFileSync(file, '-----BEGIN CERTIFICATE-----\nnot base64 at all\n-----END CERTIFICATE-----\n');
+  assert.strictEqual(ca().stateOf(where, {tls: fakeTls()}).problem, 'not a valid certificate file');
+  fs.writeFileSync(file, 'hello\n');
+  assert.strictEqual(ca().stateOf(where, {tls: fakeTls()}).problem, 'not a valid certificate file', 'no certificate at all');
+  fs.writeFileSync(file, PEM);
+  // (the file swapped between the check and the read: another inode than the one checked)
+  const swapped = ca().stateOf(where, {tls: fakeTls(), beforeRead: () => { fs.rmSync(file); pemFile(home, PEM2); }});
+  assert.strictEqual(swapped.problem, 'it changed while it was read');
+  // (a bad file: nothing set at start, and no claim that a client's variable was dropped)
+  fs.writeFileSync(file, 'hello\n');
+  const tls = fakeTls();
   const env = {};
-  const got = require('../lib/extra-ca').applyAtStart(where, {env, tls: fakeTls({available: false})});
-  assert.deepStrictEqual([got.inProcess, env.NODE_EXTRA_CA_CERTS], ['unavailable', file]);
+  const got = ca().applyAtStart(where, {env, tls, canExecve: true});
+  assert.deepStrictEqual([got.problem, got.dropped, tls.set, env], ['not a valid certificate file', [], null, {}]);
 });
 
-test('the operator\'s ceiling forbids it: a set refused, and a start uses none', () => {
+test('system: the OS store in-process and for children (NODE_USE_SYSTEM_CA, never NODE_OPTIONS); a Node that can\'t: none anywhere', () => {
+  const {where} = setup();
+  setTo(where, 'system');
+  const tls = fakeTls();
+  const got = ca().applyAtStart(where, {env: {}, tls, canExecve: true});
+  assert.deepStrictEqual([got.value, got.problem, got.inProcess, tls.set], ['system', null, 'applied', ['BUNDLED', 'SYSTEM']]);
+  assert.deepStrictEqual(ca().childEnv(where, {tls}), {NODE_USE_SYSTEM_CA: '1'});
+  const old = fakeTls({available: false});
+  const o = ca().applyAtStart(where, {env: {}, tls: old, canExecve: true});
+  assert.deepStrictEqual([o.problem, o.by, old.set], ['needs a newer Node', 'node', null]);
+  assert.deepStrictEqual(ca().childEnv(where, {tls: old}), {});
+  // (a child Node that isn't this one: not assumed to have it)
+  assert.deepStrictEqual(ca().childEnv(where, {tls, nodeIsSelf: false}), {});
+});
+
+test('the operator\'s ceiling forbids it: a set refused, and a start and a child use none', () => {
   const {where, home} = setup();
   const file = pemFile(home);
   const ceiling = {state: 'trusted', ceiling: {forbid: ['extraCaCerts']}};
   assert.strictEqual(require('../lib/ceiling').ceilingRefusal(ceiling, 'extraCaCerts', file).code, 'SETTING_FORBIDDEN_BY_CEILING');
-  fs.writeFileSync(where.settings, JSON.stringify({version: 1, values: {extraCaCerts: file}}));
-  const env = {};
-  const got = require('../lib/extra-ca').applyAtStart(where, {env, tls: fakeTls({extra: []}), ceiling});
-  assert.deepStrictEqual([got.problem, env.NODE_EXTRA_CA_CERTS], ['the operator\'s ceiling forbids it', undefined]);
+  setTo(where, file);
+  const tls = fakeTls();
+  const got = ca().applyAtStart(where, {env: {}, tls, ceiling, canExecve: true});
+  assert.deepStrictEqual([got.problem, tls.set], ['the operator\'s ceiling forbids it', null]);
+  assert.deepStrictEqual(ca().childEnv(where, {tls, ceiling}), {});
 });
 
-test('the client\'s variable never rides an allowlist: the runtime\'s and the daemon\'s', () => {
+test('the client\'s variables never ride an allowlist: the runtime\'s and the daemon\'s', () => {
   const sc = require('../lib/shim-config');
-  const env = {NODE_EXTRA_CA_CERTS: '/client/ca.pem', PATH: '/bin', HOME: '/h'};
-  assert.ok(!('NODE_EXTRA_CA_CERTS' in sc.allowedEnv(env, 'linux')));
-  assert.ok(!('NODE_EXTRA_CA_CERTS' in sc.runtimeEnv(env, 'linux')), 'a runtime of its own: only from the process\'s env, which applyAtStart set');
+  const env = {NODE_EXTRA_CA_CERTS: '/client/ca.pem', NODE_USE_SYSTEM_CA: '1', SSL_CERT_FILE: '/c', PATH: '/bin', HOME: '/h'};
+  for (const got of [sc.allowedEnv(env, 'linux'), sc.runtimeEnv(env, 'linux')]) assert.deepStrictEqual(Object.keys(got).sort(), ['HOME', 'PATH']);
 });
 
-test('gh is run with no NODE_EXTRA_CA_CERTS at all (`gh auth token` makes no HTTPS call)', async () => {
+test('npm runs with an allowlisted environment: the trust variables never, its cache, offline and proxies kept, the setting\'s trust added', async () => {
+  const {where} = setup();
+  setTo(where, 'system');
   const seen = [];
-  const io = Object.assign(fakeIo({env: {NODE_EXTRA_CA_CERTS: '/client/ca.pem', PATH: '/bin'}}), {
-    platform: 'linux', exec: async (cmd, args, opts) => { seen.push(opts.env); return {status: 0, stdout: 'test-token-value\n'}; }});
+  const io = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: where.home, PATH: '/bin', HOME: '/h', npm_config_cafile: '/c/a.pem', npm_config_userconfig: '/c/npmrc',
+    npm_config_cache: '/x/cache', npm_config_offline: 'true', npm_config_https_proxy: 'http://p.invalid:9', HTTPS_PROXY: 'http://p.invalid:9', NODE_OPTIONS: '--require /x.js',
+    SSL_CERT_FILE: '/c/a.pem', SECRET_TOKEN: 'x'}}), {node: process.execPath, platform: 'linux', exec: async (cmd, args, opts) => { seen.push(opts.env); return {status: 0, stdout: '', stderr: ''}; }});
+  await require('../lib/npm').npm(io, ['--version'], where.home);
+  const want = ['HOME', 'HTTPS_PROXY', 'PATH', 'npm_config_cache', 'npm_config_https_proxy', 'npm_config_offline'];
+  // (the OS store where this Node can give it to its children)
+  if (typeof tlsReal.setDefaultCACertificates === 'function') want.push('NODE_USE_SYSTEM_CA');
+  assert.deepStrictEqual(Object.keys(seen[0]).sort(), want.sort());
+});
+
+test('gh: no trust variable in its environment, and run by its full path from PATH, never from the working directory', async () => {
+  const seen = [];
+  const bin = tmp('ch-extraca-gh-bin-');
+  const gh = path.join(bin, process.platform === 'win32' ? 'gh.exe' : 'gh');
+  fs.writeFileSync(gh, '');
+  fs.chmodSync(gh, 0o755);
+  const io = Object.assign(fakeIo({env: {NODE_EXTRA_CA_CERTS: '/client/ca.pem', SSL_CERT_FILE: '/c', PATH: ['.', '', 'relative/bin', bin].join(path.delimiter)}}), {
+    platform: process.platform, ghPath: undefined, exec: async (cmd, args, opts) => { seen.push({cmd, env: opts.env}); return {status: 0, stdout: 'test-token-value\n'}; }});
   await require('../lib/github-token').ghToken(io, tmp('ch-extraca-gh-'));
   assert.strictEqual(seen.length, 1);
-  assert.ok(!('NODE_EXTRA_CA_CERTS' in seen[0]), JSON.stringify(Object.keys(seen[0])));
+  assert.strictEqual(seen[0].cmd, gh);
+  assert.ok(!('NODE_EXTRA_CA_CERTS' in seen[0].env) && !('SSL_CERT_FILE' in seen[0].env), JSON.stringify(Object.keys(seen[0].env)));
+  // (no gh on PATH's absolute entries -- one in the working directory only: not run at all)
+  const cwdOnly = tmp('ch-extraca-gh-cwd-');
+  fs.writeFileSync(path.join(cwdOnly, path.basename(gh)), '');
+  fs.chmodSync(path.join(cwdOnly, path.basename(gh)), 0o755);
+  let ran = false;
+  const none = Object.assign(fakeIo({env: {PATH: ['.', ''].join(path.delimiter)}}), {platform: process.platform, ghPath: undefined, exec: async () => { ran = true; return {status: 0, stdout: 'test-token-value\n'}; }});
+  const before = process.cwd();
+  process.chdir(cwdOnly);
+  let r;
+  try { r = await require('../lib/github-token').ghToken(none, tmp('ch-extraca-gh-')); } finally { process.chdir(before); }
+  assert.deepStrictEqual([ran, /was not found/.test(r.why)], [false, true]);
 });
 
 // the daemon is ch-local.js too (applyAtStart runs first in it); it makes no in-process HTTPS call of its own: its only
-// network is the runtime it starts (a child, given the setting's file by start) -- pinned by reading what it requires
+// network is the runtime it starts (a child, given the setting's trust by start) -- pinned by reading what it requires
 test('the daemon\'s module makes no in-process HTTPS call', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'lib', 'daemon.js'), 'utf8');
   assert.ok(!/\bfetch\(|require\('node:https'\)|require\('https'\)|io\.fetch/.test(src), 'lib/daemon.js reaches the network itself');
 });
 
-test('status says the setting in business\'s words: in use; Node without the feature; a file that can\'t be read', () => {
+test('status and the notice in business\'s words', {skip: !POSIX}, () => {
   const {where, home} = setup();
-  const ca = require('../lib/extra-ca');
   const file = pemFile(home);
-  fs.writeFileSync(where.settings, JSON.stringify({version: 1, values: {extraCaCerts: file}}));
-  const opts = {settingsCommand: 'ch-local settings set extraCaCerts none', env: {}};
-  assert.deepStrictEqual(ca.statusLines(where, {...opts, tls: fakeTls()}), [`extra certificate authorities: ${file} (the setting extraCaCerts)`]);
-  assert.deepStrictEqual(ca.statusLines(where, {...opts, tls: fakeTls({available: false}), version: 'v22.16.0'}), [
+  setTo(where, file);
+  const opts = {settingsCommand: 'ch-local settings set extraCaCerts none', fileCommand: 'ch-local settings set extraCaCerts <file>', env: {}};
+  assert.deepStrictEqual(ca().statusLines(where, {...opts, tls: fakeTls()}), [`extra certificate authorities: ${file} (the setting extraCaCerts)`]);
+  assert.deepStrictEqual(ca().statusLines(where, {...opts, tls: fakeTls({available: false}), version: 'v22.16.0'}), [
     `extra certificate authorities: ${file} (the setting extraCaCerts)`,
-    'extra certificate authorities aren\'t used by ch-local\'s own downloads on Node v22.16.0: Node 22.19 or later is needed (the runtime still uses them)']);
+    `extra certificate authorities aren't used by ch-local's own downloads on Node v22.16.0: ${NOTE} is needed (the runtime still uses them)`]);
   fs.rmSync(file);
-  assert.deepStrictEqual(ca.statusLines(where, {...opts, tls: fakeTls()}),
+  assert.deepStrictEqual(ca().statusLines(where, {...opts, tls: fakeTls()}),
     [`extra certificate authorities: not used: ${file} (the setting extraCaCerts) can't be read (not found); fix the file, or run \`ch-local settings set extraCaCerts none\``]);
+  setTo(where, 'system');
+  assert.deepStrictEqual(ca().statusLines(where, {...opts, tls: fakeTls()}), ['extra certificate authorities: the operating system\'s certificate store (the setting extraCaCerts)']);
+  assert.deepStrictEqual(ca().statusLines(where, {...opts, tls: fakeTls({available: false}), version: 'v22.16.0'}),
+    [`extra certificate authorities: not used: the operating system's certificate store (the setting extraCaCerts) needs ${NOTE}, and this Node is v22.16.0: upgrade Node, or name a PEM file instead (\`ch-local settings set extraCaCerts <file>\`)`]);
+  assert.deepStrictEqual(ca().statusLines(where, {...opts, tls: fakeTls(), ceiling: {state: 'trusted', ceiling: {forbid: ['extraCaCerts']}}}),
+    ['extra certificate authorities: not used: the operating system\'s certificate store (the setting extraCaCerts), because the operator\'s ceiling forbids it']);
+  const cmds = ['ch-local settings set extraCaCerts <file>', 'ch-local settings set extraCaCerts system'];
+  assert.strictEqual(ca().ignoredLine(['NODE_EXTRA_CA_CERTS'], ...cmds),
+    'NODE_EXTRA_CA_CERTS in a client\'s environment is not used: countinghouse takes extra certificate authorities only from its setting extraCaCerts, and never lets an environment turn certificate checks off; to trust extra certificate authorities, run `ch-local settings set extraCaCerts <file>` at a terminal, or `ch-local settings set extraCaCerts system` for the operating system\'s certificate store');
+  assert.match(ca().ignoredLine(['NODE_EXTRA_CA_CERTS', 'NODE_OPTIONS'], ...cmds), /^NODE_EXTRA_CA_CERTS, NODE_OPTIONS in a client's environment are not used: /);
 });
