@@ -234,9 +234,14 @@ function main() {
   // extraCaCerts only -- lib/extra-ca.js; the 1.1 trust must-fix (c). Any case on Windows.)
   // (named for the ch-local it hands over to, which says so once for the home: CH_LOCAL_TRUST_IGNORED -- the Fable high
   // on #260, M5)
+  // (as "<pid>:<names>", this process's pid: the launcher it execs keeps it, and the one it spawns on Windows has it as
+  // its parent's; an inherited marker -- a client's own -- is never passed on)
   let droppedCa = false;
-  for (const k of Object.keys(process.env)) if (k.toUpperCase() === 'NODE_EXTRA_CA_CERTS') { delete process.env[k]; droppedCa = true; }
-  if (droppedCa) process.env.CH_LOCAL_TRUST_IGNORED = 'NODE_EXTRA_CA_CERTS';
+  for (const k of Object.keys(process.env)) {
+    if (k.toUpperCase() === 'CH_LOCAL_TRUST_IGNORED') delete process.env[k];
+    else if (k.toUpperCase() === 'NODE_EXTRA_CA_CERTS') { delete process.env[k]; droppedCa = true; }
+  }
+  if (droppedCa) process.env.CH_LOCAL_TRUST_IGNORED = `${process.pid}:NODE_EXTRA_CA_CERTS`;
   // (a failed execve ends Node 22 and 24 outright, so only a call that can't
   // fail is made: POSIX, this Node's own executable, runnable from where it
   // is. And nothing touches stdin, stdout or stderr before it, so the pipes

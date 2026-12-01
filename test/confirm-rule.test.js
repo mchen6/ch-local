@@ -252,3 +252,39 @@ test('historyCountsOff: the shared table, case by case', () => {
     fs.rmSync(home, {recursive: true, force: true});
   }
 });
+
+// Matt (11-30, DECISIONS fd19506e; the Fable high on #260, M6): a change that adds trust through extraCaCerts -- a file
+// or system -- is confirmed at a terminal always, even with confirmAtTerminal off; none (a tightening) never is refused
+test('extraCaCerts: a file or system only at a terminal, even with the confirmations off; none from anywhere', async () => {
+  for (const settings of [on, off]) {
+    for (const next of ['/etc/ssl/company.pem', 'system']) assert.strictEqual(confirmBy('loosen-setting', {settings, setting: 'extraCaCerts', next}), 'terminal', `${next}`);
+  }
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const os = require('node:os');
+  const {cliSet} = require('../lib/cli-change');
+  const {layout} = require('../lib/home');
+  const {fakeIo} = require('./fake-io');
+  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-confirm-ca-')));
+  const where = layout({COUNTINGHOUSE_HOME: home});
+  try {
+    fs.chmodSync(home, 0o700);
+    const pem = path.join(home, 'ca.pem');
+    fs.writeFileSync(pem, require('node:tls').rootCertificates[0] + '\n', {mode: 0o644});
+    // (the confirmations turned off at a terminal, so the off counts)
+    const tty = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: home}, answers: ['y']}), {interactive: true});
+    assert.strictEqual((await cliSet(where, 'confirmAtTerminal', 'off', tty)).code, 0, tty.err);
+    for (const value of [pem, 'system']) {
+      const shell = fakeIo({env: {COUNTINGHOUSE_HOME: home}});
+      assert.strictEqual((await cliSet(where, 'extraCaCerts', value, shell)).code, 2, `${value}: ${shell.err}`);
+      assert.match(shell.err, /^ch-local: changing extraCaCerts to .+ loosens a guarding setting, which is confirmed at a terminal: run it in one; nothing was changed$/m, 'the terminal-only words');
+    }
+    assert.strictEqual(require('../lib/settings').readSettings(where).values.extraCaCerts, undefined, 'nothing stored');
+    const yes = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: home}, answers: ['y']}), {interactive: true});
+    assert.strictEqual((await cliSet(where, 'extraCaCerts', pem, yes)).code, 0, yes.err);
+    const shell = fakeIo({env: {COUNTINGHOUSE_HOME: home}});
+    assert.strictEqual((await cliSet(where, 'extraCaCerts', 'none', shell)).code, 0, `none from a shell: ${shell.err}`);
+  } finally {
+    fs.rmSync(home, {recursive: true, force: true});
+  }
+});

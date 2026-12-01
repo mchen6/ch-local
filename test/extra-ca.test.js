@@ -69,6 +69,12 @@ test('every TLS-trust variable a client\'s environment carries is dropped and na
   const win = {node_extra_ca_certs: 'x', Node_Options: '--use-openssl-ca', node_tls_reject_unauthorized: '0'};
   assert.deepStrictEqual(ca().dropTrustEnv(win, 'win32'), ['NODE_EXTRA_CA_CERTS', 'NODE_TLS_REJECT_UNAUTHORIZED', 'NODE_OPTIONS']);
   assert.deepStrictEqual(Object.keys(win), []);
+  // (quotes inside the flag, which Node's NODE_OPTIONS parser removes: --use-"system"-ca is --use-system-ca to Node --
+  // the Fable high on #260, M4; a backslash taken out too, fail closed)
+  for (const v of ['--use-"system"-ca', "--use-'openssl'-ca", '--use-\\system-ca']) {
+    const e = {NODE_OPTIONS: v};
+    assert.deepStrictEqual(ca().dropTrustEnv(e, 'linux'), ['NODE_OPTIONS'], v);
+  }
   // (on POSIX a name is its own spelling: node_extra_ca_certs is no variable Node reads)
   assert.deepStrictEqual(ca().dropTrustEnv({node_extra_ca_certs: 'x'}, 'linux'), []);
 });
@@ -79,11 +85,11 @@ test('one read at launch, on POSIX: the process restarts itself without it (exec
   const got = ca().applyAtStart(where, {env, platform: 'linux', tls: fakeTls(), canExecve: true});
   assert.deepStrictEqual(got.action, 'restart');
   assert.deepStrictEqual(Object.keys(env).sort(), ['CH_LOCAL_TRUST_IGNORED', 'PATH']);
-  assert.strictEqual(env.CH_LOCAL_TRUST_IGNORED, 'NODE_EXTRA_CA_CERTS,NODE_TLS_REJECT_UNAUTHORIZED');
+  assert.strictEqual(env.CH_LOCAL_TRUST_IGNORED, `${process.pid}:NODE_EXTRA_CA_CERTS,NODE_TLS_REJECT_UNAUTHORIZED`, 'bound to this process, which execve keeps');
   // (after the restart: the names are said, the marker gone; a marker naming anything else is not believed)
   const again = ca().applyAtStart(where, {env, platform: 'linux', tls: fakeTls(), canExecve: true});
   assert.deepStrictEqual([again.action, again.dropped, 'CH_LOCAL_TRUST_IGNORED' in env], [null, ['NODE_EXTRA_CA_CERTS', 'NODE_TLS_REJECT_UNAUTHORIZED'], false]);
-  const forged = {CH_LOCAL_TRUST_IGNORED: 'PATH,`rm`'};
+  const forged = {CH_LOCAL_TRUST_IGNORED: `${process.pid}:PATH,\`rm\``};
   assert.deepStrictEqual(ca().applyAtStart(where, {env: forged, platform: 'linux', tls: fakeTls(), canExecve: true}).dropped, []);
   // (one read later -- NODE_TLS_REJECT_UNAUTHORIZED -- needs no restart: deleting it is enough)
   const later = {NODE_TLS_REJECT_UNAUTHORIZED: '0'};
@@ -376,6 +382,10 @@ test('a set refuses what a start would not use: a file another user could change
     assert.throws(() => settings.planSetting(where, 'extraCaCerts', bad), (e) => e.code === 'SETTING_OUT_OF_BOUNDS', JSON.stringify(bad));
   }
   assert.strictEqual(ca().fileProblem(path.join(home, 'tab\t.pem')), 'the path holds a control character');
+  // (the refusal names that reason and shows the value as JSON: no raw escape reaches the terminal; a bidi mark too)
+  for (const bad of [path.join(home, 'esc\u001b]0;x\u0007.pem'), path.join(home, '\u202emep.ac')]) {
+    assert.throws(() => settings.planSetting(where, 'extraCaCerts', bad), (e) => /\(the path holds a control character\)/.test(e.message) && !/[\u0000-\u001f\u202e]/.test(e.message), JSON.stringify(bad));
+  }
   // (a hand edit that stores one makes the settings file one that can't be used, as any value out of its bounds does)
   fs.writeFileSync(where.settings, JSON.stringify({version: 1, values: {extraCaCerts: path.join(home, 'esc\u001b.pem')}}));
   assert.ok(settings.readSettings(where).error != null);
@@ -393,4 +403,35 @@ test('system needs Node 22.19 or 24.6: on 24.5 it is used nowhere, and status na
   assert.deepStrictEqual(ca().childEnv(where, {tls, version: 'v24.6.0'}), {NODE_USE_SYSTEM_CA: '1'});
   assert.deepStrictEqual(ca().statusLines(where, {settingsCommand: 'x', fileCommand: 'ch-local settings set extraCaCerts <file>', tls, version: 'v24.5.0', env: {}}),
     ['extra certificate authorities: not used: the operating system\'s certificate store (the setting extraCaCerts) needs Node 22.19 or later (on Node 24, 24.6 or later), and this Node is v24.5.0: upgrade Node, or name a PEM file instead (`ch-local settings set extraCaCerts <file>`)']);
+});
+
+// The code review of round 2: (1) a rebuild that throws after a launch-read variable was dropped never leaves the
+// client's trust in place: Node's bundled store alone, else a refusal; (2) the marker a restart carries is believed only
+// for this process (its own pid, or its parent's: launch.js spawns on Windows), and the once-per-home notice is gated by
+// the names it told, so a forged marker can't hide a real notice later
+test('a rebuild that throws after a launch-read variable: the bundled store alone, else refused; never the client\'s trust', () => {
+  const {where} = setup();
+  setTo(where, 'system');
+  const t = fakeTls();
+  t.getCACertificates = (k) => { if (k === 'system') throw new Error('broken store'); return k === 'bundled' ? ['BUNDLED'] : ['BUNDLED', 'INHERITED']; };
+  const got = ca().applyAtStart(where, {env: {NODE_EXTRA_CA_CERTS: 'x'}, platform: 'win32', tls: t, canExecve: false});
+  assert.deepStrictEqual([got.action, t.set], [null, ['BUNDLED']], 'the bundled store alone');
+  const broken = fakeTls();
+  broken.setDefaultCACertificates = () => { throw new Error('rejected'); };
+  const r = ca().applyAtStart(where, {env: {NODE_EXTRA_CA_CERTS: 'x'}, platform: 'win32', tls: broken, canExecve: false});
+  assert.ok(r.action != null && typeof r.action.refuse === 'string' && /NODE_EXTRA_CA_CERTS/.test(r.action.refuse), JSON.stringify(r.action));
+});
+
+test('the restart\'s marker is believed for this process only, and a told name never hides another', () => {
+  const {where} = setup();
+  const mine = ca().applyAtStart(where, {env: {CH_LOCAL_TRUST_IGNORED: `${process.pid}:NODE_EXTRA_CA_CERTS`}, platform: 'linux', tls: fakeTls(), canExecve: true});
+  assert.deepStrictEqual(mine.dropped, ['NODE_EXTRA_CA_CERTS']);
+  const forged = ca().applyAtStart(where, {env: {CH_LOCAL_TRUST_IGNORED: '12345678:NODE_TLS_REJECT_UNAUTHORIZED'}, platform: 'linux', tls: fakeTls(), canExecve: true, pid: 4242, ppid: 4241});
+  assert.deepStrictEqual(forged.dropped, [], 'another process\'s marker');
+  assert.deepStrictEqual(ca().applyAtStart(where, {env: {CH_LOCAL_TRUST_IGNORED: 'NODE_EXTRA_CA_CERTS'}, platform: 'linux', tls: fakeTls(), canExecve: true}).dropped, [], 'no pid');
+  const said = [];
+  ca().tellIgnoredOnce(where, ['NODE_TLS_REJECT_UNAUTHORIZED'], (l) => said.push(l));
+  ca().tellIgnoredOnce(where, ['NODE_EXTRA_CA_CERTS'], (l) => said.push(l));
+  ca().tellIgnoredOnce(where, ['NODE_EXTRA_CA_CERTS'], (l) => said.push(l));
+  assert.deepStrictEqual(said.map((l) => l.split(' ')[0]), ['NODE_TLS_REJECT_UNAUTHORIZED', 'NODE_EXTRA_CA_CERTS'], 'each name once; one never hides another');
 });

@@ -75,7 +75,7 @@ test('it writes runtime.lockfile from the two tarballs, and nothing else of the 
     assert.ok(fs.readFileSync(s.releasePins, 'utf8').endsWith('}\n'));
     // (npm is asked for a lockfile only: no install, no scripts, no optional dependencies)
     assert.strictEqual(calls.length, 1);
-    assert.deepStrictEqual(calls[0].args, ['install', '--package-lock-only', '--omit=optional', '--ignore-scripts', '--no-audit', '--no-fund']);
+    assert.deepStrictEqual(calls[0].args, ['install', '--package-lock-only', '--omit=optional', '--ignore-scripts', '--no-audit', '--no-fund', '--strict-ssl=true']);
     assert.ok(!fs.existsSync(calls[0].cwd), 'its working folder is removed');
   } finally { fs.rmSync(s.dir, {recursive: true, force: true}); }
 });
