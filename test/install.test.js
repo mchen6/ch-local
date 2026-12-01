@@ -479,7 +479,8 @@ test('--from with this platform\'s shim in the folder: placed by its pinned sha5
   fs.chmodSync(path.join(h, 'run'), 0o700);
   fs.chmodSync(runDir, 0o700);
   fs.writeFileSync(path.join(runDir, 'failed.json'), JSON.stringify({v: 1, at: Date.now(), exit: 1, signal: null, reason: 'restarts-exhausted'}), {mode: 0o600});
-  if (process.platform !== 'win32') assert.match(await statusOf(), /^the shared runtime: gave up \(it failed 5 times in 10 minutes\); the sessions run their own runtimes for now$/m);
+  // (and the way back, business's words: restart starts it again, or a new session does once the record is 2 minutes old)
+  if (process.platform !== 'win32') assert.match(await statusOf(), /^the shared runtime: gave up \(it failed 5 times in 10 minutes\); the sessions run their own runtimes for now: `[^`]+ restart` starts it again, or a new session does after 2 minutes$/m);
   // (one a session would ignore -- stale -- is no "gave up", as the shim
   // reads it: the medium on the closing pass, 1)
   fs.writeFileSync(path.join(runDir, 'failed.json'), JSON.stringify({v: 1, at: Date.now() - 600001, exit: 1, signal: null, reason: 'restarts-exhausted'}), {mode: 0o600});

@@ -18,7 +18,7 @@ use crate::trust;
 /// The file's largest size.
 pub const MAX_BYTES: usize = 512;
 /// Fresh: `now - FRESH_PAST_MS <= at <= now + FRESH_FUTURE_MS`.
-pub const FRESH_PAST_MS: i128 = 600_000;
+pub const FRESH_PAST_MS: i128 = 120_000;
 pub const FRESH_FUTURE_MS: i128 = 60_000;
 const SAFE_MAX: u64 = 9_007_199_254_740_991;
 

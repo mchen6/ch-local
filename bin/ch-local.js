@@ -232,7 +232,8 @@ async function main(argv, io) {
     if (command === 'remove-module') return await require('../lib/own-command').removeModule({name: p.name}, io);
     if (command === 'rollback') return await require('../lib/rollback').rollback({}, io);
     if (command === 'status') return await require('../lib/packs-command').status({}, io);
-    if (command === 'restart') return await require('../lib/restart-command').restart({}, io);
+    // (with no shared runtime running, restart starts one, as a session would: Matt, 12-01)
+    if (command === 'restart') return await require('../lib/restart-command').restart({}, Object.assign(io, {spawnDaemon: (args, {handoff}) => require('../lib/handoff-io').spawnDaemon(args[2], args, {handoff, env: process.env})}));
     if (command === 'add') return await require('../lib/clients').add(p.client, io);
     if (command === 'credentials') return await require('../lib/credentials-command').credentials({action: p.action, name: p.name, to: p.to}, io);
     if (command === 'uninstall') return await require('../lib/uninstall').uninstall({keepData: p.keepData}, io);

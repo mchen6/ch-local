@@ -772,17 +772,45 @@ test('A5: ch-local restart restarts the shared runtime over its requests, and sa
   }
 });
 
-test('A5: ch-local restart with no shared runtime, or one that does not restart in time, says so and exits 1', async(t) => {
+// Matt (12-01): with no shared runtime running, `ch-local restart` starts one, a gave-up record (failed.json) cleared
+// first; the sessions on their own runtimes move to it when they reconnect (business's words)
+test('restart with no shared runtime starts one, a gave-up record cleared first; said, and how sessions move to it', async() => {
   const {fakeIo} = require('./fake-io');
   const {restart} = require('../lib/restart-command');
-  const {home} = setup();
-  try {
-    const none = fakeIo({env: {COUNTINGHOUSE_HOME: home}});
-    assert.strictEqual(await restart({}, none), 1);
-    assert.match(none.out, /^no shared runtime runs here: restart your client, whose own runtime takes the change at its start$/m);
-  } finally {
-    fs.rmSync(home, {recursive: true, force: true});
+  const move = 'sessions running their own runtime now move to it when they reconnect (in Claude Code, /mcp) or restart';
+  for (const gaveUp of [false, true]) {
+    const w = setup();
+    const daemons = [];
+    try {
+      const runDir = path.join(w.home, 'run', 'daemon');
+      if (gaveUp) {
+        fs.mkdirSync(runDir, {recursive: true, mode: 0o700});
+        fs.writeFileSync(path.join(runDir, 'failed.json'), `${JSON.stringify({v: 1, at: Date.parse('2026-12-01T10:00:00Z'), exit: 1, signal: null, reason: 'never-listened'})}\n`, {mode: 0o600});
+      }
+      const s = scripted(w.home);
+      const r = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: w.home, TZ: 'UTC'}}), {restartWaitMs: 20000,
+        spawnDaemon: (args) => { assert.deepStrictEqual(args.slice(0, 3), ['daemon', '--home', w.home]); daemons.push(daemon({home: w.home}, w.io, {run: s.run})); return true; }});
+      const now = Date.now;
+      if (gaveUp) Date.now = () => Date.parse('2026-12-01T10:01:00Z');
+      let code;
+      try { code = await restart({}, r); } finally { Date.now = now; }
+      assert.strictEqual(code, 0, r.out + r.err);
+      assert.strictEqual(daemons.length, 1, 'one daemon started');
+      assert.ok(!fs.existsSync(path.join(runDir, 'failed.json')), 'the record cleared');
+      assert.match(r.out, gaveUp
+        ? new RegExp(`^the shared runtime had given up \\(it never listened, 2026-12-01T10:00:00\\+00:00\\); that record is cleared, and the shared runtime started; ${move.replace(/[()/]/g, '\\$&')}$`, 'm')
+        : new RegExp(`^the shared runtime started; ${move.replace(/[()/]/g, '\\$&')}$`, 'm'));
+      w.io.signal('SIGTERM');
+      await Promise.all(daemons);
+    } finally {
+      fs.rmSync(w.home, {recursive: true, force: true});
+    }
   }
+});
+
+test('A5: ch-local restart with a shared runtime that does not restart in time says so', async(t) => {
+  const {fakeIo} = require('./fake-io');
+  const {restart} = require('../lib/restart-command');
   const w = setup();
   try {
     const s = scripted(w.home);
