@@ -429,19 +429,28 @@ test('a credentials file over 512 KiB, or one cut short around a value, is refus
   }
 });
 
-test('Windows (win-acl stubbed): the home\'s own DACL is checked before a write; one another user can reach, or that can\'t be read, refuses', () => {
-  const h = tmp('ch-cred-winhome-');
-  const me = 'S-1-5-21-1-2-3-1001';
-  const mine = {owner: me, user: me, otherAces: false, rules: [{sid: me, type: 'Allow', rights: 2032127}, {sid: 'S-1-5-18', type: 'Allow', rights: 2032127}]};
-  const open = {owner: me, user: me, otherAces: false, rules: [{sid: me, type: 'Allow', rights: 2032127}, {sid: 'S-1-5-32-545', type: 'Allow', rights: 1179817}]};
-  const {privateProblem} = require('../lib/win-acl');
-  const realHome = fs.realpathSync(h);
-  const seam = (homeAcl) => ({privateProblem, fileAcl: (p) => { if (p === realHome) { if (homeAcl instanceof Error) throw homeAcl; return readAs(p, homeAcl); } return readAs(p, mine); },
-    makePrivateDirs: (dirs) => dirs.map(() => asDir(mine)), createPrivate: (file, data) => fs.writeFileSync(file, data, {flag: 'wx'})});
-  const entry = {origin: ORIGIN, source: 'stored', value: made()};
-  assert.throws(() => store.bind(h, ACCESS, VAR, entry, {held: require('./store-helpers').FIXTURE_HELD, platform: 'win32', acl: seam(open)}), /is accessible by S-1-5-32-545/);
-  assert.throws(() => store.bind(h, ACCESS, VAR, entry, {held: require('./store-helpers').FIXTURE_HELD, platform: 'win32', acl: seam(new Error('powershell failed'))}), /access list could not be read \(powershell failed\)/);
-  assert.ok(!fs.existsSync(path.join(h, 'credentials')), 'nothing made under a home that failed');
+// (the home's reading keyed on the path the store checks: the kernel's real path -- on Windows a short or differently
+// cased spelling of the same folder, which the JS one keeps (a runner's RUNNER~1). Run twice: as it is, and with the
+// kernel's answer another spelling of the same folder, as on such a runner)
+test('Windows (win-acl stubbed): the home\'s own DACL is checked before a write, at the kernel\'s real path; one another user can reach, or that can\'t be read, refuses', () => {
+  const realNative = fs.realpathSync.native;
+  for (const spelled of [false, true]) {
+    const h = tmp('ch-cred-winhome-');
+    if (spelled) fs.realpathSync.native = (p, ...rest) => { const r = realNative(p, ...rest); return r === realNative(h) ? `${r}${path.sep}.` : r; };
+    try {
+      const me = 'S-1-5-21-1-2-3-1001';
+      const mine = {owner: me, user: me, otherAces: false, rules: [{sid: me, type: 'Allow', rights: 2032127}, {sid: 'S-1-5-18', type: 'Allow', rights: 2032127}]};
+      const open = {owner: me, user: me, otherAces: false, rules: [{sid: me, type: 'Allow', rights: 2032127}, {sid: 'S-1-5-32-545', type: 'Allow', rights: 1179817}]};
+      const {privateProblem} = require('../lib/win-acl');
+      const realHome = fs.realpathSync.native(h);
+      const seam = (homeAcl) => ({privateProblem, fileAcl: (p) => { if (p === realHome) { if (homeAcl instanceof Error) throw homeAcl; return readAs(p, homeAcl); } return readAs(p, mine); },
+        makePrivateDirs: (dirs) => dirs.map(() => asDir(mine)), createPrivate: (file, data) => fs.writeFileSync(file, data, {flag: 'wx'})});
+      const entry = {origin: ORIGIN, source: 'stored', value: made()};
+      assert.throws(() => store.bind(h, ACCESS, VAR, entry, {held: require('./store-helpers').FIXTURE_HELD, platform: 'win32', acl: seam(open)}), /is accessible by S-1-5-32-545/, `spelled: ${spelled}`);
+      assert.throws(() => store.bind(h, ACCESS, VAR, entry, {held: require('./store-helpers').FIXTURE_HELD, platform: 'win32', acl: seam(new Error('powershell failed'))}), /access list could not be read \(powershell failed\)/);
+      assert.ok(!fs.existsSync(path.join(h, 'credentials')), 'nothing made under a home that failed');
+    } finally { fs.realpathSync.native = realNative; }
+  }
 });
 
 // (cold-start part 3: the folder's ACL and the file's in one PowerShell run,

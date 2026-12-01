@@ -455,6 +455,12 @@ test('status says the last automatic upgrade check\'s outcome, as it was told, w
     assert.ok(io.out.includes(`\nthe last automatic upgrade notice (${when}): upgraded ch-local 0.1.0 -> 0.1.1; rollback undoes it?\n`), `${TZ}: ${io.out}`);
   }
   assert.match(fs.readFileSync(path.join(s.home, 'history.jsonl'), 'utf8'), /"at":"2026-11-21T10:00:00\.000Z"/, 'history stays UTC');
+  // (a notice's own quotes and backticks -- the command it names -- are shown as written; only what can move the
+  // cursor or hide a line is cleaned)
+  appendHistory(where, {by: 'auto-upgrade', change: 'upgrade check', notice: 'automatic upgrades paused: run `npx @countinghouse/ch-local upgrade --resume` "now" $HOME 100% ok!\u001b[2K'}, {now: Date.parse('2026-11-22T10:00:00Z')});
+  const q = s.io({TZ: 'UTC'});
+  assert.strictEqual(await status({}, q), 0, q.err);
+  assert.ok(q.out.includes('\nthe last automatic upgrade notice (2026-11-22T10:00:00+00:00): automatic upgrades paused: run `npx @countinghouse/ch-local upgrade --resume` "now" $HOME 100% ok!?[2K\n'), q.out);
 });
 
 test('status with nothing installed, as Windows prints it: the npx line names a non-default home in words', async () => {

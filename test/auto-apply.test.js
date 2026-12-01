@@ -673,3 +673,21 @@ test('an automatic upgrade with an own module installs; own.json and its copy by
     await w.close();
   }
 });
+
+// the medium on the status quotes: text from outside ch-local in a notice -- an error's message, which can carry a
+// signer's identity or a ref name -- is cleaned where the notice is made, so a notice's backticks are ch-local's own
+test('a notice\'s outside text is cleaned where it is made: no backtick or $ from an error\'s message reaches it', async() => {
+  const w = await world();
+  const desc = require('../lib/installed-description');
+  const real = desc.homeDescription;
+  try {
+    desc.homeDescription = () => { throw Object.assign(new Error('signed by https://github.com/evil/r/p.yml@refs/heads/x`curl ${IFS}y`'), {code: 'PROVENANCE_IDENTITY', version: '9.9.9'}); };
+    const r = await run(home(), w, {now: Date.now()});
+    assert.strictEqual(r.outcome, 'refused', r.line);
+    assert.match(r.line, /refs\/heads\/x\?curl \?\{IFS\}y\?/, 'said, cleaned');
+    assert.ok(!/[`$]/.test(r.line), r.line);
+  } finally {
+    desc.homeDescription = real;
+    await w.close();
+  }
+});
