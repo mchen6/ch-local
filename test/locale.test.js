@@ -262,14 +262,14 @@ test('only a question is ever in another language: every use of the renderer in 
   for (const {at, line} of uses) {
     // (the setting's list of languages, or a question: the renderer's text handed whole to io.ask or io.readHidden)
     const listed = /require\('\.\/locale'\)\.LANGUAGES\b/.test(line) && !/forIo|renderer|say\(/.test(line);
-    const asked = /\bio\.(ask|readHidden)\((?:questionOf\([^)]*, )?(?:keepData \? )?require\('\.\/locale'\)\.forIo\(io\)\.say\('stderr'\)/.test(line);
+    const asked = /\bio\.(ask|readHidden)\((?:questionOf\([^)]*, )?(?:keepData \? )?require\('\.\/locale'\)\.forIo\(io(?:, \{where\})?\)\.say\('stderr'\)/.test(line);
     assert.ok(listed || asked, `${at}: ${line.trim()}`);
   }
 });
 
 test('only a question is ever in another language: with every message translated, at a terminal, each command\'s own output is English', async () => {
   const dir = pseudoDir();
-  const MARKED = /[äëïöü]/;
+  const MARKED = /[\u00e4\u00eb\u00ef\u00f6\u00fc]/;
   const runs = [['status'], ['settings', 'get'], ['settings', 'set', 'autoUpgrade', 'off'], ['settings', 'set', 'autoUpgrade', 'on'],
     ['settings', 'reset'], ['upgrade', '--check'], ['credentials', 'list'], ['uninstall']];
   let asked = 0;
@@ -286,4 +286,50 @@ test('only a question is ever in another language: with every message translated
     }
   }
   assert.ok(asked >= 3, `questions asked in the pseudo-language: ${asked}`);
+});
+
+// (a settings file that isn't valid holds no language either: a reset of it asks in English, its sentence about the file
+// never inside another language's question)
+test('a reset of a settings file that is not valid asks in English, the language set in it unread', async () => {
+  const home = tmp('ch-locale-bad-');
+  await cli(home, ['settings', 'set', 'language', 'zh-CN']);
+  const file = path.join(home, 'settings.json');
+  const stored = JSON.parse(fs.readFileSync(file, 'utf8'));
+  stored.values.maxOutputBytes = 'lots';
+  fs.writeFileSync(file, JSON.stringify(stored));
+  const r = await cli(home, ['settings', 'reset'], {stdoutTTY: true, stderrTTY: true, localesDir: pseudoDir()});
+  assert.strictEqual(r.io.asked[0], EN['ask.resetLoosens'].replace('{what}', 'the settings file is not valid, so what it holds is not known'));
+});
+
+test('a language this ch-local doesn\'t know, stored (a later version\'s), keeps the file valid and shows English; set refuses it', async () => {
+  const home = tmp('ch-locale-later-');
+  await cli(home, ['settings', 'set', 'language', 'zh-CN']);
+  const file = path.join(home, 'settings.json');
+  const stored = JSON.parse(fs.readFileSync(file, 'utf8'));
+  stored.values.language = 'ja';
+  fs.writeFileSync(file, JSON.stringify(stored));
+  const read = require('../lib/settings').readSettings(require('../lib/home').layout({COUNTINGHOUSE_HOME: home}));
+  assert.deepStrictEqual([read.error, read.values.language], [undefined, 'ja']);
+  const asked = await cli(home, ['uninstall'], {stdoutTTY: true, stderrTTY: true, localesDir: pseudoDir()});
+  assert.strictEqual(asked.io.asked[0], EN['ask.uninstall'].replace('{home}', home));
+  const set = await cli(home, ['settings', 'set', 'language', 'ja']);
+  assert.notStrictEqual(set.code, 0);
+  for (const bad of ['', 'x'.repeat(40), 'zh CN', '../x']) {
+    stored.values.language = bad;
+    fs.writeFileSync(file, JSON.stringify(stored));
+    assert.ok(require('../lib/settings').readSettings(require('../lib/home').layout({COUNTINGHOUSE_HOME: home})).error != null, JSON.stringify(bad));
+  }
+});
+
+test('a question asks in the language of the home its command runs on, not the environment\'s', async () => {
+  const mine = tmp('ch-locale-mine-');
+  const other = tmp('ch-locale-other-');
+  await cli(other, ['settings', 'set', 'language', 'zh-CN']);
+  await cli(other, ['settings', 'set', 'autoUpgrade', 'off']);
+  const {layout} = require('../lib/home');
+  const io = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: mine}}), {interactive: true, stdoutTTY: true, stderrTTY: true, localesDir: pseudoDir()});
+  io.ask = async (q) => { io.asked.push(q); return 'n'; };
+  await require('../lib/cli-change').cliSet(layout({COUNTINGHOUSE_HOME: other}), 'autoUpgrade', 'on', io);
+  assert.strictEqual(io.asked.length, 1, 'asked');
+  assert.ok(/[\u00e4\u00eb\u00ef\u00f6\u00fc]/.test(io.asked[0]), io.asked[0]);
 });
