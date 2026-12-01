@@ -104,9 +104,9 @@ test('one read at launch, on Windows: fixed in-process from the bundled store wh
   const got = ca().applyAtStart(where, {env, platform: 'win32', tls, canExecve: false});
   assert.deepStrictEqual([got.action, got.dropped, tls.set], [null, ['NODE_EXTRA_CA_CERTS'], ['BUNDLED']]);
   const old = ca().applyAtStart(where, {env: {NODE_USE_SYSTEM_CA: '1', NODE_EXTRA_CA_CERTS: 'x'}, platform: 'win32', tls: fakeTls({available: false}), canExecve: false});
-  assert.deepStrictEqual(old.action, {refuse: `ch-local can't run here while NODE_EXTRA_CA_CERTS and NODE_USE_SYSTEM_CA are set in its environment: ${NOTE} is needed to ignore them; unset them, or upgrade Node`});
+  assert.deepStrictEqual(old.action, {refuse: `can't run here while NODE_EXTRA_CA_CERTS and NODE_USE_SYSTEM_CA are set in its environment: ${NOTE} is needed to ignore them; unset them, or upgrade Node`});
   const one = ca().applyAtStart(where, {env: {NODE_EXTRA_CA_CERTS: 'x'}, platform: 'win32', tls: fakeTls({available: false}), canExecve: false});
-  assert.deepStrictEqual(one.action, {refuse: `ch-local can't run here while NODE_EXTRA_CA_CERTS is set in its environment: ${NOTE} is needed to ignore it; unset it, or upgrade Node`});
+  assert.deepStrictEqual(one.action, {refuse: `can't run here while NODE_EXTRA_CA_CERTS is set in its environment: ${NOTE} is needed to ignore it; unset it, or upgrade Node`});
 });
 
 test('the restart, for real: a ch-local started with NODE_EXTRA_CA_CERTS runs once more, in the same process, without it', {skip: !POSIX || typeof process.execve !== 'function'}, () => {
@@ -357,7 +357,7 @@ test('applyAtStart: no throw on a Node without the store functions, or a ceiling
   const old = ca().applyAtStart(where, {env: {}, platform: 'linux', tls: bare, canExecve: false});
   assert.deepStrictEqual([old.action, old.inProcess], [null, 'unavailable'], 'the file, and no way to add it here: said by status');
   const refused = ca().applyAtStart(where, {env: {NODE_EXTRA_CA_CERTS: 'x'}, platform: 'linux', tls: bare, canExecve: false});
-  assert.ok(refused.action != null && /can't run here while NODE_EXTRA_CA_CERTS is set/.test(refused.action.refuse), JSON.stringify(refused.action));
+  assert.ok(refused.action != null && /^can't run here while NODE_EXTRA_CA_CERTS is set/.test(refused.action.refuse), JSON.stringify(refused.action));
   const throwing = ca().applyAtStart(where, {env: {}, platform: 'linux', tls: fakeTls(), canExecve: true, ceilingReader: () => { throw new Error('boom'); }});
   assert.deepStrictEqual([throwing.action, throwing.problem], [null, 'the operator\'s ceiling can\'t be trusted']);
   const {canExecveSelf} = ca();
@@ -419,7 +419,7 @@ test('a rebuild that throws after a launch-read variable: the bundled store alon
   const broken = fakeTls();
   broken.setDefaultCACertificates = () => { throw new Error('rejected'); };
   const r = ca().applyAtStart(where, {env: {NODE_EXTRA_CA_CERTS: 'x'}, platform: 'win32', tls: broken, canExecve: false});
-  assert.ok(r.action != null && typeof r.action.refuse === 'string' && /NODE_EXTRA_CA_CERTS/.test(r.action.refuse), JSON.stringify(r.action));
+  assert.ok(r.action != null && /^can't run here while NODE_EXTRA_CA_CERTS is set in its environment: its certificate store couldn't be rebuilt without it \(.*\); unset it, and if you need those certificate authorities, set them with `[^`]*settings set extraCaCerts <file>`.* at a terminal$/.test(r.action.refuse), JSON.stringify(r.action));
 });
 
 test('the restart\'s marker is believed for this process only, and a told name never hides another', () => {
