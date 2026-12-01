@@ -347,6 +347,9 @@ function privateProblem(what, acl, {directory = false} = {}) {
   if (acl.reader !== 'directory' && acl.reader !== 'file') return `${possessive(what)} access list could not be read`;
   if (readerMismatch(acl, directory)) return directory ? `${what} was read as a file, not as the folder it should be` : `${what} was read as a folder, not as the file it should be`;
   if (acl.otherAces !== false) return `${what} has an access rule other than a plain allow or deny, or its rules could not all be read`;
+  // (no DACL at all refused by itself, never left to otherAces: the reader sets both together today, but a reading with
+  // noDacl and clean rules is still no access list)
+  if (acl.noDacl === true) return `${what} has no access list (as on a FAT32 or exFAT drive)`;
   const own = new Set([acl.user, SYSTEM, ADMINISTRATORS]);
   if (!own.has(acl.owner)) return `${what} is owned by ${acl.owner}, not this user, Administrators or SYSTEM`;
   // (fail closed on a malformed reading, as the shim's typed reader can't give one: rules not given is an ACL not read, a
