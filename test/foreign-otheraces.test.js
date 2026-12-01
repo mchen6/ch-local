@@ -71,7 +71,10 @@ test('the credential store\'s folder: the lines, then what they leave in place a
     fs.mkdirSync(dir);
     assert.throws(() => store.checkDir(dir, {platform: 'win32', acl: {privateProblem, fileAcl: () => asDir(OTHER_ACES)}}), (e) => {
       assert.ok(e.message.includes("; to make it this user's alone, in Windows PowerShell (powershell.exe):\n  icacls "), e.message);
-      assert.ok(e.message.endsWith("\nThese lines don't remove the rule that isn't a plain allow or deny; if the folder is still refused after them, move it aside and add your credentials again (ch-local credentials add <module>), which makes a new folder."), e.message);
+      // (the command as every credential line names it, for this home: never a bare name not on PATH)
+      const add = require('../lib/command-line').chLocal(require('../lib/home').layout({COUNTINGHOUSE_HOME: h}), 'credentials add <module>');
+      assert.ok(!add.startsWith('ch-local '), add);
+      assert.ok(e.message.endsWith(`\nThese lines don't remove the rule that isn't a plain allow or deny; if the folder is still refused after them, move it aside and add your credentials again (${add}), which makes a new folder.`), e.message);
       return true;
     });
     // (a folder others may only read: the lines, and no such sentence)
