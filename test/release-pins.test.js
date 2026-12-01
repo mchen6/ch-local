@@ -313,3 +313,14 @@ test('an unknown key in release is a later format', () => {
   assert.ok(r.problem != null);
   assert.strictEqual(r.later, true);
 });
+
+// Every ch-local released so far (1.0.1 included) refuses a whole release whose pins carry a note over 200 characters:
+// it installs nothing (the 1.0.1 -> 1.1 gate run, 11-30). So the shipped notes are held to 200 itself, never to this
+// ch-local's NOTE_MAX, which a later release could raise while 1.0.1 still refuses -- and the whole file to the validator.
+test('the shipped release-pins.json passes the validator, and every note fits the 200 characters each released ch-local allows', () => {
+  const bytes = fs.readFileSync(path.join(__dirname, '..', 'lib', 'release-pins.json'));
+  const parsed = require('../lib/release-pins').parseReleasePins(bytes);
+  assert.strictEqual(parsed.problem, undefined, parsed.problem);
+  const notes = JSON.parse(bytes.toString('utf8')).release.notes;
+  for (const note of notes || []) assert.ok(note.length <= 200, `${note.length} characters: ${note}`);
+});
