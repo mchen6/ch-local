@@ -237,7 +237,14 @@ test('createPrivates\' script makes each file with createPrivate\'s own ACL, and
   assert.match(CREATE_MANY_SCRIPT, /\$paths = \$env:CH_ACL_FILES\.Split/);
   assert.doesNotMatch(CREATE_MANY_SCRIPT, /ConvertFrom-Json|Where-Object|ForEach-Object/);
   // (a made file is listed before its bytes are written: one whose write fails is removed too)
-  assert.ok(CREATE_MANY_SCRIPT.indexOf('$made.Add($items[$i].f)') < CREATE_MANY_SCRIPT.indexOf('$fs.Write('));
+  const added = CREATE_MANY_SCRIPT.indexOf('$made.Add($paths[$i])');
+  const written = CREATE_MANY_SCRIPT.indexOf('$fs.Write(');
+  assert.ok(added >= 0 && written >= 0 && added < written, `${added} < ${written}`);
+  // (its first 8 lines are CREATE_SCRIPT's ACL lines, exactly: a reorder there can't change the batch's DACL)
+  const head = CREATE_MANY_SCRIPT.split('\n').slice(0, 8);
+  assert.deepStrictEqual(head, winAcl.CREATE_SCRIPT.split('\n').slice(0, 8));
+  assert.ok(head.every((l) => !l.includes('$env:CH_ACL_FILE') && !l.includes('$bytes')), head.join('\n'));
+  assert.ok(head.some((l) => l.includes('SetAccessRuleProtection($true, $false)')) && head.filter((l) => l.includes('AddAccessRule(')).length === 2);
   assert.throws(() => winAcl.createPrivates([{file: 'a\tb', data: 'x'}]), /file 0 of the batch has a control character/);
 });
 

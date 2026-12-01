@@ -1100,6 +1100,11 @@ test('Windows (win-acl stubbed): a change\'s files are made in one run and read 
   const narrow = counted();
   assert.strictEqual(store.bindEndpoint(h3, ACCESS, VAR, ORIGIN, {url: `${ORIGIN}/mcp/`, headers: {}, tools: ['a']}, {...narrow.opts, entry: {origin: ORIGIN, source: 'stored', value: v}}), true);
   assert.strictEqual(narrow.runs.n, 8, 'a narrowing: its records only, in one batch');
+  // (a start whose key is narrowed already writes nothing: forStart lists it no more -- module-credentials.test.js,
+  // 'once' -- and the store refuses a second narrowing of it before any write)
+  const twice = counted();
+  assert.strictEqual(store.bindEndpoint(h3, ACCESS, VAR, ORIGIN, {url: `${ORIGIN}/mcp/`, headers: {}, tools: ['a']}, {...twice.opts, entry: {origin: ORIGIN, source: 'stored', value: v}}), false);
+  assert.deepStrictEqual(twice.runs.made, [], 'no file made');
   const again = counted();
   store.bind(h2, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value: made()}, again.opts);
   const again2 = counted();
