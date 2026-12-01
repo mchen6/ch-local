@@ -32,6 +32,10 @@ test('the setting: an absolute path to a readable regular file, a loosening; non
   assert.deepStrictEqual([plan.next, plan.old, plan.loosened], [file, null, true]);
   assert.strictEqual(settings.planSetting(where, 'extraCaCerts', 'none').next, null);
   fs.symlinkSync(file, path.join(home, 'link.pem'));
+  // (a share or a driveless path on Windows: refused as the home's rule refuses it -- the code review of #260, I6)
+  const {fileProblem} = require('../lib/extra-ca');
+  for (const share of ['\\\\server\\pub\\ca.pem', '//server/pub/ca.pem', '\\\\?\\UNC\\server\\pub\\ca.pem']) assert.strictEqual(fileProblem(share, 'win32'), 'on a network share', share);
+  assert.strictEqual(fileProblem('\\ca.pem', 'win32'), 'not an absolute path', 'driveless');
   for (const bad of ['ca.pem', path.join(home, 'missing.pem'), path.join(home, 'link.pem'), home]) {
     assert.throws(() => settings.planSetting(where, 'extraCaCerts', bad), (e) => e.code === 'SETTING_OUT_OF_BOUNDS', bad);
   }

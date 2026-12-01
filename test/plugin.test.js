@@ -214,8 +214,18 @@ test('launch.js and lib/home.js refuse a COUNTINGHOUSE_HOME on a network share a
     assert.deepStrictEqual(got, [`HOME_ON_SHARE`, `COUNTINGHOUSE_HOME is on a network share ("${share}"): countinghouse runs code from its home, so the home must be on this computer. Point COUNTINGHOUSE_HOME at a local folder, or unset it.`], share);
     assert.deepStrictEqual(words(() => launch.whereIs(env, 'win32', homedir)), got, share);
   }
-  // (a local absolute path still goes through)
+  // (a local absolute path still goes through, the long and device forms of a drive path too: they are this computer's)
   assert.strictEqual(launch.whereIs({COUNTINGHOUSE_HOME: 'E:\\ch'}, 'win32', homedir), 'E:\\ch\\bin\\ch-local.js');
+  for (const local of ['\\\\?\\C:\\ch', '\\\\.\\C:\\ch']) {
+    const env = {LOCALAPPDATA: 'C:\\x', COUNTINGHOUSE_HOME: local};
+    assert.strictEqual(words(() => launcherPath(env, homedir, 'win32')), null, local);
+    assert.strictEqual(words(() => launch.whereIs(env, 'win32', homedir)), null, local);
+  }
+  // (the default home from LOCALAPPDATA: on a share too, refused alike -- the code review of #260, I5)
+  const viaLocal = {LOCALAPPDATA: '\\\\server\\share\\AppData\\Local'};
+  const lp = words(() => launcherPath(viaLocal, homedir, 'win32'));
+  assert.strictEqual(lp && lp[0], 'HOME_ON_SHARE', JSON.stringify(lp));
+  assert.deepStrictEqual(words(() => launch.whereIs(viaLocal, 'win32', homedir)), lp);
 });
 
 test('launch.js refuses a relative COUNTINGHOUSE_HOME in one line', () => {
