@@ -303,3 +303,23 @@ test('shared mode: each credential line, as a notice carries it, fits in 200 cha
   for (const l of lines) assert.ok(atRealisticHome(l) <= NOTICE_MAX, `${atRealisticHome(l)}: ${l}`);
   assert.ok(gh != null);
 });
+
+// 2b: the file hands the runtime the endpoint each key was given for. A binding with an endpoint gives the store's (so a
+// version that widens it is refused by the runtime); one from before has none, and when its module declares tools it
+// is narrowed once to the declared endpoint (a tightening: listed for start to record); with no tools declared it
+// stays as today, a bare slot
+test('forStart: the endpoint a key was given for in the file; an old binding narrowed to the declared tools once, listed', async () => {
+  const {h, where, record} = home();
+  const tools = ['actions_list', 'list_commits'];
+  storeModule(h, ACCESS, '1.0.0', {countinghouse: {role: 'part', remotes: [{name: 'r', url: `${GH}/mcp/`, headers: {'X-MCP-Readonly': 'true'}, credential: VAR, tools}]}});
+  bind(h, ACCESS, VAR, stored(GH, 'test-value-access'));
+  const declaredEp = {url: `${GH}/mcp/`, headers: {'X-MCP-Readonly': 'true'}, tools};
+  const s = await mc.forStart(where, record(), {env: {PATH: '/bin'}, ghToken: async () => assert.fail('no gh binding')});
+  assert.deepStrictEqual(s.file.modules[ACCESS], {[GH]: {[VAR]: {slot: 'COUNTINGHOUSE_CREDENTIAL_1', ...declaredEp}}});
+  assert.deepStrictEqual(s.narrowed, [{module: ACCESS, variable: VAR, origin: GH, endpoint: declaredEp}]);
+  // (bound already: the store's endpoint, whatever is declared now, and nothing narrowed)
+  bind(h, ACCESS, VAR, {...stored(GH, 'test-value-access'), endpoint: {...declaredEp, tools: ['list_commits']}});
+  const t = await mc.forStart(where, record(), {env: {PATH: '/bin'}, ghToken: async () => assert.fail('no gh binding')});
+  assert.deepStrictEqual(t.file.modules[ACCESS][GH][VAR], {slot: 'COUNTINGHOUSE_CREDENTIAL_1', ...declaredEp, tools: ['list_commits']});
+  assert.deepStrictEqual(t.narrowed, []);
+});
