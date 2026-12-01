@@ -146,6 +146,13 @@ impl Default for Timing {
     }
 }
 
+/// How long an attach waits on a shared runtime's start still making progress: the first attach, which holds the
+/// client's initialize, inside the client's connect limit (`cap`, attach::starting_cap); a re-attach mid-session --
+/// MCP_TIMEOUT governs only the connect -- up to the ceiling, so the calls it holds go on to a runtime still starting.
+fn starting_wait(first: bool, cap: Duration) -> Duration {
+    if first { cap } else { crate::starting::CEILING }
+}
+
 /// The longer budget, for the first attach only.
 fn first_attach_budget(first: &mut bool, cold: Duration) -> Option<Duration> {
     std::mem::take(first).then_some(cold)
@@ -452,6 +459,7 @@ impl Relay {
         // (only the process's first attach: a re-attach that happens to start
         // a daemon keeps its budget)
         let cold = first_attach_budget(&mut self.first_attach, self.setup.timing.cold_attach);
+        let cap = starting_wait(cold.is_some(), cap);
         thread::spawn(move || {
             let now = Instant::now();
             let got = match cold {
@@ -2556,6 +2564,15 @@ mod tests {
         assert_eq!(first_attach_budget(&mut first, cold), Some(cold));
         assert_eq!(first_attach_budget(&mut first, cold), None, "a re-attach keeps its budget");
         assert_eq!(first_attach_budget(&mut first, cold), None);
+    }
+
+    /// The medium on the cap: the connect limit caps only the first attach's wait on a start still making progress;
+    /// a re-attach mid-session waits up to the ceiling for the calls it holds
+    #[test]
+    fn only_the_first_attach_waits_inside_the_connect_limit() {
+        let cap = Duration::from_secs(28);
+        assert_eq!(starting_wait(true, cap), cap);
+        assert_eq!(starting_wait(false, cap), crate::starting::CEILING, "a re-attach");
     }
 
     #[test]

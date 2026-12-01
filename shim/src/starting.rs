@@ -7,7 +7,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const NAME: &str = "starting.json";
 const MAX: usize = 512;
-/// The longest a start is waited for, counted from the attach's own start (the daemon's own ceiling, 60 s).
+/// The longest any attach waits on a start, counted from its own start (the daemon's own ceiling, 60 s): a re-attach's
+/// wait; the first attach's is shorter when the client's connect limit is (attach::starting_cap).
 pub const CEILING: Duration = Duration::from_secs(60);
 
 /// How much longer a fresh starting.json says to wait, or None (none, not fresh, not this shape, its daemon gone).

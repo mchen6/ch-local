@@ -69,9 +69,11 @@ pub struct Attached {
     pub new_session: bool,
 }
 
-/// How long an attach waits, from its own start, on a shared runtime's start still making progress (a fresh
-/// starting.json): inside the client's own connect limit, so the client is answered (STILL_STARTING) before it gives
-/// up. The client's MCP_TIMEOUT -- a positive whole number of milliseconds; Claude Code passes its environment to the
+/// How long the first attach -- the one holding the client's initialize -- waits, from its own start, on a shared
+/// runtime's start still making progress (a fresh starting.json) past its deadline: inside the client's own connect
+/// limit, so the client is answered (STILL_STARTING) before it gives up. (Only that extension: the attach's own
+/// deadlines, BUDGET and COLD_BUDGET, are as they were. A re-attach mid-session waits up to starting::CEILING:
+/// relay::starting_wait.) The client's MCP_TIMEOUT -- a positive whole number of milliseconds; Claude Code passes its environment to the
 /// servers it starts -- less CLIENT_MARGIN, never past starting::CEILING; with none, or one that isn't that,
 /// COLD_BUDGET, inside the default 30 s. A shorter MCP_TIMEOUT shortens it too: waiting longer grants nothing.
 pub fn starting_cap(mcp_timeout: Option<&std::ffi::OsStr>) -> Duration {
@@ -104,8 +106,8 @@ pub enum AttachError {
     SharedFailed(crate::failed::Reason),
     /// The budget ran out; the last reason.
     GaveUp(String),
-    /// The shared runtime's start was still making progress (a fresh starting.json) when the ceiling came: never a
-    /// runtime of the session's own beside it; tried again
+    /// The shared runtime's start was still making progress (a fresh starting.json) when the attach's wait on it ended
+    /// (its cap: starting_cap, or the ceiling): never a runtime of the session's own beside it; tried again
     StillStarting,
     /// A peer that hasn't proven this home's secret refused the protocol, until the budget ran out: a runtime of another
     /// release, most likely (or something squatting on the socket, so the session is never ended for it: still retried,
