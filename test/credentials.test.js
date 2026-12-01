@@ -877,7 +877,12 @@ test('a record file others can change is never offered as made private; one othe
     assert.ok(w.includes(`${file}: its mode is 0664: group or others can change it; it may already have been changed`) && !/chmod/.test(w), w);
     fs.chmodSync(file, 0o644);
     const r = store.readStore(h).modules.get(ACCESS).get(VAR).endpointBad;
-    assert.ok(r.includes(`(making it this user's alone, chmod 600 "${file}", also does)`), r);
+    assert.ok(r.endsWith('group or others have access') && !/chmod/.test(r), r);
+    // (status and start: add it again, or make it private -- business's words)
+    const b = store.readStore(h).modules.get(ACCESS).get(VAR);
+    const said = require('../lib/module-credentials').stateOf(ACCESS, {variable: VAR, origin: ORIGIN, remote: 'github', endpoint: {url: `${ORIGIN}/mcp/`, headers: {}, tools: ['a']}},
+      {problem: null, bindings: new Map([[ACCESS, new Map([[VAR, b]])]])}, null, {home: h, launcher: null}).reason;
+    assert.ok(said.endsWith(`group or others have access; add it again: run \`${said.match(/run `([^`]+)`/)[1]}\`, or make the file this user's alone (chmod 600 "${file}")`), said);
     fs.chmodSync(file, 0o600);
   }
   // (what status and start say: the problem, then the one way back)
