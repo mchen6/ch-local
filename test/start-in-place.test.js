@@ -3051,12 +3051,20 @@ test('M1, the real path: a callee whose code changed, held by a unit whose load 
     }
     assert.strictEqual(swaps(), before, 'the swap is not sent again');
     assert.strictEqual(s.f.err.split(line).length - 1, 1, 'said once');
-    // (the reviewer's re-check of #236, N2, accepted: my-a was unloaded for the swap before its callee's load came back
-    // kept -- the kept answer comes only with that load -- so it is not loaded in place again (it takes my-b's new code,
-    // which runs old), said once, until a restart; never a loop)
+    // (my-a, unloaded for the swap before its callee's load came back kept -- the kept answer comes only with that
+    // load -- is loaded again at the closure it ran with, my-b at the old code that runs; never left out until a
+    // restart, never the clash line, and not swapped again while my-c holds my-b's old code)
     const dark = 'my-a not loaded in place: it takes my-b ';
-    assert.ok(!('my-a' in run().loaded), 'my-a not recorded as loaded');
-    assert.strictEqual(s.f.err.split('\n').filter((l) => l.includes(dark)).length, 1, s.f.err.slice(-1500));
+    assert.ok(!s.f.err.includes(dark), s.f.err.slice(-1500));
+    await until(() => run().loaded['my-a'] != null);
+    const aLoad = s.requests.filter((m) => m.type === 'load' && named(m) === 'my-a').pop();
+    assert.strictEqual(realDir(aLoad.dirs['my-b']), realDir(require('../lib/own-tree').copyDir(b.where, 'my-b', b.tree)), 'my-b at its old code');
+    const aSwaps = () => s.requests.filter((m) => ['load', 'unload'].includes(m.type) && named(m) === 'my-a').length;
+    const aBefore = aSwaps();
+    more['my-f'] = placeOwn(s.home, 'my-f').entry;
+    writeOwnRecord(b.where, {v: 1, modules: {'my-b': b2.entry, 'my-a': a.entry, 'my-c': c.entry, ...more}});
+    await until(() => s.requests.some((m) => m.type === 'load' && named(m) === 'my-f'));
+    assert.strictEqual(aSwaps(), aBefore, 'my-a not swapped again while my-c holds my-b');
   } finally {
     s.end();
     await s.done;
