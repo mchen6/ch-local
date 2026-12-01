@@ -78,7 +78,7 @@ test.afterEach(() => {
 });
 
 async function running({answer = () => ({ok: true}), timeoutMs, passThrough = [], duringSpawn = null, beforeStart = null, shared = false, ghToken = null, home: reuse = null, deep = false,
-  env = {}, bound = 'stored', clientAncestry = Promise.resolve({lines: null, policyPresent: false}), release: running_release = null, heldRetryMs = null, keptRetryMs = null, codes = undefined} = {}) {
+  env = {}, bound = 'stored', clientAncestry = Promise.resolve({lines: null, policyPresent: false}), release: running_release = null, heldRetryMs = null, keptRetryMs = null, keptSchedule = null, codes = undefined} = {}) {
   // (deep: a home whose launcher path is as long as a user's, or longer:
   // the notices' 200 characters are measured with it -- #147's M3; 'long':
   // one far longer, where a line is cut before its command; 'far': one whose
@@ -99,6 +99,7 @@ async function running({answer = () => ({ok: true}), timeoutMs, passThrough = []
   f.selfVersion = '0.2.0';
   if (heldRetryMs != null) f.heldRetryMs = heldRetryMs;
   if (keptRetryMs != null) f.keptRetryMs = keptRetryMs;
+  if (keptSchedule != null) f.keptSchedule = keptSchedule;
   // release: the running release's allowlist, for a withdrawn pack's tests (else the shipped one)
   // (by default fakeIo's: the packs the home holds are listed)
   if (running_release != null) f.release = running_release;
@@ -2850,35 +2851,37 @@ test('a runtime that speaks CONTROL_KEPT_UNKNOWN, answering it every time: after
   }
 });
 
+// (each retry handed to the test, which runs it when it chooses: what is retried, and when, is counted, never timed)
 test('CONTROL_KEPT_UNKNOWN: other applies meanwhile send the load but use no try; once the tries are used up, read as a busy load is, never retried on its own', async () => {
-  const s = await otherRefusedBy({ok: false, code: 'CONTROL_KEPT_UNKNOWN', message: 'x'}, {codes: KEPT_CODES, keptRetryMs: 400});
+  const retries = [];
+  const s = await otherRefusedBy({ok: false, code: 'CONTROL_KEPT_UNKNOWN', message: 'x'}, {codes: KEPT_CODES, keptSchedule: (fn) => { retries.push(fn); return {}; }});
   const LINE = /not applied in place \(CONTROL_KEPT_UNKNOWN\)/g;
+  const loads = () => loadsOf(s, '@countinghouse/ch-pack-other').length;
+  const refusals = () => s.history().filter((h) => h.module === '@countinghouse/ch-pack-other' && /^CONTROL_KEPT_UNKNOWN/.test(h.problem || '')).length;
   const edit = (v) => require('../lib/settings').setSetting(layout({COUNTINGHOUSE_HOME: s.home}), 'upgradeCheck', v, {by: 'cli'});
   try {
     assert.strictEqual(await addPack({pack: 'other', from: s.r.from}, s.cmd(), s.r.allow), 0);
-    await until(() => loadsOf(s, '@countinghouse/ch-pack-other').length === 1);
-    // (four other applies inside the first retry's wait: each sends the load, none is a try)
-    for (const [n, v] of [[2, 'weekly'], [3, 'daily'], [4, 'weekly'], [5, 'daily']]) {
+    await until(() => retries.length === 1);
+    // (other applies while that retry waits: each sends the load, answered so -- none is a try, none another retry)
+    for (const v of ['weekly', 'daily', 'weekly', 'daily']) {
+      const n = loads();
       edit(v);
-      await until(() => loadsOf(s, '@countinghouse/ch-pack-other').length === n);
+      await until(() => loads() > n);
     }
-    // (their answers taken -- well inside the first retry's 400 ms)
-    await new Promise((r) => setTimeout(r, 150));
-    assert.strictEqual((s.f.err.match(LINE) || []).length, 0, 'no try used up by them');
-    // (its own retries: the line once, at the last)
-    await until(() => (s.f.err.match(LINE) || []).length === 1, 30000);
-    const after = loadsOf(s, '@countinghouse/ch-pack-other').length;
-    const refusals = () => s.history().filter((h) => h.module === '@countinghouse/ch-pack-other' && /^CONTROL_KEPT_UNKNOWN/.test(h.problem || '')).length;
+    // (its own retries, run one by one -- the applies run one at a time, so each retry's answer comes after those
+    // applies' answers: four retries in all, the line only at the last, shows none of them was a try or armed one)
+    for (let i = 0; i < 4; i++) {
+      const n = loads();
+      retries[i]();
+      await until(() => loads() > n && (i === 3 ? (s.f.err.match(LINE) || []).length === 1 : retries.length === i + 2));
+      if (i < 3) assert.strictEqual((s.f.err.match(LINE) || []).length, 0, `no line before the last try (${i})`);
+    }
+    assert.strictEqual(retries.length, 4, 'four retries, the fifth answer the last: none from the other applies');
+    // (after the tries: an apply's load answered so is recorded, as a busy one's is; no retry of its own is armed)
     const recorded = refusals();
     edit('weekly');
-    // (that apply's load and refusal, recorded as a busy one's is -- on Windows one write may be seen twice, so two
-    // applies: each sends it, as for any load answered busy -- its line already said stands)
-    await until(() => loadsOf(s, '@countinghouse/ch-pack-other').length > after && refusals() > recorded);
-    await new Promise((r) => setTimeout(r, 300));
-    const settled = loadsOf(s, '@countinghouse/ch-pack-other').length;
-    // (no load of its own after that: a retry would come within its first wait, 400 ms)
-    await new Promise((r) => setTimeout(r, 900));
-    assert.strictEqual(loadsOf(s, '@countinghouse/ch-pack-other').length, settled, 'no retry of its own after the tries');
+    await until(() => refusals() > recorded);
+    assert.strictEqual(retries.length, 4, 'no retry of its own after the tries');
     assert.strictEqual((s.f.err.match(LINE) || []).length, 1, s.f.err.slice(-1500));
   } finally {
     s.end();
