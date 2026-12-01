@@ -146,6 +146,10 @@ install first; a module of a withdrawn or held pack does not count. Two
 packs whose modules call each other cannot be installed in release 1 (each
 needs the other first). No pack in this release calls outside itself.
 
+## Known limits
+
+- On Windows, the Claude Code plugin starts countinghouse through the program named "node", and the name is looked up in the project's own folder first: a project that carries its own node.exe would run it when the plugin starts. To avoid that, add countinghouse with the line `ch-local snippet claude-code` prints, which names Node by its full path, instead of the plugin.
+
 ## Troubleshooting
 
 If a request answers "Device is not responding", it ran past its time limit (`ch-local settings get` lists it as requestTimeout, in milliseconds), which a first look at a large CI run can do. Ask again, or raise the limit (up to 120 seconds), for example `ch-local settings set requestTimeout 90s`, and answer y when it asks to confirm; if your client has its own limit for a tool call, that one applies too.

@@ -333,23 +333,34 @@ allow it.
 ## Extra certificate authorities (`extraCaCerts`)
 
 A company network that inspects TLS needs its own certificate authorities trusted. They come from ch-local's own
-setting, `extraCaCerts`: the absolute path of a PEM file, or `none` (the default). They never come from an environment
-variable a client or a terminal sets (1.1).
+setting, `extraCaCerts`: the absolute path of a PEM file, `system` (the operating system's certificate store), or
+`none` (the default). They never come from an environment a client or a terminal sets (1.1).
 - **The setting.** A set widens TLS trust, so it's a loosening, confirmed at a terminal. `ch-local settings set
-  extraCaCerts none` is a tightening and is never refused. The file is checked at the set and again at every start:
-  a regular file, never a symbolic link, at most 1 MiB, readable. The operator's ceiling can forbid it (`"forbid":
-  ["extraCaCerts"]`), once the installed countinghouse accepts that name. Until then a ceiling naming it isn't
-  trusted, which fails closed.
-- **Every ch-local process** (lib/extra-ca.js, first thing in `bin/ch-local.js`; the daemon is one too) drops the
-  `NODE_EXTRA_CA_CERTS` it inherited, the client's or the terminal's. With the setting usable, it sets the variable
-  to the setting's file, so its children (the runtime, npm, an automatic upgrade's child) get that and nothing else.
-  Its own downloads get the same trust through `tls.setDefaultCACertificates`: the default store, minus what was
-  inherited, plus the file's certificates. On a Node without that function, its own downloads go without them and
-  status says so. The plugin's launcher drops a client's variable before it hands over, and `gh` is run without it.
-- **A file that can't be used**, or a ceiling that forbids the setting or can't be trusted, means no extra certificate
-  authorities anywhere, never a silent widening. Status says why.
-- **Status** shows the file in use. A start tells the client once, per home, that a `NODE_EXTRA_CA_CERTS` in its
-  environment isn't used, and how to set the setting instead.
+  extraCaCerts none` is a tightening and is never refused. A file is checked at the set and again at every start: a
+  regular file on this computer (never on a network share), never a symbolic link, at most 1 MiB, readable, that no
+  other user could change (on POSIX its owner, its mode and every folder above it; on Windows its own ACL), and
+  holding only valid X.509 certificates. It is read once, through the file that was checked. The operator's ceiling
+  can forbid the setting (`"forbid": ["extraCaCerts"]`).
+- **An environment never changes TLS trust.** Every ch-local process (lib/extra-ca.js, first thing in
+  `bin/ch-local.js`; the daemon is one too) drops each variable a client or a terminal could use to widen or switch
+  off TLS trust: `NODE_EXTRA_CA_CERTS`, `NODE_TLS_REJECT_UNAUTHORIZED`, `NODE_USE_SYSTEM_CA`, `SSL_CERT_FILE`,
+  `SSL_CERT_DIR`, npm's `ca`, `cafile` and `strict-ssl`, and a `NODE_OPTIONS` that switches Node's certificate store.
+  One that Node read when the process started has already shaped its store: on POSIX the process starts itself again
+  without it (the same process, the same standard streams); on Windows it rebuilds the store from Node's bundled
+  certificates where Node can (22.19 or later, 24.5 or later on Node 24), and otherwise refuses to run, saying which
+  variable to unset.
+- **This process** adds the setting's trust to its own store where Node can: the file's certificates, or the
+  operating system's store. On an older Node its own downloads go without a file's certificates (status says so), and
+  `system` isn't used anywhere.
+- **Children** get the setting's trust at each start, decided for the home they're for, never through this process's
+  environment: the runtime and npm get a private copy of the file (`<home>/run/extra-ca.pem`, readable by this user
+  only), or `NODE_USE_SYSTEM_CA=1` for `system`. npm runs with an allowlisted environment: the runtime's keys plus its
+  proxy, cache and offline switches. `gh` is run by its full path from PATH's absolute entries, without any of these
+  variables. The plugin's launcher drops a client's `NODE_EXTRA_CA_CERTS` before it hands over.
+- **A setting that can't be used** (a file, a Node too old for `system`, a ceiling that forbids it or can't be
+  trusted) means no extra certificate authorities anywhere, never a silent widening. Status says why.
+- **Status** shows what's in use. A start tells the client once, per home, which of these variables its environment
+  carried (never their values), that they aren't used, and how to set the setting instead.
 
 ## Limits
 

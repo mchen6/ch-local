@@ -478,7 +478,7 @@ function run() {
     try {
       process.execve(process.execPath, [process.execPath, ...process.execArgv, ...process.argv.slice(1)], process.env);
     } catch (err) {
-      process.stderr.write(`ch-local: could not restart without the environment's TLS-trust variables (${err.code || err.message}); unset them, and run it again\n`);
+      process.stderr.write(`ch-local: ${ca.restartFailedLine(err.code || 'an error', extraCa.dropped)}\n`);
       process.exitCode = 1;
       return;
     }

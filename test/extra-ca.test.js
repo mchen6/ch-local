@@ -265,4 +265,6 @@ test('status and the notice in business\'s words', {skip: !POSIX}, () => {
   assert.strictEqual(ca().ignoredLine(['NODE_EXTRA_CA_CERTS'], ...cmds),
     'NODE_EXTRA_CA_CERTS in a client\'s environment is not used: countinghouse takes extra certificate authorities only from its setting extraCaCerts, and never lets an environment turn certificate checks off; to trust extra certificate authorities, run `ch-local settings set extraCaCerts <file>` at a terminal, or `ch-local settings set extraCaCerts system` for the operating system\'s certificate store');
   assert.match(ca().ignoredLine(['NODE_EXTRA_CA_CERTS', 'NODE_OPTIONS'], ...cmds), /^NODE_EXTRA_CA_CERTS, NODE_OPTIONS in a client's environment are not used: /);
+  assert.strictEqual(ca().restartFailedLine('ENOMEM', ['NODE_EXTRA_CA_CERTS', 'NODE_OPTIONS']),
+    'could not restart without the environment\'s TLS-trust variables (ENOMEM); unset NODE_EXTRA_CA_CERTS, NODE_OPTIONS, and run it again');
 });
