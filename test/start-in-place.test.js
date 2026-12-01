@@ -3065,6 +3065,11 @@ test('M1, the real path: a callee whose code changed, held by a unit whose load 
     writeOwnRecord(b.where, {v: 1, modules: {'my-b': b2.entry, 'my-a': a.entry, 'my-c': c.entry, ...more}});
     await until(() => s.requests.some((m) => m.type === 'load' && named(m) === 'my-f'));
     assert.strictEqual(aSwaps(), aBefore, 'my-a not swapped again while my-c holds my-b');
+    // (my-c removed: the holder lets go, so my-b and my-a are swapped to my-b's new code)
+    const {['my-c']: gone, ...rest} = {'my-b': b2.entry, 'my-a': a.entry, 'my-c': c.entry, ...more};
+    writeOwnRecord(b.where, {v: 1, modules: rest});
+    await until(() => run().loaded['my-b'] === b2.tree && run().loaded['my-a'] != null
+      && realDir(s.requests.filter((m) => m.type === 'load' && named(m) === 'my-a').pop().dirs['my-b']) === realDir(require('../lib/own-tree').copyDir(b.where, 'my-b', b2.tree)), 10000);
   } finally {
     s.end();
     await s.done;
