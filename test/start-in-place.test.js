@@ -2153,6 +2153,27 @@ test('an own module added while start runs loads from its copy; changed code: un
   await s.done;
 });
 
+// An own module's on/off is a top-level module's (enabled.<module>): turned off while start runs, it is unloaded with
+// reason off; turned on again, loaded again
+test('an own module turned off while start runs is unloaded, as off; turned on again, loaded again', {skip: OWN_SKIP}, async () => {
+  const s = await running();
+  try {
+    const a = placeOwn(s.home, 'my-tool', {calls: ['ch-access-github/githubService.listRuns']});
+    writeOwnRecord(a.where, {v: 1, modules: {'my-tool': a.entry}});
+    await until(() => ownAsks(s).length === 1);
+    assert.strictEqual(ownAsks(s)[0].type, 'load');
+    await settled(s, {'enabled.my-tool': false});
+    await until(() => ownAsks(s).length === 2);
+    assert.deepStrictEqual([ownAsks(s)[1].type, ownAsks(s)[1].reason], ['unload', 'off']);
+    await settled(s, {'enabled.my-tool': true});
+    await until(() => ownAsks(s).length === 3);
+    assert.strictEqual(ownAsks(s)[2].type, 'load');
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
 // R-add-module-says-early: run.json's ownSeen is own.json as the applier last
 // applied it, written once each load and unload was answered: what
 // add-module and remove-module wait for (lib/own-applied.js).
