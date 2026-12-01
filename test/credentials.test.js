@@ -715,3 +715,26 @@ test('a y/N the terminal could not read (too long) stores nothing and asks no ke
   assert.match(f.err, /the answer could not be read \(TOO_LONG\); nothing was stored/);
   assert.strictEqual(bound(h), null);
 });
+
+// A binding records the endpoint its key was given for: the remote's URL, its declared headers and its tools, as the
+// runtime compares them (2b); the store keeps it and refuses one it couldn't hand the runtime
+test('the store keeps a binding\'s endpoint, and refuses one that is not a URL on its origin, headers of text, and tools', POSIX, () => {
+  const h = tmp('ch-cred-endpoint-');
+  const held = require('./store-helpers').FIXTURE_HELD;
+  const endpoint = {url: `${ORIGIN}/mcp/`, headers: {'X-MCP-Readonly': 'true'}, tools: ['actions_list', 'list_commits']};
+  store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'gh', endpoint}, {held});
+  assert.deepStrictEqual(store.readStore(h).modules.get(ACCESS).get(VAR), {origin: ORIGIN, source: 'gh', endpoint});
+  const value = made();
+  store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value, endpoint: {...endpoint, tools: null}}, {held});
+  assert.deepStrictEqual(store.readStore(h).modules.get(ACCESS).get(VAR), {origin: ORIGIN, source: 'stored', value, endpoint: {...endpoint, tools: null}});
+  for (const bad of [{...endpoint, url: 'https://other.example/mcp/'}, {...endpoint, url: 'not a url'}, {...endpoint, headers: {A: 1}}, {...endpoint, headers: {'bad name': 'v'}},
+    {...endpoint, tools: []}, {...endpoint, tools: ['a', 'a']}, {...endpoint, tools: ['has space']}, {url: endpoint.url, headers: {}}, {...endpoint, more: 1}]) {
+    assert.throws(() => store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'gh', endpoint: bad}, {held}), (e) => e.code === 'CREDENTIALS_INVALID', JSON.stringify(bad));
+  }
+  // (in the file too: an entry whose endpoint isn't one makes the store one that can't be read)
+  const file = store.paths(h).file;
+  const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+  doc.modules[ACCESS][VAR].endpoint = {...endpoint, tools: 'x'};
+  fs.writeFileSync(file, JSON.stringify(doc), {mode: 0o600});
+  assert.throws(() => store.readStore(h), /endpoint/);
+});

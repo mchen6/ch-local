@@ -44,8 +44,11 @@ const stored = (origin, value) => ({origin, source: 'stored', value});
 
 test('declared: the variable and origin of the one remote with a credential, from the active version', () => {
   const {where, record} = home();
-  assert.deepStrictEqual(mc.declared(where, record(), ACCESS), {variable: VAR, origin: GH, remote: 'r', fallback: null});
-  assert.deepStrictEqual(mc.declared(where, record(), OTHER), {variable: 'OTHER_TOKEN', origin: OTHER_ORIGIN, remote: 'r', fallback: null});
+  const {endpoint, ...access} = mc.declared(where, record(), ACCESS);
+  assert.deepStrictEqual(access, {variable: VAR, origin: GH, remote: 'r', fallback: null});
+  assert.deepStrictEqual([new URL(endpoint.url).origin, endpoint.headers, endpoint.tools], [GH, {}, null], 'the endpoint it declares, every tool');
+  assert.deepStrictEqual(mc.declared(where, record(), OTHER), {variable: 'OTHER_TOKEN', origin: OTHER_ORIGIN, remote: 'r', fallback: null,
+    endpoint: {url: `${OTHER_ORIGIN}/mcp/`, headers: {}, tools: null}});
 });
 
 test('forStart: one slot per usable binding, loaded or not; the version 2 file names module, origin, variable and slot; no value in it', async () => {
