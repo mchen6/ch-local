@@ -366,6 +366,19 @@ test('start: passes --autoUpgrade as ch-local runs it -- off until told, on once
     fs.rmSync = realRm;
     realRm(path.join(home, 'upgrade-check.lock'), {force: true});
   }
+  // (a history that can't be written -- here a folder where the file goes: the record is lost, never the tell; on, said)
+  fs.rmSync(path.join(home, 'upgrade-check.json'), {force: true});
+  const hist = path.join(home, 'history.jsonl');
+  fs.renameSync(hist, `${hist}.kept`);
+  fs.mkdirSync(hist);
+  try {
+    assert.deepStrictEqual(await go(), ['on'], 'the history unwritable: on, as told');
+    assert.match(lastErr, /automatic upgrades are now on/);
+    assert.ok(noticeSent(), 'and the client told');
+  } finally {
+    fs.rmSync(hist, {recursive: true, force: true});
+    fs.renameSync(`${hist}.kept`, hist);
+  }
   // (another start holds the lock, fresh: off, nothing said, no stamp written)
   fs.rmSync(path.join(home, 'upgrade-check.json'), {force: true});
   fs.writeFileSync(path.join(home, 'upgrade-check.lock'), String(Date.now()));
