@@ -187,13 +187,25 @@ pub fn attach_first(
     attach_until(home, resume, deadline, Some(cold))
 }
 
+/// The time attach_until reads its deadlines by: the real one, but for a test's own clock (`tests::CLOCK`), which a test
+/// holds still while a slow machine runs its stand-in, so its deadlines say what the attach does, never how fast the
+/// machine is.
+#[cfg(not(test))]
+fn now() -> Instant {
+    Instant::now()
+}
+#[cfg(test)]
+fn now() -> Instant {
+    tests::CLOCK.with(|c| c.borrow().as_ref().map_or_else(Instant::now, |f| f()))
+}
+
 fn attach_until(
     home: &Home,
     resume: Option<&str>,
     deadline: Instant,
     cold: Option<Instant>,
 ) -> Result<Attached, AttachError> {
-    let began = Instant::now();
+    let began = now();
     let plain = deadline;
     let mut deadline = deadline;
     let mut budget = BUDGET;
@@ -205,7 +217,7 @@ fn attach_until(
     // (an unproven protocol refusal met in this budget: its end is said as different releases, whatever a later try met --
     // a runtime restarting, the socket gone -- never the generic "no answer")
     let mut unproven = false;
-    while Instant::now() < deadline {
+    while now() < deadline {
         let tried = try_once(home, resume.as_deref(), deadline, &mut spawned);
         if let (Some(child), Some(c)) = (spawned.as_ref(), cold) {
             let in_time = child.spawned_at.saturating_duration_since(began) <= SPAWN_WINDOW;
@@ -216,14 +228,14 @@ fn attach_until(
                 (c, COLD_BUDGET)
             } else if took_lock && !child.ended() {
                 // released: its runtime is up, or it is about to say why not
-                let until = *released.get_or_insert_with(|| (Instant::now() + RELEASE_GRACE).min(c));
+                let until = *released.get_or_insert_with(|| (now() + RELEASE_GRACE).min(c));
                 (plain.max(until), if until > plain { COLD_BUDGET } else { BUDGET })
             } else {
                 (plain, BUDGET)
             };
         }
         let until = deadline;
-        let pause = |d: Duration| thread::sleep(d.min(until.saturating_duration_since(Instant::now())));
+        let pause = |d: Duration| thread::sleep(d.min(until.saturating_duration_since(now())));
         match tried {
             Ok((conn, welcome)) => return Ok(Attached { conn, welcome, new_session: resume.is_none() }),
             Err(Next::NewSession) if resume.is_some() => resume = None,
@@ -257,7 +269,7 @@ fn attach_until(
     }
     // (past a release the wait ended before the cold budget: the time it took)
     let waited = if released.is_some() && budget == COLD_BUDGET {
-        (began.elapsed().as_millis() as u64 + 500) / 1000
+        (now().saturating_duration_since(began).as_millis() as u64 + 500) / 1000
     } else {
         budget.as_secs()
     };
@@ -623,13 +635,17 @@ mod tests {
         stand_in_on(t, holder, &crate::lock::this_host(), after)
     }
     fn stand_in_on(t: &TestHome, holder: &str, host: &str, after: &str) -> std::path::PathBuf {
+        stand_in_after(t, holder, host, "", after)
+    }
+    /// A stand-in that runs `before` (a slow machine's spawn, made explicit) before it takes the lock.
+    fn stand_in_after(t: &TestHome, holder: &str, host: &str, before: &str, after: &str) -> std::path::PathBuf {
         let script = t.home.root().join("fake-ch-local.sh");
         let spawned = t.home.root().join("spawned");
         let run = t.home.run_dir();
         fs::write(
             &script,
             format!(
-                "umask 077\nmkdir -p '{run}'\nprintf '{{\"pid\":%s,\"host\":\"{host}\",\"at\":\"a\"}}\\n' {holder} > '{lock}'\ntouch '{spawned}'\n{after}\n",
+                "{before}\numask 077\nmkdir -p '{run}'\nprintf '{{\"pid\":%s,\"host\":\"{host}\",\"at\":\"a\"}}\\n' {holder} > '{lock}'\ntouch '{spawned}'\n{after}\n",
                 run = run.display(),
                 lock = t.home.start_lock().display(),
                 spawned = spawned.display(),
@@ -639,6 +655,35 @@ mod tests {
         let shim = serde_json::json!({"node": "/bin/sh", "chLocal": script, "env": {"PATH": "/usr/bin:/bin", "HOME": t.home.root()}});
         private(&t.home.shim_json(), shim.to_string().as_bytes());
         spawned
+    }
+    thread_local! {
+        // A test's own clock for attach_until (`super::now`): none, the real one.
+        pub(super) static CLOCK: std::cell::RefCell<Option<Box<dyn Fn() -> Instant>>> = const { std::cell::RefCell::new(None) };
+    }
+    /// A clock that holds still until `mark` exists (a stand-in writes it right after it takes the lock), then runs: a
+    /// machine slow to run the stand-in at all never runs the attach's deadlines out before the stand-in is there. Set
+    /// for this thread until the guard drops. -> (the guard, the clock's own now)
+    fn clock_from(mark: std::path::PathBuf) -> (impl Drop, impl Fn() -> Instant + Clone) {
+        let start = Instant::now();
+        let seen: std::rc::Rc<std::cell::Cell<Option<Instant>>> = std::rc::Rc::new(std::cell::Cell::new(None));
+        let read = move || {
+            if seen.get().is_none() && mark.exists() {
+                seen.set(Some(Instant::now()));
+            }
+            match seen.get() {
+                Some(at) => start + Instant::now().saturating_duration_since(at),
+                None => start,
+            }
+        };
+        let set = read.clone();
+        CLOCK.with(|c| *c.borrow_mut() = Some(Box::new(set)));
+        struct Unset;
+        impl Drop for Unset {
+            fn drop(&mut self) {
+                CLOCK.with(|c| *c.borrow_mut() = None);
+            }
+        }
+        (Unset, read)
     }
     /// The plain deadline of a test that needs the extension to start: seconds
     /// for a loaded machine to run the stand-in, which takes the lock only
@@ -836,10 +881,16 @@ mod tests {
         // machine's slow spawn, or a slow write of the runtime's files, never runs past either; the test's only timing
         // claim is "after the plain deadline", which a slower machine makes truer, never false)
         let spawned = stand_in(&t, "$$", "sleep 30");
+        late_daemon_is_attached_to(&t, spawned);
+    }
+    /// The stand-in's mark, then the plain deadline and 400 ms more on the attach's own clock (held still until the
+    /// mark: deterministic however slow the machine), then a daemon: the first attach is waiting for it still.
+    fn late_daemon_is_attached_to(t: &TestHome, spawned: std::path::PathBuf) {
+        let (_clock, clock) = clock_from(spawned.clone());
         let key = [7u8; 32];
         let root = t.home.clone();
         let late = std::thread::spawn(move || {
-            let until = Instant::now() + Duration::from_secs(20);
+            let until = Instant::now() + Duration::from_secs(60);
             while !spawned.exists() && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(20));
             }
@@ -848,11 +899,21 @@ mod tests {
             write_daemon_json(&root);
             fake_runtime(&root, key, vec![Reply::Welcome])
         });
-        let now = Instant::now();
-        let r = attach_first(&t.home, None, now + PLAIN, now + Duration::from_secs(30));
+        let at = clock();
+        let r = attach_first(&t.home, None, at + PLAIN, at + Duration::from_secs(30));
         let _rx = late.join().unwrap();
         assert!(r.is_ok(), "{:?}", r.as_ref().err());
-        assert!(now.elapsed() > PLAIN, "past the plain deadline: {:?}", now.elapsed());
+        let took = clock().saturating_duration_since(at);
+        assert!(took > PLAIN, "past the plain deadline, on the attach's clock: {took:?}");
+    }
+
+    /// The same on a machine slower than the plain deadline to run the stand-in at all (the emulated aarch64-linux-musl
+    /// leg): the stand-in takes the lock only after the plain deadline has passed in real time.
+    #[test]
+    fn a_daemon_that_listens_after_the_plain_deadline_is_attached_to_on_a_slow_machine() {
+        let t = home();
+        let spawned = stand_in_after(&t, "$$", &crate::lock::this_host(), "sleep 4", "sleep 30");
+        late_daemon_is_attached_to(&t, spawned);
     }
 
     #[test]
