@@ -10,5 +10,11 @@ So `test/release-pins.test.js` runs the shipped file through 1.0.1's validator a
   (`VARIABLE` and `isOrigin`; `ROLE`), each line verbatim from `v1.0.1`. The rest of those files is never reached
   from `parseReleasePins`.
 
-Check: `for f in release-pins names release-tags semver-order clean-text; do git show v1.0.1:lib/$f.js | diff - test/fixtures/v1.0.1-release-pins/lib/$f.js; done`
-prints nothing. Never edit these files: they are what 1.0.1 runs.
+Check against the tag: `for f in release-pins names release-tags semver-order clean-text; do git show v1.0.1:lib/$f.js | diff - test/fixtures/v1.0.1-release-pins/lib/$f.js; done`
+prints nothing. Without the tag (CI's checkout), the test pins each file's sha256: the five whole files' are what
+`git show v1.0.1:lib/<f>.js | sha256sum` prints, the two trimmed ones' are pinned as they are (their lines are
+`git show v1.0.1:lib/credential-store.js | sed -n '56p;70,75p'` and `git show v1.0.1:lib/describe-module.js | sed -n 21p`).
+Never edit these files: they are what 1.0.1 runs.
+
+Each later release adds its own parser beside this one (`test/fixtures/v<version>-release-pins`), checked the same
+way, for as long as that release can still upgrade: a release must pass every parser that can still take it.
