@@ -268,3 +268,17 @@ test('status and the notice in business\'s words', {skip: !POSIX}, () => {
   assert.strictEqual(ca().restartFailedLine('ENOMEM', ['NODE_EXTRA_CA_CERTS', 'NODE_OPTIONS']),
     'could not restart without the environment\'s TLS-trust variables (ENOMEM); unset NODE_EXTRA_CA_CERTS, NODE_OPTIONS, and run it again');
 });
+
+test('in-process trust follows the command\'s own home (--home), never the environment\'s, and none for a home that is no absolute path', () => {
+  const {trustWhere} = require('../bin/ch-local.js');
+  const a = tmp('ch-extraca-a-');
+  const b = tmp('ch-extraca-b-');
+  const env = {COUNTINGHOUSE_HOME: a};
+  for (const argv of [['daemon', '--home', b], ['session', '--home', b], ['conditions', '--for', '1', '--home', b], ['start', '--stdio', '--home', b]]) {
+    assert.strictEqual(trustWhere(argv, env).home, b, argv.join(' '));
+  }
+  assert.strictEqual(trustWhere(['session'], env).home, a, 'no --home: the environment\'s home rule');
+  assert.strictEqual(trustWhere(['status'], env).home, a);
+  assert.strictEqual(trustWhere(['start', '--home', 'relative/h'], env), null, 'not a home: no trust added');
+  assert.strictEqual(trustWhere(['daemon', '--home'], env), null, 'a --home with no value');
+});

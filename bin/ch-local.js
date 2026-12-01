@@ -465,15 +465,31 @@ function realIo() {
   };
 }
 
+// The home whose setting decides this process's own TLS trust: the command's own --home (daemon, session, conditions,
+// start), else the environment's home rule; null when that is no home (no trust added; the command itself then refuses
+// it) -- the Reviewer's ruling on #260's round: trust follows the home the command acts on
+function trustWhere(argv, env) {
+  const {layout, isFullPath} = require('../lib/home');
+  let home;
+  if (argv[0] === 'start') {
+    const i = argv.indexOf('--home');
+    home = i >= 0 ? (argv[i + 1] == null ? null : argv[i + 1]) : undefined;
+  } else {
+    const c = parseCommand(argv);
+    if (c != null && Object.prototype.hasOwnProperty.call(c, 'home') && c.home !== undefined) home = c.home;
+    else if (argv.includes('--home')) home = null;
+  }
+  if (home === null || (home !== undefined && (typeof home !== 'string' || !isFullPath(home)))) return null;
+  try { return layout(home !== undefined ? {...env, COUNTINGHOUSE_HOME: home} : env); } catch (err) { return null; }
+}
+
 function run() {
   // TLS trust from the setting extraCaCerts only, never this process's inherited environment (a client's or a
   // terminal's): first, before any command and any TLS use (lib/extra-ca.js; the 1.1 trust must-fix (c)). A variable
   // Node read at launch: on POSIX this process becomes itself again without it (the same pid and stdio); on Windows,
   // where Node can't rebuild its store, ch-local refuses to run.
   const ca = require('../lib/extra-ca');
-  let where = null;
-  try { where = require('../lib/home').layout(process.env); } catch (err) { where = null; }
-  const extraCa = ca.applyAtStart(where);
+  const extraCa = ca.applyAtStart(trustWhere(process.argv.slice(2), process.env));
   if (extraCa.action === 'restart') {
     try {
       process.execve(process.execPath, [process.execPath, ...process.execArgv, ...process.argv.slice(1)], process.env);
@@ -497,4 +513,4 @@ function run() {
 
 if (require.main === module) run();
 
-module.exports = {main, run, parseCommand, realIo};
+module.exports = {main, run, parseCommand, realIo, trustWhere};
