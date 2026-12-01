@@ -70,7 +70,8 @@ test('credentials add <own module>: from standard input to its declared origin o
   assert.match(wrong.err, new RegExp(`my-tool \\(own, ${tree.slice(0, 12)}\\) sends its credential to https://api\\.mine\\.example, not the address given`));
   const ok = io(h, {stdin: `${value}\n`});
   assert.strictEqual(await credentials({action: 'add', name: 'my-tool', to: MINE}, ok), 0, ok.err);
-  assert.deepStrictEqual(bound(h), {origin: MINE, source: 'stored', value});
+  // (with the endpoint it was given for: its remote names no tools, so every tool -- 2b)
+  assert.deepStrictEqual(bound(h), {origin: MINE, source: 'stored', value, endpoint: {url: `${MINE}/mcp/`, headers: {}, tools: null}});
   const typed = made();
   const t = io(h, {terminal: true, typed});
   assert.strictEqual(await credentials({action: 'add', name: 'my-tool'}, t), 0, t.err);

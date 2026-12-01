@@ -706,7 +706,11 @@ function moduleMessageProblem(m) {
   if (m.credentials !== undefined) {
     if (!isObj(m.credentials)) return 'credentials';
     for (const [n, e] of Object.entries(m.credentials)) {
-      if (!(n in m.dirs) || !isObj(e) || !Object.values(e).every((v) => isObj(v) && Object.values(v).every((slot) => new RegExp(MODULE_V.slotPattern).test(slot)))) return 'credentials';
+      // (a binding: its slot, or {slot, url, headers, tools} naming one)
+      const shaped = (b) => isObj(b) && JSON.stringify(Object.keys(b).sort()) === '["headers","slot","tools","url"]' && typeof b.url === 'string'
+        && isObj(b.headers) && (b.tools === null || (Array.isArray(b.tools) && b.tools.length > 0));
+      const slotOf = (b) => (typeof b === 'string' ? b : (shaped(b) && typeof b.slot === 'string' ? b.slot : ''));
+      if (!(n in m.dirs) || !isObj(e) || !Object.values(e).every((v) => isObj(v) && Object.values(v).every((b) => new RegExp(MODULE_V.slotPattern).test(slotOf(b))))) return 'credentials';
     }
   }
   return null;
@@ -1898,7 +1902,7 @@ test('a credential unload the runtime refuses is retried, then told: restart you
 // declaring a credential of its own, and both modules' keys stored.
 const OTHER_STEP = '@countinghouse/ch-step-other';
 const OTHER_ORIGIN = 'https://api.other.example';
-async function twoCredentialed({otherOff = false} = {}) {
+async function twoCredentialed({otherOff = false, otherTools = undefined} = {}) {
   const home = tmp('ch-home-');
   const r = release();
   const cmd = () => fakeIo({env: {COUNTINGHOUSE_HOME: home}, exec: npm()});
@@ -1908,7 +1912,7 @@ async function twoCredentialed({otherOff = false} = {}) {
   const record = require('../lib/module-record').readModulesRecord(where);
   const manifestOf = (m) => path.join(require('../lib/store-paths').versionDir(where, m, record.modules[m].version), 'package.json');
   const edit = (m, fn) => { const f = manifestOf(m); const p = JSON.parse(fs.readFileSync(f, 'utf8')); fn(p); fs.writeFileSync(f, JSON.stringify(p)); };
-  edit(OTHER_STEP, (p) => { p.countinghouse.remotes = [{name: 'o', url: `${OTHER_ORIGIN}/mcp/`, credential: 'OTHER_TOKEN'}]; });
+  edit(OTHER_STEP, (p) => { p.countinghouse.remotes = [{name: 'o', url: `${OTHER_ORIGIN}/mcp/`, credential: 'OTHER_TOKEN', ...(otherTools !== undefined ? {tools: otherTools} : {})}]; });
   bindAccess(home);
   require('../lib/credential-store').bind(home, OTHER_STEP, 'OTHER_TOKEN', {origin: OTHER_ORIGIN, source: 'stored', value: 'test-stored-value-2'}, {held: require('./store-helpers').FIXTURE_HELD});
   if (otherOff) fs.writeFileSync(path.join(home, 'settings.json'), JSON.stringify({version: 1, values: {'pack.other': false}}));
@@ -1939,6 +1943,23 @@ test('an unreadable store: an unchanged declaration keeps its key, a changed one
     else assert.match(why, /the stored credentials are not used \(.*could not be read/);
   } finally {
     fs.chmodSync(path.join(t.home, 'credentials', 'credentials.json'), 0o600);
+    s.end();
+    await s.done;
+  }
+});
+
+// the medium on 2b: a module loaded after start carries the binding exactly as the start's file gave it, its endpoint
+// and tools with its slot (the runtime refuses a later one wider than the start's, and a bare slot is wider)
+test('a module turned on while running carries the start\'s binding with its endpoint and tools', async () => {
+  const t = await twoCredentialed({otherOff: true, otherTools: ['search']});
+  const s = await running({home: t.home});
+  try {
+    await until(() => s.args() != null);
+    fs.writeFileSync(path.join(t.home, 'settings.json'), JSON.stringify({version: 1, values: {'pack.other': true}}));
+    await until(() => s.requests.some((m) => m.type === 'load' && named(m) === '@countinghouse/ch-pack-other'));
+    const load = s.requests.find((m) => m.type === 'load' && named(m) === '@countinghouse/ch-pack-other');
+    assert.deepStrictEqual(load.credentials, {[OTHER_STEP]: {[OTHER_ORIGIN]: {OTHER_TOKEN: {slot: 'COUNTINGHOUSE_CREDENTIAL_2', url: `${OTHER_ORIGIN}/mcp/`, headers: {}, tools: ['search']}}}});
+  } finally {
     s.end();
     await s.done;
   }
