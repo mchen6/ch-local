@@ -36,8 +36,8 @@ function home() {
   const {storeModule, writeHome} = require('./store-helpers');
   const pkgs = {
     '@countinghouse/ch-pack-ci-failure-triage': {role: 'scenario'},
-    [ACCESS]: {role: 'part', remotes: [{name: 'github', url: `${ORIGIN}/mcp/`, credential: VAR}]},
-    [OTHER]: {role: 'part', remotes: [{name: 'other', url: `${OTHER_ORIGIN}/mcp/`, credential: 'OTHER_TOKEN'}]},
+    [ACCESS]: {role: 'part', remotes: [{name: 'github', url: `${ORIGIN}/mcp/`, credential: VAR, tools: ['actions_list', 'get_job_logs', 'list_commits']}]},
+    [OTHER]: {role: 'part', remotes: [{name: 'other', url: `${OTHER_ORIGIN}/mcp/`, credential: 'OTHER_TOKEN', tools: ['search']}]},
   };
   for (const [name, countinghouse] of Object.entries(pkgs)) storeModule(h, name, '1.0.0', {countinghouse});
   writeHome(h, {'ci-failure-triage': Object.fromEntries(Object.keys(pkgs).map((n) => [n, '1.0.0']))});

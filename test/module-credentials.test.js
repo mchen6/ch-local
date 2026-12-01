@@ -21,7 +21,9 @@ const OTHER = '@countinghouse/ch-step-other';
 const GH = 'https://api.githubcopilot.com';
 const OTHER_ORIGIN = 'https://api.other.example';
 const VAR = 'COUNTINGHOUSE_GITHUB_TOKEN';
-const remote = (url, credential) => ({name: 'r', url, credential});
+// (every remote names the tools its key is given for -- step 3)
+const TOOLS = ['actions_list', 'get_job_logs', 'list_commits'];
+const remote = (url, credential, tools = TOOLS) => ({name: 'r', url, credential, tools});
 
 // A home with ch-access-github (GitHub's origin) and ch-step-other (its own
 // origin) installed, each declaring one credential.
@@ -46,9 +48,9 @@ test('declared: the variable and origin of the one remote with a credential, fro
   const {where, record} = home();
   const {endpoint, ...access} = mc.declared(where, record(), ACCESS);
   assert.deepStrictEqual(access, {variable: VAR, origin: GH, remote: 'r', fallback: null});
-  assert.deepStrictEqual([new URL(endpoint.url).origin, endpoint.headers, endpoint.tools], [GH, {}, null], 'the endpoint it declares, every tool');
+  assert.deepStrictEqual([new URL(endpoint.url).origin, endpoint.headers, endpoint.tools], [GH, {}, TOOLS], 'the endpoint it declares, with its tools');
   assert.deepStrictEqual(mc.declared(where, record(), OTHER), {variable: 'OTHER_TOKEN', origin: OTHER_ORIGIN, remote: 'r', fallback: null,
-    endpoint: {url: `${OTHER_ORIGIN}/mcp/`, headers: {}, tools: null}});
+    endpoint: {url: `${OTHER_ORIGIN}/mcp/`, headers: {}, tools: TOOLS}});
 });
 
 test('forStart: one slot per usable binding, loaded or not; the version 2 file names module, origin, variable and slot; no value in it', async () => {
@@ -56,15 +58,17 @@ test('forStart: one slot per usable binding, loaded or not; the version 2 file n
   bind(h, ACCESS, VAR, stored(GH, 'test-value-access'));
   bind(h, OTHER, 'OTHER_TOKEN', stored(OTHER_ORIGIN, 'test-value-other'));
   const s = await mc.forStart(where, record(), {env: {PATH: '/bin'}, ghToken: async () => assert.fail('gh asked with no gh binding')});
+  // (each binding with the endpoint and tools its module declares: never a bare slot -- step 3)
+  const given1 = {slot: 'COUNTINGHOUSE_CREDENTIAL_1', url: `${GH}/mcp/`, headers: {}, tools: TOOLS};
   assert.deepStrictEqual(s.file, {version: 2, modules: {
-    [ACCESS]: {[GH]: {[VAR]: 'COUNTINGHOUSE_CREDENTIAL_1'}},
-    [OTHER]: {[OTHER_ORIGIN]: {OTHER_TOKEN: 'COUNTINGHOUSE_CREDENTIAL_2'}}}});
+    [ACCESS]: {[GH]: {[VAR]: given1}},
+    [OTHER]: {[OTHER_ORIGIN]: {OTHER_TOKEN: {slot: 'COUNTINGHOUSE_CREDENTIAL_2', url: `${OTHER_ORIGIN}/mcp/`, headers: {}, tools: TOOLS}}}}});
   assert.strictEqual(s.env.COUNTINGHOUSE_CREDENTIAL_1, 'test-value-access');
   assert.strictEqual(s.env.COUNTINGHOUSE_CREDENTIAL_2, 'test-value-other');
   assert.strictEqual(s.env.PATH, '/bin');
   assert.ok(!JSON.stringify(s.file).includes('test-value'));
   const id = s.identities.get(ACCESS);
-  assert.deepStrictEqual({...id, digest: undefined}, {variable: VAR, origin: GH, source: 'stored', slot: 'COUNTINGHOUSE_CREDENTIAL_1', given: 'COUNTINGHOUSE_CREDENTIAL_1', digest: undefined});
+  assert.deepStrictEqual({...id, digest: undefined}, {variable: VAR, origin: GH, source: 'stored', slot: 'COUNTINGHOUSE_CREDENTIAL_1', given: given1, digest: undefined});
   assert.strictEqual(id.digest, mc.digest('test-value-access'));
   assert.ok(!JSON.stringify([...s.identities]).includes('test-value'), 'an identity holds a digest, never the value');
 });
@@ -306,8 +310,8 @@ test('shared mode: each credential line, as a notice carries it, fits in 200 cha
 
 // 2b: the file hands the runtime the endpoint each key was given for. A binding with an endpoint gives the store's (so a
 // version that widens it is refused by the runtime); one from before has none, and when its module declares tools it
-// is narrowed once to the declared endpoint (a tightening: listed for start to record); with no tools declared it
-// stays as today, a bare slot
+// is narrowed once to the declared endpoint (a tightening: listed for start to record); a module whose remote names no
+// tools gets no key at all (step 3: below)
 test('forStart: the endpoint a key was given for in the file; an old binding narrowed to the declared tools once, listed', async () => {
   const {h, where, record} = home();
   const tools = ['actions_list', 'list_commits'];
@@ -343,14 +347,20 @@ test('stateOf: a key bound to an endpoint and tools gets no key for another endp
   const wider = st({...EP, tools: ['actions_list', 'create_issue']});
   assert.strictEqual(wider.state, 'tools-changed');
   assert.match(wider.reason, /^it asks to use its credential GITHUB_TOKEN for tools you haven't allowed \(create_issue\)\. It gets no key, and is not loaded, until you run `[^`]*credentials add ch-access-github` again$/);
-  assert.match(st({...EP, tools: null}).reason, /for every tool on its remote, which you haven't allowed\./);
+  // (a version that names no tools -- once "every tool", which you haven't allowed -- is refused before any comparison:
+  // not loaded until a version that names them -- step 3)
+  const none = st({...EP, tools: null});
+  assert.strictEqual(none.state, 'unreadable');
+  assert.match(none.reason, /^its remote "github" names no tools: it is not loaded until a version that lists them in "tools" is installed/);
   const moved = st({...EP, url: `${GH}/other/?k=1`, headers: {}});
   assert.strictEqual(moved.state, 'endpoint-changed');
   assert.match(moved.reason, /^it asks to send its credential GITHUB_TOKEN to https:\/\/api\.githubcopilot\.com differently from what you allowed \(the path is now \/other\/; the header X-MCP-Readonly is no longer sent\)\. It gets no key/);
   assert.ok(!moved.reason.includes('k=1'), 'a query is never shown');
-  // (a key bound before endpoints were: narrowed at the next start, ok here)
+  // (a key bound before endpoints were: narrowed at the next start, ok here -- for a version that names its tools; one
+  // that names none gets no key either way: step 3)
   read.bindings.get(ACCESS).get('GITHUB_TOKEN').endpoint = undefined;
-  assert.strictEqual(st({...EP, tools: null}).state, 'ok');
+  assert.strictEqual(st({...EP, tools: ['actions_list']}).state, 'ok');
+  assert.strictEqual(st({...EP, tools: null}).state, 'unreadable');
 });
 
 // the Reviewer's ruling on 2b: endpoints.json gone narrows once (a pre-2b key); one that can't be used gives the key
@@ -391,13 +401,17 @@ test('forStart: no endpoints.json narrows once; a broken one gives no key and na
 });
 
 // the medium on 2b: a declared endpoint the runtime's binding check refuses is never written to the start's file (it
-// would refuse the whole file): the key stays a bare slot, as before 2b
-test('forStart: a declared endpoint the runtime would refuse is not narrowed to; the key stays a bare slot', async () => {
+// would refuse the whole file); since step 3 the key is not given as a bare slot either: the module gets no key and is
+// not loaded
+test('forStart: a declared endpoint the runtime would refuse is not narrowed to; the module gets no key', async () => {
   const {h, where, record} = home();
   storeModule(h, ACCESS, '1.0.0', {countinghouse: {role: 'part', remotes: [{name: 'r', url: `${GH}/mcp/`, credential: VAR, headers: {'X-A': '1', 'x-a': '2'}, tools: ['x']}]}});
   bind(h, ACCESS, VAR, stored(GH, 'test-value-access'));
   const s = await mc.forStart(where, record(), {env: {PATH: '/bin'}, ghToken: async () => assert.fail('no gh binding')});
-  assert.strictEqual(s.file.modules[ACCESS][GH][VAR], 'COUNTINGHOUSE_CREDENTIAL_1');
+  assert.strictEqual(s.file.modules[ACCESS], undefined, 'no slot, bare or bound');
+  assert.strictEqual(s.states.get(ACCESS).state, 'unreadable');
+  assert.match(s.states.get(ACCESS).reason, /^its remote's declaration has headers that are not name -> text, each name once: it is not loaded$/);
+  assert.ok(!('COUNTINGHOUSE_CREDENTIAL_1' in s.env));
   assert.deepStrictEqual(s.narrowed, []);
 });
 
@@ -407,6 +421,21 @@ test('stateOf: a header name in what changed is cleaned', () => {
   const EP = {url: `${GH}/mcp/`, headers: {'X-A': '1'}, tools: ['a']};
   const read = {problem: null, bindings: new Map([[ACCESS, new Map([['GITHUB_TOKEN', {origin: GH, source: 'stored', value: 'test-v2-value-1', endpoint: EP}]])]])};
   const st = mc.stateOf(ACCESS, {variable: 'GITHUB_TOKEN', origin: GH, remote: 'github', endpoint: {...EP, headers: {'X-B\u001b[2Kforged': '1'}}}, read, null, where);
-  assert.strictEqual(st.state, 'endpoint-changed');
+  // (step 3: a header name no declaration may carry is refused before any comparison -- 'unreadable'; either way,
+  // cleaned)
+  assert.ok(['endpoint-changed', 'unreadable'].includes(st.state), st.state);
   assert.ok(!st.reason.includes('\u001b'), st.reason);
+});
+
+// step 3: every key is given for named tools -- the start's file never holds a bare slot. A module whose remote names
+// no tools (which the runtime refuses to load) gets no slot; a key from a version 1 store, or read from an earlier
+// name, is given for the tools declared now, as a start finds them (recorded once it is added again)
+test('forStart (step 3): never a bare slot; a remote naming no tools gets no key; an old key is given for the tools declared now', async () => {
+  const {h, where, record} = home();
+  storeModule(h, ACCESS, '1.0.0', {countinghouse: {role: 'part', remotes: [{name: 'r', url: `${GH}/mcp/`, credential: VAR}]}});
+  bind(h, ACCESS, VAR, stored(GH, 'test-value-access'));
+  const s = await mc.forStart(where, record(), {env: {PATH: '/bin'}, ghToken: async () => assert.fail('no gh binding')});
+  assert.strictEqual(s.file.modules[ACCESS], undefined, 'no slot for a remote naming no tools');
+  assert.notStrictEqual(s.states.get(ACCESS).state, 'ok');
+  for (const m of Object.values(s.file.modules)) for (const vars of Object.values(m)) for (const b of Object.values(vars)) assert.strictEqual(typeof b, 'object');
 });

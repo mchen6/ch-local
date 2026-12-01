@@ -23,7 +23,9 @@ const made = () => `t${crypto.randomBytes(12).toString('hex')}`;
 const ACCESS = '@countinghouse/ch-access-github';
 const VAR = 'COUNTINGHOUSE_GITHUB_TOKEN';
 const ORIGIN = 'https://api.githubcopilot.com';
-const remote = (url = `${ORIGIN}/mcp/`) => ({name: 'github', url, credential: VAR});
+// (the tools the pack calls: every remote names the tools its key is given for -- step 3)
+const TOOLS = ['actions_list', 'get_job_logs', 'list_commits'];
+const remote = (url = `${ORIGIN}/mcp/`) => ({name: 'github', url, credential: VAR, tools: TOOLS});
 
 // an installed home whose access module declares the GitHub credential;
 // extra: {package: url} more modules that declare one
@@ -76,10 +78,10 @@ test('add at a terminal: shown where it goes before asking; stored for that modu
   const value = made();
   const f = io(h, {typed: value});
   assert.strictEqual(await credentials({action: 'add', name: 'ch-access-github'}, f), 0, f.err);
-  assert.match(f.err, /^ch-access-github 1\.0\.0 declares one credential:\n {2}COUNTINGHOUSE_GITHUB_TOKEN, sent to https:\/\/api\.githubcopilot\.com \(its remote "github"\)\n/);
+  assert.match(f.err, /^ch-access-github 1\.0\.0 declares one credential:\n {2}COUNTINGHOUSE_GITHUB_TOKEN, sent to https:\/\/api\.githubcopilot\.com \(its remote "github"\), to call only actions_list, get_job_logs and list_commits\n/);
   assert.match(f.prompts[0], /^COUNTINGHOUSE_GITHUB_TOKEN for ch-access-github \(input hidden\): $/);
   assert.deepStrictEqual(bound(h), {origin: ORIGIN, source: 'stored', value});
-  assert.deepStrictEqual(bound(h, ACCESS, {endpoint: true}).endpoint, {url: `${ORIGIN}/mcp/`, headers: {}, tools: null}, 'with the endpoint it was given for: no tools declared, every tool');
+  assert.deepStrictEqual(bound(h, ACCESS, {endpoint: true}).endpoint, {url: `${ORIGIN}/mcp/`, headers: {}, tools: TOOLS}, 'with the endpoint it was given for: the tools its remote names');
   assert.strictEqual(fs.statSync(path.join(h, 'credentials')).mode & 0o777, 0o700);
   assert.strictEqual(fs.statSync(path.join(h, 'credentials', 'credentials.json')).mode & 0o777, 0o600);
   assert.strictEqual(JSON.parse(fs.readFileSync(path.join(h, 'credentials', 'credentials.json'), 'utf8')).v, 2);
@@ -105,7 +107,7 @@ test('remove: a key stored under COUNTINGHOUSE_GITHUB_TOKEN, read as GITHUB_TOKE
   const h = tmp('ch-cred-');
   fs.chmodSync(h, 0o700);
   const {storeModule, writeHome} = require('./store-helpers');
-  storeModule(h, ACCESS, '0.2.0', {countinghouse: {role: 'part', remotes: [{name: 'github', url: `${ORIGIN}/mcp/`, credential: 'GITHUB_TOKEN'}]}});
+  storeModule(h, ACCESS, '0.2.0', {countinghouse: {role: 'part', remotes: [{name: 'github', url: `${ORIGIN}/mcp/`, credential: 'GITHUB_TOKEN', tools: TOOLS}]}});
   writeHome(h, {'ci-failure-triage': {[ACCESS]: '0.2.0'}});
   store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value: made()}, {held: require('./store-helpers').FIXTURE_HELD});
   const r = io(h);
@@ -242,7 +244,7 @@ test('a version 1 store is read in place as a binding for its recorded module, t
   assert.strictEqual(await credentials({action: 'add', name: 'ch-access-github', to: ORIGIN}, io(h, {terminal: false, stdin: rotated})), 0);
   const doc = JSON.parse(fs.readFileSync(path.join(h, 'credentials', 'credentials.json'), 'utf8'));
   assert.deepStrictEqual(doc, {v: 2, modules: {[ACCESS]: {[VAR]: {origin: ORIGIN, source: 'stored', value: rotated}}}});
-  assert.deepStrictEqual(JSON.parse(fs.readFileSync(store.paths(h).endpoints, 'utf8')).modules[ACCESS][VAR], {origin: ORIGIN, key: keyOf(rotated, h), url: `${ORIGIN}/mcp/`, headers: {}, tools: null}, 'the endpoint beside it, for that key');
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(store.paths(h).endpoints, 'utf8')).modules[ACCESS][VAR], {origin: ORIGIN, key: keyOf(rotated, h), url: `${ORIGIN}/mcp/`, headers: {}, tools: TOOLS}, 'the endpoint beside it, for that key');
 });
 
 test('a credentials directory or file that fails a check is refused, said with the fix, never repaired, and nothing is written through or beside it', POSIX, async () => {
@@ -727,7 +729,7 @@ test('a hand-written gh entry for another origin is read, refused at use for tha
   const read = store.readStore(h);
   assert.strictEqual(read.modules.get(ACCESS).get(VAR).source, 'gh');
   const mc = require('../lib/module-credentials');
-  const s = mc.stateOf(ACCESS, {variable: VAR, origin: 'https://api.example.com'}, {bindings: read.modules}, {token: 'x'});
+  const s = mc.stateOf(ACCESS, {variable: VAR, origin: 'https://api.example.com', endpoint: {url: 'https://api.example.com/mcp/', headers: {}, tools: TOOLS}}, {bindings: read.modules}, {token: 'x'});
   assert.strictEqual(s.state, 'store-problem');
   assert.match(s.reason, /uses your gh login, which is given only to https:\/\/api\.githubcopilot\.com/);
   assert.strictEqual(await credentials({action: 'remove', name: 'ch-access-github'}, io(h)), 0);
@@ -812,15 +814,16 @@ test('the store keeps a binding\'s endpoint in endpoints.json beside the keys, b
   store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'gh', endpoint}, {held});
   assert.deepStrictEqual(store.readStore(h).modules.get(ACCESS).get(VAR), {origin: ORIGIN, source: 'gh', endpoint});
   const value = made();
-  store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value, endpoint: {...endpoint, tools: null}}, {held});
-  assert.deepStrictEqual(store.readStore(h).modules.get(ACCESS).get(VAR), {origin: ORIGIN, source: 'stored', value, endpoint: {...endpoint, tools: null}});
+  // (step 3: never "every tool" -- a binding's tools are always a list; tools: null is refused below)
+  store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value, endpoint: {...endpoint, tools: ['list_commits']}}, {held});
+  assert.deepStrictEqual(store.readStore(h).modules.get(ACCESS).get(VAR), {origin: ORIGIN, source: 'stored', value, endpoint: {...endpoint, tools: ['list_commits']}});
   // (the keys' file exactly as 1.0.1 reads it, by 1.0.1's own parser: a rollback keeps every key; the endpoint is beside it)
   const {file, endpoints} = store.paths(h);
   const frozen = path.join(__dirname, 'fixtures', 'v1.0.1-credential-parse', 'parse.js');
   assert.strictEqual(require('node:crypto').createHash('sha256').update(fs.readFileSync(frozen)).digest('hex'), '0c81dfcdf28bfe561ad0b86f89c985cd468f575d2e886696dfeeedfaa39cfeb6', 'the frozen parser is 1.0.1\'s');
   assert.deepStrictEqual(require(frozen).parse(fs.readFileSync(file, 'utf8'), file).modules.get(ACCESS).get(VAR), {origin: ORIGIN, source: 'stored', value});
   assert.strictEqual(fs.statSync(endpoints).mode & 0o777, 0o600);
-  assert.deepStrictEqual(JSON.parse(fs.readFileSync(endpoints, 'utf8')), {v: 1, modules: {[ACCESS]: {[VAR]: {origin: ORIGIN, key: keyOf(value, h), ...endpoint, tools: null}}}}, 'for that key, by its HMAC: never the value');
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(endpoints, 'utf8')), {v: 1, modules: {[ACCESS]: {[VAR]: {origin: ORIGIN, key: keyOf(value, h), ...endpoint, tools: ['list_commits']}}}}, 'for that key, by its HMAC: never the value');
   assert.ok(!fs.readFileSync(store.paths(h).seen, 'utf8').includes(require('node:crypto').createHash('sha256').update(value).digest('hex')), 'no bare hash of the key anywhere');
   assert.ok(!fs.readFileSync(endpoints, 'utf8').includes(value), 'the value nowhere in it');
   // (what the runtime takes, no more and no less: no cap it lacks; names once without case; no control characters)
@@ -828,7 +831,8 @@ test('the store keeps a binding\'s endpoint in endpoints.json beside the keys, b
   assert.doesNotThrow(() => store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'gh', endpoint: {...endpoint, headers: many}}, {held}));
   for (const bad of [{...endpoint, url: 'https://other.invalid/mcp/'}, {...endpoint, url: 'not a url'}, {...endpoint, headers: {A: 1}}, {...endpoint, headers: {'bad name': 'v'}},
     {...endpoint, headers: {'X-A': '1', 'x-a': '2'}}, {...endpoint, headers: {A: 'line\u0001'}},
-    {...endpoint, tools: []}, {...endpoint, tools: ['a', 'a']}, {...endpoint, tools: ['has space']}, {url: endpoint.url, headers: {}}, {...endpoint, more: 1}]) {
+    {...endpoint, tools: []}, {...endpoint, tools: ['a', 'a']}, {...endpoint, tools: ['has space']}, {url: endpoint.url, headers: {}}, {...endpoint, more: 1},
+    {...endpoint, tools: null}]) {
     assert.throws(() => store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'gh', endpoint: bad}, {held}), (e) => e.code === 'CREDENTIALS_INVALID', JSON.stringify(bad).slice(0, 120));
   }
   // (remove takes the endpoint too)
