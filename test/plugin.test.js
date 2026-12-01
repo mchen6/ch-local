@@ -203,7 +203,7 @@ test('launch.js and lib/home.js agree on Windows too: the default under %LOCALAP
   assert.strictEqual(words(() => launch.whereIs({}, 'win32', homedir))[0], 'HOME_NO_LOCALAPPDATA');
 });
 
-// the 1.1 trust must-fix (b): a home on a network share runs code another computer can change -- refused alike by both
+// 1.1: a home on a network share runs code another computer can change -- refused alike by both
 // copies of the rule, in business's words, every form of a share (\\server\share, //server/share, \\?\UNC\...)
 test('launch.js and lib/home.js refuse a COUNTINGHOUSE_HOME on a network share alike, in one rule\'s words', () => {
   const homedir = () => 'C:\\Users\\dev';
@@ -236,7 +236,7 @@ test('launch.js refuses a relative COUNTINGHOUSE_HOME in one line', () => {
   assert.match(r.stderr, /COUNTINGHOUSE_HOME must be an absolute path/);
 });
 
-// the 1.1 trust must-fix (c): a client's NODE_EXTRA_CA_CERTS never reaches ch-local (its extra certificate authorities
+// 1.1: a client's NODE_EXTRA_CA_CERTS never reaches ch-local (its extra certificate authorities
 // come from the setting extraCaCerts only): the plugin's launcher hands the launcher an environment without it
 test('launch.js drops a client\'s NODE_EXTRA_CA_CERTS before it hands over to the launcher', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-launch-'));

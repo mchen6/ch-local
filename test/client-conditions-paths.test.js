@@ -1,6 +1,6 @@
 'use strict';
 require('./tmp-dirs');
-// client-conditions runs its helpers by absolute path, never by a name looked up on PATH (R-1-1 trust must-fix (a)): a
+// client-conditions runs its helpers by absolute path, never by a name looked up on PATH (1.1): a
 // program of the same name earlier on PATH -- or, on Windows, in the current directory -- is never run in their place.
 // PowerShell is already by its absolute path (win32 branch); here, ps (macOS and other POSIX) and WSL's reg.exe.
 const test = require('node:test');

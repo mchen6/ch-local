@@ -46,7 +46,7 @@ function defaultHome(env, platform = process.platform, homedir = os.homedir) {
   return path.win32.join(local, 'countinghouse');
 }
 // A home on a network share (\\server\share, //server/share, \\?\UNC\..., any path a Windows process reads through two
-// leading separators) runs code another computer can change: refused (the 1.1 trust must-fix (b); business's words).
+// leading separators) runs code another computer can change: refused (1.1; business's words).
 // lib/home.js's rule, repeated here (the plugin is copied on its own): test/plugin.test.js holds both to the same words.
 // \\server\share and //server/share, and the long form \\?\UNC\server\share; never \\?\C:\ or \\.\C:\, a drive of this computer
 const isShare = (p) => /^[\\/]{2}(?![?.][\\/])/.test(p) || /^[\\/]{2}[?.][\\/]UNC[\\/]/i.test(p);
@@ -231,7 +231,7 @@ function main() {
   // (the path checked is the one run)
   const run = checked.launcher;
   // (a client's NODE_EXTRA_CA_CERTS never reaches ch-local: extra certificate authorities come from its own setting
-  // extraCaCerts only -- lib/extra-ca.js; the 1.1 trust must-fix (c). Any case on Windows.)
+  // extraCaCerts only -- lib/extra-ca.js; 1.1. Any case on Windows.)
   // (named for the ch-local it hands over to, which says so once for the home: CH_LOCAL_TRUST_IGNORED -- the Fable high
   // on #260, M5)
   // (as "<pid>:<names>", this process's pid: the launcher it execs keeps it, and the one it spawns on Windows has it as

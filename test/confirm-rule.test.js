@@ -253,7 +253,7 @@ test('historyCountsOff: the shared table, case by case', () => {
   }
 });
 
-// Matt (11-30, DECISIONS fd19506e; the Fable high on #260, M6): a change that adds trust through extraCaCerts -- a file
+// The maintainer's choice (the Fable high on #260, M6): a change that adds trust through extraCaCerts -- a file
 // or system -- is confirmed at a terminal always, even with confirmAtTerminal off; none (a tightening) never is refused
 test('extraCaCerts: a file or system only at a terminal, even with the confirmations off; none from anywhere', async () => {
   for (const settings of [on, off]) {

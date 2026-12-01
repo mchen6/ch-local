@@ -27,8 +27,7 @@ test('only lib/registry.js names a network module or fetch', () => {
   }
 });
 
-// lib/extra-ca.js names node:tls only to set this process's certificate store (the setting extraCaCerts; the 1.1 trust
-// must-fix (c)): it reads and sets the store, and connects to nothing
+// lib/extra-ca.js names node:tls only to set this process's certificate store (the setting extraCaCerts; 1.1): it reads and sets the store, and connects to nothing
 test('lib/extra-ca.js: node:tls only for the certificate store, never a connection', () => {
   const code = fs.readFileSync(path.join(LIB, 'extra-ca.js'), 'utf8').split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n');
   assert.deepStrictEqual([...new Set([...code.matchAll(/\btls\.([A-Za-z]+)/g)].map((m) => m[1]))].sort(), ['getCACertificates', 'setDefaultCACertificates']);

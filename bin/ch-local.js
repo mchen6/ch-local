@@ -485,7 +485,7 @@ function trustWhere(argv, env) {
 
 function run() {
   // TLS trust from the setting extraCaCerts only, never this process's inherited environment (a client's or a
-  // terminal's): first, before any command and any TLS use (lib/extra-ca.js; the 1.1 trust must-fix (c)). A variable
+  // terminal's): first, before any command and any TLS use (lib/extra-ca.js; 1.1). A variable
   // Node read at launch: on POSIX this process becomes itself again without it (the same pid and stdio); on Windows,
   // where Node can't rebuild its store, ch-local refuses to run.
   const ca = require('../lib/extra-ca');

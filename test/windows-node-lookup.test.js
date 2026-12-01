@@ -1,6 +1,6 @@
 'use strict';
 require('./tmp-dirs');
-// What a bare "node" resolves to on Windows when a Node parent spawns it (the 1.1 trust must-fix (a), the Reviewer's
+// What a bare "node" resolves to on Windows when a Node parent spawns it (1.1, the Reviewer's
 // "confirm, don't assume"): the Claude Code plugin's .mcp.json names "node", and the client resolves it. libuv's search
 // (search_path in src/win/process.c) looks in the current directory before PATH, and -- as these runners showed on
 // 2026-11-30 -- NoDefaultCurrentDirectoryInExePath does NOT change that: libuv does its own search, never SearchPath's.

@@ -459,7 +459,7 @@ test('runtimeEnv: the allowlist only; on win32 by case-insensitive name, never a
   const env = {Path: 'C:\\bin', USERPROFILE: 'C:\\Users\\dev', SystemRoot: 'C:\\Windows', LC_ALL: 'C', TZ: 'UTC', NODE_EXTRA_CA_CERTS: 'C:\\ca.pem',
     Github_Token: 'client-1', countinghouse_credential_1: 'planted', OPENAI_API_KEY: 'client-2', NODE_OPTIONS: '--require x'};
   const out = shimConfig.runtimeEnv(env, 'win32');
-  // (moved on purpose, the 1.1 trust must-fix (c): NODE_EXTRA_CA_CERTS is no longer carried -- start adds the setting
+  // (moved on purpose, 1.1: NODE_EXTRA_CA_CERTS is no longer carried -- start adds the setting
   // extraCaCerts's file itself, never a client's; test/extra-ca.test.js)
   assert.deepStrictEqual(Object.keys(out).sort(), ['LC_ALL', 'PATH', 'SystemRoot', 'TZ', 'USERPROFILE']);
   assert.ok(!Object.values(out).some((v) => v === 'client-1' || v === 'client-2' || v === 'planted'));

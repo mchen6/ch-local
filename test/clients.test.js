@@ -395,8 +395,7 @@ test('add needs an install, and sends Claude Code and Desktop elsewhere', async 
     assert.strictEqual(await add('claude-code', c), 2);
     assert.match(c.err, /claude plugin marketplace add mchen6\/ch-local/);
     assert.match(c.err, /ch-local snippet claude-code/);
-    // (on Windows the snippet first, and why: the plugin's "node" is looked up in the project's folder first -- the 1.1
-    // trust must-fix (a), business's words; other platforms keep the answer above)
+    // (on Windows the snippet first, and why: the plugin's "node" is looked up in the project's folder first -- 1.1, business's words; other platforms keep the answer above)
     const cw = Object.assign(io(s), {platform: 'win32'});
     assert.strictEqual(await add('claude-code', cw), 2);
     assert.match(cw.err, /^ch-local: Claude Code: run the line `[^`]*snippet claude-code[^`]*` prints \(it names Node by its full path\), or use the plugin \(claude plugin marketplace add mchen6\/ch-local, then claude plugin install ch-packs@ch-packs\); on Windows the plugin's "node" is looked up in the project's folder first, so a node\.exe there would run\n$/);

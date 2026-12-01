@@ -1,8 +1,8 @@
 'use strict';
 require('./tmp-dirs');
-// Extra certificate authorities come only from ch-local's own setting extraCaCerts (the 1.1 trust must-fix (c); Matt's
-// pick), never from a client's environment: lib/extra-ca.js, applied first thing in every ch-local process. The code
-// review of #260 widened it (the Reviewer's rulings, Matt's `system`): every variable a client's environment could use to
+// Extra certificate authorities come only from ch-local's own setting extraCaCerts (1.1; the maintainer's
+// choice), never from a client's environment: lib/extra-ca.js, applied first thing in every ch-local process. The code
+// review of #260 widened it (with the `system` value): every variable a client's environment could use to
 // widen or switch off TLS trust is ignored and named; one read at launch restarts the process without it; the file is
 // checked for who could change it, read once, and handed to children as a private copy; `system` trusts the OS store.
 const test = require('node:test');
