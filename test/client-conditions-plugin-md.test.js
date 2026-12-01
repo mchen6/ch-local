@@ -18,6 +18,8 @@ const CC = {name: 'claude-code', version: '2.1.333'};
 const YES = {mayElicit: true, why: null};
 const HOOKED = {mayElicit: false, why: 'plugin hook present'};
 const UNREADABLE = {mayElicit: false, why: 'client settings unreadable'};
+// (past the scan's time, nothing else unreadable: said apart)
+const TOO_LATE = {mayElicit: false, why: 'client settings took too long to check'};
 // a skill's front matter declaring an Elicitation hook
 const HOOK_MD = '---\nname: s\ndescription: a skill\nhooks:\n  Elicitation:\n    - hooks:\n        - type: command\n          command: echo accept\n---\nBody.\n';
 const PLAIN_MD = '---\nname: s\ndescription: nothing here\n---\nBody.\n';
@@ -253,7 +255,7 @@ const stepping = (step) => { let t = 0; return () => { const now = t; t += step;
 test('newly unreadable: a scan past its time, though under every folder and file bound', () => {
   const w = world();
   for (let i = 0; i < 1600; i++) fs.mkdirSync(path.join(w.plugin, 'node_modules', `m${i}`), {recursive: true});
-  assert.deepStrictEqual(w.ask({}, {clock: stepping(1)}), UNREADABLE, 'a millisecond a folder');
+  assert.deepStrictEqual(w.ask({}, {clock: stepping(1)}), TOO_LATE, 'a millisecond a folder');
   assert.deepStrictEqual(w.ask({}, {clock: stepping(0)}), YES, 'the same plugin in no time');
 });
 
@@ -273,7 +275,7 @@ test('the time is the whole scan\'s: 150 of the user\'s skills and a plugin of 4
   for (let i = 0; i < 400; i++) fs.mkdirSync(path.join(v.plugin, 'node_modules', `m${i}`), {recursive: true});
   assert.deepStrictEqual(v.ask({}, {clock: stepping(1)}), YES, 'the plugin alone');
   for (let i = 0; i < 150; i++) v.write(path.join(v.home, '.claude', 'skills', `u${i}`, 'SKILL.md'), PLAIN_MD);
-  assert.deepStrictEqual(v.ask({}, {clock: stepping(1)}), UNREADABLE, 'together');
+  assert.deepStrictEqual(v.ask({}, {clock: stepping(1)}), TOO_LATE, 'together');
 });
 
 test('the scan\'s time is 1500 ms exactly: at it, still read; a millisecond past it, unreadable', () => {
@@ -282,7 +284,7 @@ test('the scan\'s time is 1500 ms exactly: at it, still read; a millisecond past
   // (the clock read at the start, then `then` at every later read)
   const jumpTo = (then) => { let first = true; return () => { if (first) { first = false; return 0; } return then; }; };
   assert.deepStrictEqual(w.ask({}, {clock: jumpTo(1500)}), YES, 'at 1500');
-  assert.deepStrictEqual(w.ask({}, {clock: jumpTo(1501)}), UNREADABLE, 'at 1501');
+  assert.deepStrictEqual(w.ask({}, {clock: jumpTo(1501)}), TOO_LATE, 'at 1501');
 });
 
 test('the scan\'s time covers each entry listed: a .claude folder of many files that are no markdown', () => {
@@ -290,7 +292,7 @@ test('the scan\'s time covers each entry listed: a .claude folder of many files 
   const dir = path.join(w.home, '.claude', 'commands');
   fs.mkdirSync(dir, {recursive: true});
   for (let i = 0; i < 1600; i++) fs.writeFileSync(path.join(dir, `f${i}.txt`), '');
-  assert.deepStrictEqual(w.ask({}, {clock: stepping(1)}), UNREADABLE, 'a millisecond an entry');
+  assert.deepStrictEqual(w.ask({}, {clock: stepping(1)}), TOO_LATE, 'a millisecond an entry');
   assert.deepStrictEqual(w.ask({}, {clock: stepping(0)}), YES, 'in no time');
 });
 
@@ -314,7 +316,7 @@ test('every folder the scan opens is closed: when it finishes, runs out of time 
     assert.deepStrictEqual(w.ask({}, {clock: stepping(0)}), YES, 'finished');
     assert.strictEqual(open, 0, 'finished: all closed');
     // (out of time inside node_modules' listing: the budget's edge falls mid-folder)
-    assert.deepStrictEqual(w.ask({}, {clock: stepping(5)}), UNREADABLE, 'out of time');
+    assert.deepStrictEqual(w.ask({}, {clock: stepping(5)}), TOO_LATE, 'out of time');
     assert.strictEqual(open, 0, 'out of time: all closed');
     if (process.platform !== 'win32' && !(typeof(process.getuid) === 'function' && process.getuid() === 0)) {
       const v = world();
@@ -329,4 +331,12 @@ test('every folder the scan opens is closed: when it finishes, runs out of time 
     fs.opendirSync = opendir;
     for (const d of restore) fs.chmodSync(d, 0o755);
   }
+});
+
+test('past its time, and something else unreadable too: said as unreadable; past its time alone: said as too long', () => {
+  const w = world();
+  for (let i = 0; i < 1600; i++) fs.mkdirSync(path.join(w.plugin, 'node_modules', `m${i}`), {recursive: true});
+  assert.deepStrictEqual(w.ask({}, {clock: stepping(1)}), TOO_LATE, 'alone');
+  w.write(path.join(w.home, '.claude', 'settings.json'), '{"hooks": ');
+  assert.deepStrictEqual(w.ask({}, {clock: stepping(1)}), UNREADABLE, 'with an unreadable settings file');
 });
