@@ -2871,11 +2871,14 @@ test('CONTROL_KEPT_UNKNOWN: other applies meanwhile send the load but use no try
     const refusals = () => s.history().filter((h) => h.module === '@countinghouse/ch-pack-other' && /^CONTROL_KEPT_UNKNOWN/.test(h.problem || '')).length;
     const recorded = refusals();
     edit('weekly');
-    await until(() => loadsOf(s, '@countinghouse/ch-pack-other').length === after + 1);
-    // (that apply's refusal recorded, as a busy one's is; its line already said stands)
-    await until(() => refusals() === recorded + 1);
+    // (that apply's load and refusal, recorded as a busy one's is -- on Windows one write may be seen twice, so two
+    // applies: each sends it, as for any load answered busy -- its line already said stands)
+    await until(() => loadsOf(s, '@countinghouse/ch-pack-other').length > after && refusals() > recorded);
+    await new Promise((r) => setTimeout(r, 300));
+    const settled = loadsOf(s, '@countinghouse/ch-pack-other').length;
+    // (no load of its own after that: a retry would come within its first wait, 400 ms)
     await new Promise((r) => setTimeout(r, 900));
-    assert.strictEqual(loadsOf(s, '@countinghouse/ch-pack-other').length, after + 1, 'no retry of its own after the tries');
+    assert.strictEqual(loadsOf(s, '@countinghouse/ch-pack-other').length, settled, 'no retry of its own after the tries');
     assert.strictEqual((s.f.err.match(LINE) || []).length, 1, s.f.err.slice(-1500));
   } finally {
     s.end();
