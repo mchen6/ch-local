@@ -361,3 +361,21 @@ test('applyAtStart: no throw on a Node without the store functions, or a ceiling
   assert.strictEqual(canExecveSelf('linux', null, process.execPath), false, 'no execve');
   assert.strictEqual(canExecveSelf('win32', () => {}, process.execPath), false);
 });
+
+// The set checks what a start checks (the docs say so): who could change the file, and that it holds certificates; and a
+// path holding a control character is never taken, nor stored, so no status line prints one (the Fable high on #260,
+// L6 and L8)
+test('a set refuses what a start would not use: a file another user could change, one that isn\'t certificates, a path with a control character', {skip: !POSIX}, () => {
+  const {where, home} = setup();
+  const settings = require('../lib/settings');
+  const open = pemFile(home, PEM + '\n', 'open.pem');
+  fs.chmodSync(open, 0o666);
+  const text = pemFile(home, 'hello\n', 'text.pem');
+  for (const bad of [open, text, path.join(home, 'new\nline.pem'), path.join(home, 'esc\u001b[31m.pem')]) {
+    assert.throws(() => settings.planSetting(where, 'extraCaCerts', bad), (e) => e.code === 'SETTING_OUT_OF_BOUNDS', JSON.stringify(bad));
+  }
+  assert.strictEqual(ca().fileProblem(path.join(home, 'tab\t.pem')), 'the path holds a control character');
+  // (a hand edit that stores one makes the settings file one that can't be used, as any value out of its bounds does)
+  fs.writeFileSync(where.settings, JSON.stringify({version: 1, values: {extraCaCerts: path.join(home, 'esc\u001b.pem')}}));
+  assert.ok(settings.readSettings(where).error != null);
+});
