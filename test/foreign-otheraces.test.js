@@ -82,3 +82,17 @@ test('the credential store\'s folder: the lines, then what they leave in place a
     assert.throws(() => store.checkDir(dir, {platform: 'win32', acl: {privateProblem, fileAcl: () => asDir(open)}}), (e) => !e.message.includes("These lines don't remove"));
   } finally { fs.rmSync(h, {recursive: true, force: true}); }
 });
+
+test('a change, failing closed, in both copies: a reading that names no user; a right outside the read-only ones (an allow-list)', () => {
+  for (const file of ['../lib/win-acl', '../clients/claude-code/bin/win-acl']) {
+    const w = require(file);
+    assert.strictEqual(w.foreignChange({otherAces: false, rules: []}), true, `${file}: no user`);
+    const user = 'S-1-5-21-1-2-3-1001';
+    const other = 'S-1-5-21-1-2-3-1002';
+    // (bit 9, no right Windows names today: not a read, so a change)
+    const of = (rights) => w.foreignChange({user, owner: user, otherAces: false, rules: [{sid: other, type: 'Allow', rights, inherited: false, inheritOnly: false}]});
+    assert.strictEqual(of(0x200), true, `${file}: an unnamed right`);
+    assert.strictEqual(of(0x1 | 0x80 | 0x20000 | 0x100000), false, `${file}: reads only`);
+    assert.deepStrictEqual(w.openPrincipals({user, rules: [{sid: other, type: 'Allow', rights: 0x200, inherited: false, inheritOnly: false}]}).map((p) => p.change), [true], `${file}: openPrincipals`);
+  }
+});
