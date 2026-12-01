@@ -540,7 +540,8 @@ test('a first start that makes progress is waited for past the plain bound, up t
       while (!fs.existsSync(starting) && Date.now() < until) await tick();
       const st = JSON.parse(fs.readFileSync(starting, 'utf8'));
       assert.deepStrictEqual(Object.keys(st).sort(), ['at', 'pid', 'until', 'v']);
-      assert.strictEqual(fs.statSync(starting).mode & 0o777, 0o600);
+      // (POSIX: owner-only by its mode; Windows' privacy is its ACL, which writePrivate's own tests cover)
+      if (process.platform !== 'win32') assert.strictEqual(fs.statSync(starting).mode & 0o777, 0o600);
       assert.ok(st.until > Date.now() && st.until <= st.at + bounds.daemonHardReadyMs + 1000, JSON.stringify(st));
       await adopted(home);
       assert.ok(!fs.existsSync(starting), 'gone once it listens');
@@ -605,32 +606,38 @@ test('a start inside its plain bound writes no starting.json and says nothing; "
       await done;
     } finally { fs.rmSync(home, {recursive: true, force: true}); }
   }
-  // (control at 100 ms, the table at 900 ms, never listening: "at" the same before and after the table's rewrite; then
-  // a stop at about 1.2 s ends the wait: a stop, the file gone, long before the extension's 2.4 s)
+  // (control at 100 ms, the table at 1400 ms, never listening: the wait's end moves from 1.6 s to 2.9 s -- more than
+  // the second "until" is rounded up to, so the file is rewritten -- and "at" stays as it was; then a stop at about
+  // 1.6 s ends the wait: a stop, the file gone, long before the extension's 2.9 s. The daemon is stopped on every path)
   {
     const home = tmpHome();
+    const io = Object.assign(fast(home), bounds);
+    let done = null;
+    let ended = false;
     try {
-      const io = Object.assign(fast(home), bounds);
       const s = scripted(home);
-      s.progress = [{what: 'control', at: 100}, {what: 'table', at: 900}];
+      s.progress = [{what: 'control', at: 100}, {what: 'table', at: 1400}];
       s.listens = false;
       const began = Date.now();
-      const done = daemon({home}, io, {run: s.run});
+      done = daemon({home}, io, {run: s.run}).finally(() => { ended = true; });
       const starting = path.join(runDirOf(home), 'starting.json');
       const until = Date.now() + 3000;
       while (!fs.existsSync(starting) && Date.now() < until) await tick();
       const first = JSON.parse(fs.readFileSync(starting, 'utf8'));
       assert.strictEqual(first.until % 1000, 0, 'until rounded to the second');
-      while (Date.now() - began < 1100) await tick();
+      while (Date.now() - began < 1550) await tick();
       const later = JSON.parse(fs.readFileSync(starting, 'utf8'));
       assert.ok(later.until > first.until, `rewritten for the table's progress: ${JSON.stringify([first, later])}`);
       assert.strictEqual(later.at, first.at, '"at" is when the longer wait began');
       io.signal('SIGTERM');
       assert.strictEqual(await done, 0);
-      assert.ok(Date.now() - began < 2300, String(Date.now() - began));
+      // (code 0 and no failed.json: the stop ended it -- a wait that ran out returns 1 and writes failed.json)
       assert.match(io.err, /stopped while starting/);
       assert.ok(!fs.existsSync(starting), 'gone on the stop');
       assert.ok(!fs.existsSync(failedJson(home)));
-    } finally { fs.rmSync(home, {recursive: true, force: true}); }
+    } finally {
+      if (done != null && !ended) { io.signal('SIGTERM'); await done.catch(() => {}); }
+      fs.rmSync(home, {recursive: true, force: true});
+    }
   }
 });
