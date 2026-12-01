@@ -93,14 +93,16 @@ test('on Windows: the reader says which ran, and a folder judged as a file (or a
   }
 });
 
-// noDacl (no DACL at all) only chooses a refusal's advice (lib/home.js, the plugin's launch.js): the refusal itself is
-// privateProblem's, from otherAces, whatever noDacl says, missing or odd included
-test('privateProblem: noDacl never decides; a NULL DACL is refused by otherAces whatever noDacl says', () => {
+// A NULL DACL is refused by otherAces whatever noDacl says, missing or odd included; and noDacl true is refused by itself
+// too, so a reading that says no DACL is never private however clean its rules (the reader sets both together today).
+// noDacl otherwise chooses a refusal's advice (lib/home.js, the plugin's launch.js)
+test('privateProblem: a NULL DACL is refused by otherAces whatever noDacl says; noDacl true is refused by itself', () => {
   const nullDacl = (noDacl) => ({user: USER, owner: USER, otherAces: true, noDacl, reader: 'directory', rules: [ace('S-1-1-0', -1, {inherits: true})]});
   for (const [whose, lib] of COPIES) {
     for (const noDacl of [true, false, undefined, null, 'yes', 0]) {
       assert.strictEqual(lib.privateProblem('X', nullDacl(noDacl), {directory: true}), 'X has an access rule other than a plain allow or deny, or its rules could not all be read', `${whose}: ${JSON.stringify(noDacl)}`);
-      assert.strictEqual(lib.privateProblem('X', Object.assign(priv(), {noDacl}), {directory: true}), null, `${whose}: a private ACL, noDacl ${JSON.stringify(noDacl)}`);
+      assert.strictEqual(lib.privateProblem('X', Object.assign(priv(), {noDacl}), {directory: true}),
+        noDacl === true ? 'X has no access list (as on a FAT32 or exFAT drive)' : null, `${whose}: a private ACL, noDacl ${JSON.stringify(noDacl)}`);
     }
   }
 });
@@ -124,6 +126,9 @@ test('foreignChange and fixHint: a malformed reading means move aside, never rep
       const acl = priv(); acl.rules = rules;
       assert.strictEqual(lib.fixHint('C:\\X', acl, {directory: true}), null, `${whose}: rules ${JSON.stringify(rules)}`);
     }
+    // (no DACL at all: no repair lines, which can't put one on a FAT32 or exFAT volume)
+    assert.strictEqual(lib.fixHint('C:\\X', Object.assign(priv(), {noDacl: true, otherAces: true, rules: [ace('S-1-1-0', -1, {inherits: true})]}), {directory: true}), null, `${whose}: no DACL`);
+    assert.notStrictEqual(lib.fixHint('C:\\X', Object.assign(priv(), {rules: [ace(USER), ace('S-1-1-0', FULL)]}), {directory: true}), null, `${whose}: a DACL to repair`);
   }
 });
 

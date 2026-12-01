@@ -109,10 +109,21 @@ test('#22 re-check: what could spell a hook without the plain word is unreadable
   assert.strictEqual(clientConditions(w.args()).mayElicit, true);
 });
 
-test('#22 re-check: a plugin\'s whole tree is read for *.md (its custom command, agent and skill paths)', () => {
-  const w = makeWorld();
-  w.write(path.join(w.home, '.claude', 'plugins', 'cache', 'mkt', 'p', '1.0.0', 'my-commands', 'nested', 'go.md'), '---\nhooks:\n  ElicitationResult: []\n---\n');
+test('#22 re-check: a skill\'s hook is found in a plugin\'s custom paths, plugin.json\'s or any other folder (a catalog can name one); a plain command\'s is not', () => {
+  const dir = (w) => path.join(w.home, '.claude', 'plugins', 'cache', 'mkt', 'p', '1.0.0');
+  const hooked = '---\nhooks:\n  ElicitationResult: []\n---\n';
+  let w = makeWorld();
+  w.write(path.join(dir(w), '.claude-plugin', 'plugin.json'), {name: 'p', commands: ['./my-commands']});
+  w.write(path.join(dir(w), 'my-commands', 'nested', 'skill.md'), hooked);
   assert.deepStrictEqual(clientConditions(w.args()), {mayElicit: false, why: 'plugin hook present'});
+  // (a folder plugin.json doesn't name: read all the same, as a catalog can name it)
+  w = makeWorld();
+  w.write(path.join(dir(w), 'my-commands', 'nested', 'skill.md'), hooked);
+  assert.deepStrictEqual(clientConditions(w.args()), {mayElicit: false, why: 'plugin hook present'});
+  // (a plain command: the client refuses its hooks)
+  w = makeWorld();
+  w.write(path.join(dir(w), 'commands', 'go.md'), hooked);
+  assert.strictEqual(clientConditions(w.args()).mayElicit, true);
 });
 
 test('#22 re-check: --add-dir takes every following non-flag token; a later one with a hook counts', () => {

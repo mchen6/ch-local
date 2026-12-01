@@ -281,9 +281,15 @@ the answer is yes only when:
 - no installed plugin has such a hook: the plugin cache, every
   `--plugin-dir` and `--plugin-dir-no-mcp` (a plugin, or a folder of them),
   and `CLAUDE_CODE_PLUGIN_DIRS` and `CLAUDE_CODE_PLUGIN_SEED_DIR`;
-- no skill, agent or command markdown (the user's, any project's, any
-  plugin's whole tree) mentions those events, or holds anything that could
-  spell one without the plain word;
+- no skill, agent or command markdown mentions those events, or holds
+  anything that could spell one without the plain word: the user's and
+  every project's skills, agents and commands, and in a plugin, every file
+  named `SKILL.md` (in any case), wherever it is, since that is the only
+  plugin file Claude Code takes a hook from, and a catalog or the plugin's
+  root can make any folder a skills one. Past 20000 folders or 64 levels
+  deep, the scan answers no, so the client isn't asked. The client ignores a
+  plugin agent's hooks and refuses a plain command's, so the scan doesn't
+  read those;
 - every flag on the client's command line is one known not to touch hooks
   or plugins (`SAFE_FLAGS`), and no `CLAUDE_*` variable names a plugin,
   settings, hook, managed, policy, skill, marketplace, mods or config-dir
@@ -309,7 +315,9 @@ through PowerShell, which takes seconds), and scans at once. A hook seen
 holds for the whole start, though it is removed; every `may-elicit` scans
 again. A check waits at most 3 s, under the runtime's 5 s. The scan follows
 the Claude Code version tested; what a later one adds is covered by the
-runtime's exact-version tested list and the automated re-test.
+runtime's exact-version tested list and the automated re-test. Which of a
+plugin's files can carry a hook was checked against Claude Code 2.1.333; a
+later client that reads more could load a hook the scan doesn't see.
 `lib/client-conditions-fixtures.js` (`LOCATIONS`, `plant()`) holds one
 fixture per source, for these tests and for that re-test.
 
@@ -329,6 +337,49 @@ vectors, ids 9 and 10). Anywhere else, the unload's own notice is told
 (`<module> turned off`). A module the operator's ceiling refuses is
 unloaded with no reason, its notice saying the operator's settings don't
 allow it.
+
+## Extra certificate authorities (`extraCaCerts`)
+
+A company network that inspects TLS needs its own certificate authorities trusted. They come from ch-local's own
+setting, `extraCaCerts`: the absolute path of a PEM file, `system` (the operating system's certificate store), or
+`none` (the default). They aren't taken from the TLS variables a client or a terminal sets (1.1).
+- **The setting.** A set widens TLS trust, so it's a loosening, and it is confirmed at a terminal always, even with
+  `confirmAtTerminal` off. `ch-local settings set extraCaCerts none` is a tightening and is never refused.
+  A file is checked at the set and again at every start: a regular file on this computer (a path that names a network
+  share is refused; the rule reads the path's form, so a drive letter mapped to a share isn't caught), never a symbolic
+  link, no control or hidden characters in its path, at most 1 MiB, readable, and holding only valid X.509
+  certificates. No other user may be able to change it: on POSIX, its owner is this user or root, it has no write for
+  group or others at all (so no POSIX access ACL write grant either), and every folder above it passes the home's rule;
+  on Windows, its own ACL, read whole, is owned by this user, Administrators or SYSTEM and grants no one else a change.
+  It is read once, through the file that was checked. The operator's ceiling can forbid the setting (`"forbid":
+  ["extraCaCerts"]`). Known limits: macOS's own ACLs (`chmod +a`) don't show in the mode, and on Windows the folders
+  above the file aren't read, as for the home.
+- **The TLS variables in a client's environment.** Every ch-local process (lib/extra-ca.js, first thing in
+  `bin/ch-local.js`) drops `NODE_EXTRA_CA_CERTS`, `NODE_TLS_REJECT_UNAUTHORIZED`, `NODE_USE_SYSTEM_CA`, `SSL_CERT_FILE`,
+  `SSL_CERT_DIR`, npm's `ca`, `cafile` and `strict-ssl`, and a `NODE_OPTIONS` that switches Node's certificate store
+  (quotes inside the flag included). One that Node read when the process started has already shaped its store: on POSIX
+  the process starts itself again without it (the same process, the same standard streams); on Windows it rebuilds the
+  store from Node's bundled certificates where Node can (22.19 or later, 24.5 or later on Node 24), and otherwise
+  refuses to run, saying which variable to unset; a rebuild that fails falls back to the bundled store alone, else
+  refuses. Known limits: a client's environment can still load code into a ch-local process at its launch
+  (`NODE_OPTIONS=--require`, `OPENSSL_CONF`), as it can into any Node program it starts (not yet guarded against); npm still
+  reads the `.npmrc` under the `HOME` it is given, whose `ca` or `cafile` can't be cleared by a flag (npm runs with
+  `--strict-ssl=true`, and checks every package against the lockfile's hash); and `gh` reads its own configuration
+  folder from the environment.
+- **This process** adds the setting's trust to its own store where Node can: the file's certificates, or the
+  operating system's store. On an older Node its own downloads go without a file's certificates (status says so).
+- **Children** get the setting's trust at each start, decided for the home they're for, never through this process's
+  environment: the runtime and npm get a private copy of the file (`<home>/run/extra-ca.pem`, readable by this user
+  only; a copy that can't be written refuses the start, or the install's npm step), or `NODE_USE_SYSTEM_CA=1` for
+  `system`, which needs Node 22.19 or later (24.6 or later on Node 24) and isn't used anywhere on an older one. On
+  Windows and macOS the operating system's store includes certificates installed for the user's own account. npm runs
+  with an allowlisted environment: the runtime's keys plus its proxy, cache and offline switches. `gh` is run by its
+  full path from PATH's absolute entries, without any of these variables.
+- **A setting that can't be used** (a file, a Node too old for `system`, a ceiling that forbids it or can't be
+  trusted) means no extra certificate authorities anywhere, never a silent widening. Status says why.
+- **Status** shows what's in use. When a client's environment carried any of these variables, the names (never their
+  values) are said once per home and recorded in history, which status shows: as a client notice when a session runs
+  its own runtime, and on the session's stderr on the shared runtime, whose daemon never sees the client's environment.
 
 ## Limits
 

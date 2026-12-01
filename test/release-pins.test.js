@@ -313,3 +313,34 @@ test('an unknown key in release is a later format', () => {
   assert.ok(r.problem != null);
   assert.strictEqual(r.later, true);
 });
+
+// Every ch-local released so far (1.0.1 included) refuses a whole release whose release-pins.json breaks one of its own
+// rules: it installs nothing (the 1.0.1 -> 1.1 gate run, 11-30: a note of 223 characters). This ch-local's validator
+// (the first test here) could loosen a rule a later release relies on while 1.0.1 still refuses it, so the shipped
+// bytes go through 1.0.1's own validator too: test/fixtures/v1.0.1-release-pins (its README says what each file is).
+// Each vendored file's sha256, so the claim that they are 1.0.1's holds without the tag in the checkout: the five whole
+// files' as `git show v1.0.1:lib/<f>.js | sha256sum` gives them, the two trimmed ones' as they are (the README).
+const V101_SHA256 = {
+  'release-pins.js': 'b18d3d0f3e781ebfc41c842e530ceb20357dce762d143b492e1592b94766ff39',
+  'names.js': '7cb2f7375ef72529042f4f1de87e2e84a4e58e003c0aaf9f41b8741a465b76d0',
+  'release-tags.js': '6c2eb25e4360d4af343bf16c663297fdc612fc47a55881dbc9952f02df76713d',
+  'semver-order.js': 'd30826e27032ec9d2dc1e3d57a98c51bab6a2f72358afba40f7b7326587bff69',
+  'clean-text.js': '02a58a60e664d5830f7e6122299118fc7256f4bd693ac11b393357e01f6ac7a0',
+  'credential-store.js': '4898802520b3a2b2a51a83e68b90a7fef661a89f4dfad4f25cc3d856f52acd58',
+  'describe-module.js': '917ce2bd21372b50ccc1bd1592e321c762d273afdcee2bfaec27aee86ee2cc0b'
+};
+test('the vendored 1.0.1 validator is the one pinned: every file, and nothing else, by its sha256', () => {
+  const dir = path.join(__dirname, 'fixtures', 'v1.0.1-release-pins', 'lib');
+  assert.deepStrictEqual(fs.readdirSync(dir).sort(), Object.keys(V101_SHA256).sort());
+  for (const [f, sha] of Object.entries(V101_SHA256)) {
+    assert.strictEqual(require('node:crypto').createHash('sha256').update(fs.readFileSync(path.join(dir, f))).digest('hex'), sha, f);
+  }
+});
+
+test('the shipped release-pins.json passes 1.0.1\'s own validator, so a 1.0.1 home can take this release', () => {
+  const bytes = fs.readFileSync(path.join(__dirname, '..', 'lib', 'release-pins.json'));
+  const r = require('./fixtures/v1.0.1-release-pins/lib/release-pins').parseReleasePins(bytes);
+  assert.strictEqual(r.problem, undefined, r.problem);
+  assert.notStrictEqual(r.later, true, 'a format 1.0.1 takes for a later one');
+  assert.ok(r.pins != null && r.pins.v === 2);
+});

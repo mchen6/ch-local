@@ -180,3 +180,15 @@ test('a pack whose optional part has no credential is on, saying so, with the co
   assert.strictEqual(lineOf(out, 'ch-access-github'), 'part');
   assert.ok(!out.includes('secret'));
 });
+
+// A client's environment that carried TLS variables is in status, from the once-per-home record: the shared route says
+// it only on a stderr most clients hide (the re-check of #260; business's words)
+test('status names the TLS variables a client\'s environment carried, from the record, never their values', async () => {
+  const s = await installed();
+  const before = (await statusOf(s.io())).out;
+  assert.doesNotMatch(before, /a client's environment carried/);
+  const where = require('../lib/home').layout({COUNTINGHOUSE_HOME: s.home});
+  require('../lib/extra-ca').tellIgnoredOnce(where, ['NODE_EXTRA_CA_CERTS', 'NODE_OPTIONS'], () => {});
+  const {out} = await statusOf(s.io());
+  assert.match(out, /^a client's environment carried NODE_EXTRA_CA_CERTS and NODE_OPTIONS' certificate flags, which countinghouse doesn't use \(seen [^)]+\): to trust extra certificate authorities, run `[^`]*settings set extraCaCerts <file>` at a terminal, or `[^`]*settings set extraCaCerts system` for the operating system's certificate store$/m);
+});

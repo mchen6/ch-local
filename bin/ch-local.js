@@ -331,7 +331,7 @@ async function main(argv, io) {
     }
   } catch (err) {
     // (a home that can't be placed: COUNTINGHOUSE_HOME relative, or on Windows no absolute LOCALAPPDATA: one line, exit 2)
-    if (err.code === 'HOME_RELATIVE' || err.code === 'HOME_NO_LOCALAPPDATA') { io.stderr.write(`ch-local: ${err.message}\n`); return 2; }
+    if (err.code === 'HOME_RELATIVE' || err.code === 'HOME_NO_LOCALAPPDATA' || err.code === 'HOME_ON_SHARE') { io.stderr.write(`ch-local: ${err.message}\n`); return 2; }
     throw err;
   }
   return usage();
@@ -449,8 +449,15 @@ function realIo() {
       const out = output != null ? 'pipe' : 'inherit';
       const child = require('child_process').spawn(cmd, args, {stdio: control ? ['inherit', out, out, 'ipc'] : 'inherit', env, detached, windowsHide: true});
       if (output != null && control) { output.forward(child.stdout); output.forward(child.stderr); }
+      // (spawned: an 'error' after this is no failed start -- a control
+      // message sent once the channel closed (the Windows stop closes it
+      // while the runtime drains), a kill that failed: the runtime still
+      // runs, and its own exit answers; as lib/session.js takes it)
+      let spawned = false;
+      child.on('spawn', () => { spawned = true; });
       const exited = new Promise((resolve) => {
         child.on('error', (err) => {
+          if (spawned) return;
           const line = `ch-local: could not start the runtime (${err.code || err.message})\n`;
           process.stderr.write(line);
           // (a shared runtime's: in its log too)
@@ -460,13 +467,56 @@ function realIo() {
         child.on('exit', (code, signal) => resolve(code != null ? code : (signal != null ? 1 : 0)));
       });
       return {kill: (signal) => { try { child.kill(signal); } catch (err) { /* already gone */ } }, exited, pid: child.pid,
-        ...(control ? {send: (m) => child.send(m), onMessage: (fn) => child.on('message', fn)} : {})};
+        // (a send once the channel is closed answers false, never an 'error')
+        ...(control ? {send: (m) => (child.connected ? child.send(m, () => {}) : false), onMessage: (fn) => child.on('message', fn),
+          // (the control channel closed: a shared runtime takes that as its
+          // drain, then exits -- the Windows stop, lib/start.js)
+          disconnect: () => { try { if (child.connected) child.disconnect(); } catch (err) { /* already gone */ } }} : {})};
     }
   };
 }
 
+// The home whose setting decides this process's own TLS trust: the command's own --home (daemon, session, conditions,
+// start), else the environment's home rule; null when that is no home (no trust added; the command itself then refuses
+// it) -- the Reviewer's ruling on #260's round: trust follows the home the command acts on
+function trustWhere(argv, env) {
+  const {layout, isFullPath} = require('../lib/home');
+  let home;
+  if (argv[0] === 'start') {
+    const i = argv.indexOf('--home');
+    home = i >= 0 ? (argv[i + 1] == null ? null : argv[i + 1]) : undefined;
+  } else {
+    const c = parseCommand(argv);
+    if (c != null && Object.prototype.hasOwnProperty.call(c, 'home') && c.home !== undefined) home = c.home;
+    else if (argv.includes('--home')) home = null;
+  }
+  if (home === null || (home !== undefined && (typeof home !== 'string' || !isFullPath(home)))) return null;
+  try { return layout(home !== undefined ? {...env, COUNTINGHOUSE_HOME: home} : env); } catch (err) { return null; }
+}
+
 function run() {
-  main(process.argv.slice(2), realIo()).then((code) => { process.exitCode = code; }, (err) => {
+  // TLS trust from the setting extraCaCerts only, never this process's inherited environment (a client's or a
+  // terminal's): first, before any command and any TLS use (lib/extra-ca.js; 1.1). A variable
+  // Node read at launch: on POSIX this process becomes itself again without it (the same pid and stdio); on Windows,
+  // where Node can't rebuild its store, ch-local refuses to run.
+  const ca = require('../lib/extra-ca');
+  const extraCa = ca.applyAtStart(trustWhere(process.argv.slice(2), process.env));
+  if (extraCa.action === 'restart') {
+    try {
+      process.execve(process.execPath, [process.execPath, ...process.execArgv, ...process.argv.slice(1)], process.env);
+    } catch (err) {
+      process.stderr.write(`ch-local: ${ca.restartFailedLine(err.code || 'an error', extraCa.dropped)}\n`);
+      process.exitCode = 1;
+      return;
+    }
+  }
+  if (extraCa.action != null && extraCa.action.refuse != null) {
+    process.stderr.write(`ch-local: ${extraCa.action.refuse}\n`);
+    process.exitCode = 2;
+    return;
+  }
+  const io = Object.assign(realIo(), {extraCa});
+  main(process.argv.slice(2), io).then((code) => { process.exitCode = code; }, (err) => {
     process.stderr.write(`ch-local: ${err && err.message ? err.message : err}\n`);
     process.exitCode = 1;
   });
@@ -474,4 +524,4 @@ function run() {
 
 if (require.main === module) run();
 
-module.exports = {main, run, parseCommand, realIo};
+module.exports = {main, run, parseCommand, realIo, trustWhere};
