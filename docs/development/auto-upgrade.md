@@ -446,10 +446,10 @@ check, the child and install:
     COUNTINGHOUSE_HOME); its explanation cut, the command whole, only where
     even that won't fit.
   - Otherwise start records it (`told` in history, the stamp's
-    `defaultOnTold`) before it decides the runtime's `--autoUpgrade`, so
-    the runtime it starts shows them on; it says the notice once that
-    runtime is up, within the runtime's notice cut, and checks nothing that
-    time. A tell that can't be recorded is not said, and the runtime starts
+    `defaultOnTold`) just before it starts the runtime, after every check
+    that can end the start, so the runtime it starts shows them on. It says
+    the notice on its stderr at once, and to the client once that runtime
+    is up, within the runtime's notice cut, and checks nothing that time. A tell that can't be recorded is not said, and the runtime starts
     with them off. It tells under the check's lock, so two starts at once
     tell once, and never in a home another user could change.
   - Its time is kept in `upgrade-check.json` (`defaultOnTold`). Nothing is

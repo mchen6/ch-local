@@ -309,15 +309,27 @@ test('start: passes --autoUpgrade as ch-local runs it -- off until told, on once
     Object.assign(f, {pid: 4242, hostname: 'box-1', cwd: home, alive: () => true, trapSignals: () => () => {}, exit: () => {}});
     let args = null;
     let end = null;
-    f.spawn = (c, a) => { args = a; return {kill: () => {}, exited: new Promise((resolve) => { end = resolve; }), send: () => {}, onMessage: (fn) => setImmediate(() => fn({type: 'ready'}))}; };
+    let handler = null;
+    sent = [];
+    spawns = [];
+    // (a child that answers the control channel's requests, so a notice reaches it as a client's notice would)
+    f.spawn = (c, a) => { spawns.push(a); args = a; return {kill: () => {}, exited: new Promise((resolve) => { end = resolve; }),
+      send: (m) => { sent.push(m); if (m != null && m.id !== undefined && handler != null) setImmediate(() => handler({id: m.id, ok: true})); },
+      onMessage: (fn) => { handler = fn; setImmediate(() => fn({type: 'ready'})); }}; };
     const done = start({passThrough: []}, f);
     for (let i = 0; end == null && i < 500; i++) await new Promise((res) => setTimeout(res, 10));
+    // (the child's ready, then the notices start held for it: each a turn of the event loop, never a timer)
+    for (let i = 0; i < 4; i++) await new Promise((res) => setImmediate(res));
     if (end != null) end(0);
     await done;
     lastErr = f.err;
     return args == null ? null : args.filter((a, i) => args[i - 1] === '--autoUpgrade');
   };
   let lastErr = '';
+  let sent = [];
+  let spawns = [];
+  const noticeSent = () => sent.some((m) => m != null && m.type === 'notice' && /automatic upgrades are now on/.test(String(m.text)));
+  const checked = () => spawns.some((a) => a.includes('--apply-auto'));
   const told = () => fs.writeFileSync(path.join(home, 'upgrade-check.json'), JSON.stringify({defaultOnTold: Date.now() - 60e3}), {mode: 0o600});
   assert.strictEqual(require('../lib/auto-default').overridden(where, {COUNTINGHOUSE_HOME: home}), null, 'premise: no development override');
   // (the installed runtime at a version whose settings tool shows what start gives it, then an older one)
@@ -334,20 +346,44 @@ test('start: passes --autoUpgrade as ch-local runs it -- off until told, on once
   reader(home, {state: 'none'});
   fs.rmSync(path.join(home, 'upgrade-check.json'), {force: true});
   // (not told yet: this start tells, records it, and starts the runtime on -- never "now on" said beside a runtime
-  // started off; the 1.0.1 -> 1.1 gate run found that, R-1-1-auto-on-runtime-off)
+  // started off; the 1.0.1 -> 1.1 gate run found that)
   const toldEntries = () => { try { return fs.readFileSync(path.join(home, 'history.jsonl'), 'utf8').split('\n').filter((l) => l !== '' && JSON.parse(l).outcome === 'told').length; } catch (e) { return 0; } };
   const before = toldEntries();
   assert.deepStrictEqual(await go(), ['on'], 'not told yet: told at this start, so on');
   assert.strictEqual(typeof JSON.parse(fs.readFileSync(path.join(home, 'upgrade-check.json'), 'utf8')).defaultOnTold, 'number', 'recorded as told');
   assert.strictEqual(toldEntries(), before + 1, 'told once');
-  assert.match(lastErr, /automatic upgrades are now on/, 'and said, once the runtime is up');
+  assert.match(lastErr, /automatic upgrades are now on/, 'said on stderr');
+  assert.ok(noticeSent(), 'and to the client, as a notice once the runtime is up');
+  assert.ok(!checked(), 'and this start checks nothing more');
+  // (a lock that can't be removed after the tell is recorded: still on, still said -- #265's high, F1)
+  fs.rmSync(path.join(home, 'upgrade-check.json'), {force: true});
+  const realRm = fs.rmSync;
+  try {
+    fs.rmSync = (p, ...rest) => { if (String(p).endsWith('upgrade-check.lock')) throw Object.assign(new Error('busy'), {code: 'EBUSY'}); return realRm(p, ...rest); };
+    assert.deepStrictEqual(await go(), ['on'], 'the lock left behind: on, as told');
+    assert.match(lastErr, /automatic upgrades are now on/);
+  } finally {
+    fs.rmSync = realRm;
+    realRm(path.join(home, 'upgrade-check.lock'), {force: true});
+  }
+  // (another start holds the lock, fresh: off, nothing said, no stamp written)
+  fs.rmSync(path.join(home, 'upgrade-check.json'), {force: true});
+  fs.writeFileSync(path.join(home, 'upgrade-check.lock'), String(Date.now()));
+  try {
+    assert.deepStrictEqual(await go(), ['off'], 'the lock taken: off');
+    assert.doesNotMatch(lastErr, /automatic upgrades are now on/);
+    assert.ok(!fs.existsSync(path.join(home, 'upgrade-check.json')) || JSON.parse(fs.readFileSync(path.join(home, 'upgrade-check.json'), 'utf8')).defaultOnTold === undefined, 'no stamp');
+  } finally {
+    fs.rmSync(path.join(home, 'upgrade-check.lock'), {force: true});
+  }
   // (a tell that can't be recorded -- the stamp can't be written: off, and nothing claims "now on")
   fs.rmSync(path.join(home, 'upgrade-check.json'), {force: true});
   fs.mkdirSync(path.join(home, 'upgrade-check.json'));
+  const toldBeforeDir = toldEntries();
   fs.writeFileSync(path.join(home, 'upgrade-check.json', 'x'), '');
   try {
     assert.deepStrictEqual(await go(), ['off'], 'the tell not recorded: off');
-    assert.strictEqual(toldEntries(), before + 1, 'nothing more told');
+    assert.strictEqual(toldEntries(), toldBeforeDir, 'nothing more told');
     assert.doesNotMatch(lastErr, /automatic upgrades are now on/, 'nor said');
   } finally {
     fs.rmSync(path.join(home, 'upgrade-check.json'), {recursive: true, force: true});
@@ -359,13 +395,17 @@ test('start: passes --autoUpgrade as ch-local runs it -- off until told, on once
   try {
     let calls = 0;
     ad.markTold = (...a) => { calls += 1; if (calls === 1) throw Object.assign(new Error('busy'), {code: 'EBUSY'}); return realMark(...a); };
+    const toldBefore = toldEntries();
     assert.deepStrictEqual(await go(), ['off'], 'a tell that failed once: off');
-    await new Promise((res) => setTimeout(res, 100));
-    assert.deepStrictEqual([calls, toldEntries()], [1, before + 1], 'and no second try that start');
+    assert.deepStrictEqual([calls, toldEntries(), checked()], [1, toldBefore, false], 'and no second try that start: no check');
     assert.doesNotMatch(lastErr, /automatic upgrades are now on/);
     fs.rmSync(path.join(home, 'upgrade-check.json'), {force: true});
-    ad.markTold = () => false;
+    // (markTold answering false is the gate: without it this start would record and say a tell it didn't make)
+    let asked = 0;
+    ad.markTold = () => { asked += 1; return false; };
+    const toldAt = toldEntries();
     assert.deepStrictEqual(await go(), ['off'], 'told by another start first: this one says nothing');
+    assert.deepStrictEqual([asked, toldEntries(), noticeSent()], [1, toldAt, false], 'the gate was asked, and nothing recorded or sent');
     assert.doesNotMatch(lastErr, /automatic upgrades are now on/);
   } finally {
     ad.markTold = realMark;
