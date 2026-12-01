@@ -817,7 +817,9 @@ test('the records: a key that had one never loses it to a missing file (moved, r
   const ends = JSON.parse(fs.readFileSync(endpoints, 'utf8'));
   delete ends.modules[ACCESS];
   fs.writeFileSync(endpoints, JSON.stringify(ends));
-  assert.ok(of(ACCESS).endpointBad == null && of(ACCESS).endpoint == null, 'another key under this secret: never recorded, narrowed');
+  // (B1, the Reviewer's re-check: a line for another key and no record is refused, whatever put it there -- the cost, a
+  // 1.0 round trip's key needs one more add, accepted)
+  assert.match(String(of(ACCESS).endpointBad), /its recorded endpoint is gone/, 'another key under this secret: refused until added again');
 });
 
 // 2b: the key is given for the endpoint the module declares: the consent names its tools, and the binding records the
@@ -948,4 +950,40 @@ test('add: the consent line is the module\'s own words only where they are names
   assert.throws(() => store.bind(h2, ACCESS, VAR, {origin: 'https://other.invalid', source: 'stored', value: made(), endpoint: {url: 'https://other.invalid/mcp/', headers: {}, tools: ['a']}}, {held: stops}));
   const left = store.readStore(h2).modules.get(ACCESS);
   assert.ok(left == null || left.get(VAR).endpoint != null || left.get(VAR).endpointBad != null, `never a key with no record: ${JSON.stringify(left && [...left])}`);
+});
+
+// the Reviewer's re-check of 2b: B1, a key with a line in endpoints.seen and no record it can use is refused always --
+// whosever the line (a change that stopped after writing it, or a key an earlier ch-local added since); B2,
+// endpoints.seen gone while endpoints.json remains is broken; and a change too large for any of its files writes none
+test('a line in endpoints.seen without a record is always refused; endpoints.seen gone alone is broken; a change too large writes nothing', POSIX, () => {
+  const h = tmp('ch-cred-recheck-');
+  const held = require('./store-helpers').FIXTURE_HELD;
+  const endpoint = {url: `${ORIGIN}/mcp/`, headers: {}, tools: ['a']};
+  store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value: made(), endpoint}, {held});
+  const {endpoints, seen} = store.paths(h);
+  // (B1: the line names another key under this secret, and the record is gone)
+  const s = JSON.parse(fs.readFileSync(seen, 'utf8'));
+  s.modules[ACCESS][VAR] = `${s.modules[ACCESS][VAR].split(':')[0]}:${'1'.repeat(64)}`;
+  fs.writeFileSync(seen, JSON.stringify(s));
+  fs.writeFileSync(endpoints, JSON.stringify({v: 1, modules: {}}));
+  assert.match(String(store.readStore(h).modules.get(ACCESS).get(VAR).endpointBad), /its recorded endpoint is gone/);
+  // (B2: endpoints.seen gone, endpoints.json still there)
+  store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value: made(), endpoint}, {held});
+  fs.rmSync(seen);
+  assert.match(String(store.readStore(h).modules.get(ACCESS).get(VAR).endpointBad), /endpoints\.seen is gone while endpoints\.json remains/);
+  // (a change too large: every file as it was)
+  store.bind(h, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value: made(), endpoint}, {held});
+  const before = ['file', 'endpoints', 'seen'].map((k) => fs.readFileSync(store.paths(h)[k], 'utf8'));
+  const big = {url: `${ORIGIN}/mcp/`, headers: Object.fromEntries(Array.from({length: 32}, (_, i) => [`X-H${i}`, 'v'.repeat(1024)])), tools: ['a']};
+  let refused = 0;
+  for (let i = 0; i < 20; i++) {
+    const snap = ['file', 'endpoints', 'seen'].map((k) => fs.readFileSync(store.paths(h)[k], 'utf8'));
+    try { store.bind(h, `@t/m${i}`, VAR, {origin: ORIGIN, source: 'stored', value: made(), endpoint: big}, {held}); } catch (e) {
+      refused += 1;
+      assert.deepStrictEqual(['file', 'endpoints', 'seen'].map((k) => fs.readFileSync(store.paths(h)[k], 'utf8') === snap[['file', 'endpoints', 'seen'].indexOf(k)]), [true, true, true], 'nothing written');
+      break;
+    }
+  }
+  assert.strictEqual(refused, 1);
+  assert.ok(before.length === 3);
 });
