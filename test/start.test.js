@@ -1524,3 +1524,28 @@ test('start narrows an old key to the tools its module declares, once: recorded 
   assert.strictEqual(await start({passThrough: []}, g), 0, g.err);
   assert.strictEqual(narrowed().length, 1);
 });
+
+// (the Fable high on step 3, fail closed) a key whose first record can't be written is kept back this start, and
+// said, in business's words with the cause: given unrecorded, the next start would narrow it afresh to whatever is
+// declared then
+test('start keeps back a key whose first record can\'t be written, and says why and how to add it again', async () => {
+  const tools = ['actions_list', 'list_commits'];
+  const home = installedHome({remotes: [{...GITHUB, tools}]});
+  const real = credentialStore.bindEndpoint;
+  credentialStore.bindEndpoint = () => { const e = new Error('/x/credentials/endpoints.json could not be written (ENOSPC); nothing was stored'); e.code = 'CREDENTIALS_WRITE'; throw e; };
+  const f = io(home);
+  try {
+    assert.strictEqual(await start({passThrough: []}, f), 0, f.err);
+  } finally {
+    credentialStore.bindEndpoint = real;
+  }
+  assert.strictEqual(f.spawned[0].remoteCredentials.modules[ACCESS], undefined, 'no key in the runtime\'s file');
+  assert.ok(!Object.keys(f.spawned[0].env).some((k) => /^COUNTINGHOUSE_CREDENTIAL_/.test(k)), 'no slot in its environment');
+  // (the part is reached through its pack: said where the pack's line names it)
+  assert.match(f.err + f.out, /not loading ch-pack-ci-failure-triage: it calls ch-access-github, which is not loaded, its key kept back \(what it may be used for could not be recorded: no space left\); add it again: `[^`]*credentials add ch-access-github`/);
+  assert.strictEqual(credentialStore.readStore(home).modules.get(ACCESS).get(VAR).endpoint, undefined, 'nothing recorded');
+  // (the next start, the write working again: recorded, and given)
+  const g = io(home);
+  assert.strictEqual(await start({passThrough: []}, g), 0, g.err);
+  assert.deepStrictEqual(g.spawned[0].remoteCredentials.modules[ACCESS][GH_ORIGIN][VAR].tools, tools);
+});
