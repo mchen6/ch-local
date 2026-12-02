@@ -396,7 +396,7 @@ test('no --from: a release lower than the installed ch-local is refused, nothing
     fs.writeFileSync(path.join(h, 'packs.json'), JSON.stringify({runtime: {versions: {'@countinghouse/ch-local': '0.9.0', countinghouse: '8.0.0'}}, packs: {}}));
     const io = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm(), fetch: (url, opts) => globalThis.fetch(url, opts)});
     assert.strictEqual(await install({pack: 'ci-failure-triage'}, io, n.allow, n.fromNpm), 1);
-    assert.match(io.err, /0\.2\.0 is lower than the installed 0\.9\.0: (?:COUNTINGHOUSE_HOME="[^"]+" )?npx @countinghouse\/ch-local rollback is the way back/);
+    assert.match(io.err, /0\.2\.0 is lower than the installed 0\.9\.0: (?:COUNTINGHOUSE_HOME="[^"]+" )?npx @countinghouse\/ch-local rollback(?: \(with COUNTINGHOUSE_HOME set to "[^"]+"\))? is the way back/);
     assert.deepStrictEqual(io.fetches, []);
   } finally {
     await n.reg.close();
@@ -448,7 +448,7 @@ test('no --from over a released home whose record is numbered above the release:
     fs.writeFileSync(file, JSON.stringify(rec));
     const again = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm(), fetch: (url, opts) => globalThis.fetch(url, opts)});
     assert.strictEqual(await install({pack: 'ci-failure-triage'}, again, n.allow, n.fromNpm), 1);
-    assert.match(again.err, /0\.2\.0 is lower than the installed 0\.9\.0: .*rollback is the way back/);
+    assert.match(again.err, /0\.2\.0 is lower than the installed 0\.9\.0: .*rollback(?: \(with COUNTINGHOUSE_HOME set to "[^"]+"\))? is the way back/);
     assert.deepStrictEqual(again.fetches, [], 'nothing fetched');
   } finally {
     await n.reg.close();
@@ -506,6 +506,34 @@ test('a released ch-local given --from over a released home on a newer release: 
   assert.match(same.err, new RegExp(`run \`${selfCmd(h, 'install --pack ci-failure-triage')}\`(?: \\(with COUNTINGHOUSE_HOME set to "[^"]+"\\))? without --from\\.`));
 });
 
+// (an install that judged the record -- an upgrade's, an automatic one's -- says a record that changed during the fetch
+// changed, as before: the judged check comes first, and auto-apply keys on its words)
+test('no --from, judged: a home that became a newer release while this install fetched is said changed, not lower', async () => {
+  const r = release(); const h = home();
+  await unreleasedHome(r, h, '0.9.0');
+  const n = await npmRelease(r);
+  try {
+    const file = path.join(h, 'modules.json');
+    const judged = require('../lib/module-record').judgedDigest(JSON.parse(fs.readFileSync(file, 'utf8')));
+    let moved = false;
+    const io = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm(), fetch: (url, opts) => {
+      if (!moved) {
+        moved = true;
+        const rec = JSON.parse(fs.readFileSync(file, 'utf8'));
+        rec.unreleased = false;
+        fs.writeFileSync(file, JSON.stringify(rec));
+      }
+      return globalThis.fetch(url, opts);
+    }});
+    assert.strictEqual(await install({pack: 'ci-failure-triage', judged}, io, n.allow, n.fromNpm), 1);
+    assert.ok(moved, 'the record changed during the fetch');
+    assert.ok(io.err.includes(require('../lib/install').HOME_CHANGED), io.err);
+    assert.doesNotMatch(io.err, /is lower than the installed/);
+  } finally {
+    await n.reg.close();
+  }
+});
+
 // The no-downgrade check is made again on the record read under the lock: a home another install made released and
 // newer while this one fetched is refused, never installed over with an older release
 test('no --from: a home that became a newer release while this install fetched is refused under the lock', async () => {
@@ -526,7 +554,7 @@ test('no --from: a home that became a newer release while this install fetched i
     }});
     assert.strictEqual(await install({pack: 'ci-failure-triage'}, io, n.allow, n.fromNpm), 1);
     assert.ok(moved, 'the record changed during the fetch');
-    assert.match(io.err, /0\.2\.0 is lower than the installed 0\.9\.0: .*rollback is the way back; nothing was installed/);
+    assert.match(io.err, /0\.2\.0 is lower than the installed 0\.9\.0: .*rollback(?: \(with COUNTINGHOUSE_HOME set to "[^"]+"\))? is the way back; nothing was installed/);
     assert.strictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).runtime.versions['@countinghouse/ch-local'], '0.9.0', 'not installed over');
   } finally {
     await n.reg.close();
@@ -919,7 +947,7 @@ test('a released ch-local reinstalling with --from: the same reason, and the com
   const pins = {...r.allow.pins}; delete pins['@countinghouse/ch-local'];
   const io2 = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm()});
   assert.strictEqual(await install({from: r.from}, io2, {...ours(r), pins}), 1);
-  assert.match(io2.err, new RegExp(`^ch-local: nothing was installed\\. A released ch-local installs only from the npm registry, checking each package against its pin and its provenance: run \`${cmd(h, 'install')}\`(?: \\(with COUNTINGHOUSE_HOME set to "[^"]+"\\))? without --from\\. \\(--from is only for a prepared development release, with --unreleased-pins under CH_LOCAL_DEV=1\\.\\)$`, 'm'));
+  assert.match(io2.err, new RegExp(`^ch-local: nothing was installed\\. A released ch-local installs only from the npm registry, checking each package against its pin and its provenance: run \`${selfCmd(h, 'install')}\`(?: \\(with COUNTINGHOUSE_HOME set to "[^"]+"\\))? without --from\\. \\(--from is only for a prepared development release, with --unreleased-pins under CH_LOCAL_DEV=1\\.\\)$`, 'm'));
 });
 
 // (and the development route stays: the same tarballs with their own pins, under CH_LOCAL_DEV=1)
@@ -1632,7 +1660,7 @@ test('install with no --pack on an unreleased home, run by a released ch-local: 
   assert.ok(require('../lib/pins').npmOnlyRelease(released), 'a release\'s shape');
   const io2 = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm()});
   assert.strictEqual(await install({}, io2, released), 2);
-  assert.match(io2.err, new RegExp(`^ch-local: this home was made by an unreleased build \\(development only\\): reinstall it with \`${latestCmd(h, 'install --pack ci-failure-triage')}\`; nothing was installed$`, 'm'));
+  assert.match(io2.err, new RegExp(`^ch-local: this home was made by an unreleased build \\(development only\\): reinstall it with \`${latestCmd(h, 'install --pack ci-failure-triage')}\`(?: \\(with COUNTINGHOUSE_HOME set to "[^"]+"\\))?; nothing was installed$`, 'm'));
   assert.doesNotMatch(io2.err, /--from|--unreleased-pins/);
   assert.deepStrictEqual([...io2.execs, ...io2.fetches], [], 'nothing run or fetched');
 });

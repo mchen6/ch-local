@@ -261,10 +261,12 @@ test('an unreleased home is told to reinstall from npm on a release, from a fold
   // (on a release: npx @latest, a published copy -- never the home's own launcher, the development build; on Windows with
   // the home said beside it, as every npx hint says it)
   const {npxLatest, homeNote} = require('../lib/command-line');
-  assert.strictEqual(unreleasedAdvice(w, true), `reinstall with \`${npxLatest(w, 'install --pack <name>')}\` first`);
+  assert.strictEqual(unreleasedAdvice(w, true), `reinstall with \`${npxLatest(w, 'install --pack <name>')}\`${homeNote(w)} first`);
   assert.strictEqual(unreleasedAdvice(w, true, 'win32'), `reinstall with \`${npxLatest(w, 'install --pack <name>', 'win32')}\`${homeNote(w, 'win32')} first`);
   assert.ok(/\(with COUNTINGHOUSE_HOME set to .+\) first$/.test(unreleasedAdvice(w, true, 'win32')), 'the home named on Windows');
-  assert.strictEqual(unhomed(unreleasedAdvice(w, false)), 'reinstall with `npx @countinghouse/ch-local install --pack <name> --from <release directory>` first');
+  // (before a release: from a folder, the command as every hint writes it -- the home said beside an npx one on Windows)
+  assert.strictEqual(unreleasedAdvice(w, false), `reinstall with ${require('../lib/command-line').hintCommand(w, 'install --pack <name> --from <release directory>')} first`);
+  assert.ok(unreleasedAdvice(w, false).includes('install --pack <name> --from <release directory>'));
 });
 
 // install's notice (no question) that automatic upgrades are on by default: test/auto-default.test.js
