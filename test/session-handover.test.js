@@ -188,7 +188,9 @@ test('a home without its launcher is told the install command for that home, its
   try {
     const r = await bounded(run(BIN, ['session'], {COUNTINGHOUSE_HOME: bare.home}, '').done);
     assert.strictEqual(r.code, 1, r.err);
-    assert.match(r.err, /the launcher is not installed at .*; install it with: .*COUNTINGHOUSE_HOME.*install --pack ci-failure-triage/);
+    // (the home named as each platform's command says it: before the command on POSIX, after it on Windows)
+    assert.match(r.err, /the launcher is not installed at .*; install it with: .*install --pack ci-failure-triage/);
+    assert.match(r.err.split('install it with:')[1], /COUNTINGHOUSE_HOME/);
   } finally { cleanup(bare); }
 });
 
