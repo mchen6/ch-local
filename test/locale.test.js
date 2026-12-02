@@ -238,8 +238,18 @@ test('with the shipped data, uninstall asks in zh-CN at a terminal, and in Engli
   const ask = async (extra) => (await cli(home, ['uninstall'], {stdoutTTY: true, stderrTTY: true, ...extra})).io.asked[0];
   assert.strictEqual(await ask({}), data['ask.uninstall'].text.replace('{home}', home));
   assert.strictEqual(await ask({env: {COUNTINGHOUSE_HOME: home, CH_LOCAL_ENGLISH: '1'}}), `Remove the client entries and ch-local's files in ${home}? (yes/no) `);
-  // (every question the table has is in the data)
-  assert.deepStrictEqual(Object.keys(data), Object.keys(require('../lib/messages/en')));
+  // (every question the table has is in the data, but the ones waiting for their translation, named here: the gh
+  // offer's question and its three rights sentences, changed in 1.1 and translated again before its release; until then
+  // that question is asked whole in English, never half)
+  const waiting = ['ask.ghToken', 'value.ghWrite', 'value.ghFineGrained', 'value.ghUnknown'];
+  const table = require('../lib/messages/en');
+  assert.deepStrictEqual(Object.keys(data), Object.keys(table).filter((id) => !waiting.includes(id)));
+  // (the list exact: each waiting id is the table's and not yet the data's -- one translated, or gone, is taken off it)
+  for (const id of waiting) assert.ok(Object.prototype.hasOwnProperty.call(table, id) && !Object.prototype.hasOwnProperty.call(data, id), id);
+  const say = locale.renderer({language: 'zh-CN', tty: true});
+  for (const rights of ['value.ghWrite', 'value.ghFineGrained', 'value.ghUnknown']) {
+    assert.strictEqual(say('ask.ghToken', {module: 'm', rights: {id: rights}}), locale.renderer()('ask.ghToken', {module: 'm', rights: {id: rights}}));
+  }
 });
 
 // Phase 1 is the questions a person answers at a terminal, nothing else: every other line stays English until a client
