@@ -366,8 +366,9 @@ setting, `extraCaCerts`: the absolute path of a PEM file, `system` (the operatin
 - **The TLS variables in a client's environment.** Every ch-local process (lib/extra-ca.js, first thing in
   `bin/ch-local.js`) drops `NODE_EXTRA_CA_CERTS`, `NODE_TLS_REJECT_UNAUTHORIZED`, `NODE_USE_SYSTEM_CA`, `SSL_CERT_FILE`,
   `SSL_CERT_DIR`, npm's `ca`, `cafile` and `strict-ssl`, and a `NODE_OPTIONS` that switches Node's certificate store
-  (quotes inside the flag included). One that Node read when the process started has already shaped its store: on POSIX
-  the process starts itself again without it (the same process, the same standard streams); on Windows it rebuilds the
+  (quotes inside the flag included). Only `install` and `upgrade` make TLS calls in their own process; every other
+  command makes none, so dropping the variables is all it does. For `install` and `upgrade`, a variable that Node read
+  when the process started has already shaped its store: on POSIX the process starts itself again without it (the same process, the same standard streams); on Windows it rebuilds the
   store from Node's bundled certificates where Node can (22.19 or later, 24.5 or later on Node 24), and otherwise
   refuses to run, saying which variable to unset; a rebuild that fails falls back to the bundled store alone, else
   refuses. Known limits: a client's environment can still load code into a ch-local process at its launch
