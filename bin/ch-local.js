@@ -285,6 +285,10 @@ async function main(argv, io) {
         if (r.problem != null) { io.stderr.write(`ch-local session: ${r.problem}\n`); return 2; }
         home = r.home;
       }
+      // (run from outside the home -- npx, as the MCP Registry's listing starts it, or a checkout: the home's own launcher
+      // takes the session, as the plugin's entry hands it over; the home decides from there)
+      const handed = await sessionFromOutside(home, io);
+      if (handed !== null) return handed;
       return await require('../lib/session').session({home}, io);
     }
     if (command === 'start') {
@@ -530,6 +534,46 @@ function trustWhere(argv, env) {
   else if (argv.includes('--home')) home = null;
   if (home === null || (home !== undefined && (typeof home !== 'string' || !isFullPath(home)))) return null;
   try { return layout(home !== undefined ? {...env, COUNTINGHOUSE_HOME: home} : env); } catch (err) { return null; }
+}
+
+// `session` from outside the home (npx, as the MCP Registry's listing starts it, or a checkout) -> null when this copy is
+// the home's own launcher or there is no home (today's path: the session says what to do), or an exit code: the home's
+// launcher refused in the plugin entry's words, or not there. Otherwise the home's launcher takes over this process
+// (clients/claude-code/bin/launch.js runHome: one rule for every way into a home from outside it -- the home, its bin/
+// and its launcher this user's and private, the launcher a file and no link), with `session --home <the home>`, stdio
+// as given, its exit code and a stop passed through: the home is the truth, even an older release than this copy.
+// home: --home's kernel path, or null for the environment's home rule (lib/home.js layout: its identity and its refusal
+// of a share, said by today's path).
+async function sessionFromOutside(home, io) {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const env = io.env || process.env;
+  // (handed this session by a launcher already -- its own pid, as execve keeps it, or its parent's, as Windows spawns
+  // it; any other value is a client's and is not believed: never handed on again, so no loop)
+  const launch = require('../clients/claude-code/bin/launch.js');
+  const handedBy = env[launch.HANDED];
+  delete env[launch.HANDED];
+  if (handedBy === String(process.pid) || handedBy === String(process.ppid)) return null;
+  let where;
+  try { where = require('../lib/home').layout(home != null ? {...env, COUNTINGHOUSE_HOME: home} : env); } catch (err) { return null; }
+  if (require('../lib/packs').runsFromHome(where)) return null;
+  if (!fs.existsSync(where.home)) return null;
+  const launcher = path.join(where.home, 'bin', 'ch-local.js');
+  // (a home with no launcher: never this copy run as if it were the home's -- the plugin entry's words)
+  if (!fs.existsSync(launcher)) {
+    io.stderr.write(`ch-local session: the launcher is not installed at ${launcher}; install it with: npx @countinghouse/ch-local@latest install --pack ci-failure-triage\n`);
+    return 1;
+  }
+  const set = typeof env.COUNTINGHOUSE_HOME === 'string' && env.COUNTINGHOUSE_HOME !== '';
+  const named = home != null ? ['COUNTINGHOUSE_HOME', home] : set ? ['COUNTINGHOUSE_HOME', env.COUNTINGHOUSE_HOME] : ['LOCALAPPDATA', env.LOCALAPPDATA];
+  const failWith = (line) => { io.stderr.write(`ch-local session: ${line}\n`); process.exit(1); };
+  const dropped = io.extraCa != null && Array.isArray(io.extraCa.dropped) ? io.extraCa.dropped : [];
+  const r = launch.runHome(launcher, ['session', '--home', where.home], {named, dropped, failWith});
+  if (r != null && r.problem != null) {
+    io.stderr.write(`ch-local session: ${r.share === true ? r.problem : `${r.problem}; nothing was started`}\n`);
+    return 2;
+  }
+  return await r;
 }
 
 function run() {
