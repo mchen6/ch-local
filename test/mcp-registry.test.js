@@ -1,4 +1,5 @@
 'use strict';
+require('./tmp-dirs');
 // The listing in the official MCP Registry: server.json, and package.json's mcpName, which is how the registry checks
 // that the npm package is ours. Checked offline against the registry's own schema, vendored once:
 //   test/fixtures/mcp-server-schema-2025-12-11.json
@@ -6,7 +7,6 @@
 //   publisher guide uses), sha256 3fba09590c99f61735d234822279f4223fab9e300c0a81e81c91ab62a4114de0
 // No dependency is added for it: a validator of exactly the keywords that schema uses, which refuses any other, so a
 // newer schema can't pass unread. Nothing here, nor anything at runtime, fetches.
-require('./tmp-dirs');
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
