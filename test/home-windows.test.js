@@ -1,5 +1,7 @@
 'use strict';
 require('./tmp-dirs');
+// (a Windows path read by its spelling alone: the kernel's real path is lib/home.js identity's own test, test/home-identity)
+const AS_GIVEN = {realpath: (p) => p};
 // The home on Windows: its default is %LOCALAPPDATA%\countinghouse, never a folder directly in the profile,
 // where Codex's elevated Windows sandbox gives its CodexSandboxUsers group read access to every folder each time it runs a command.
 // And a home another account can read or change is refused naming who, and whether it can read or change it. Unit-level, by
@@ -16,15 +18,15 @@ const homedir = () => 'C:\\Users\\dev';
 
 test('on Windows the default home is %LOCALAPPDATA%\\countinghouse, from the environment', () => {
   assert.strictEqual(defaultHome({LOCALAPPDATA: 'C:\\Users\\dev\\AppData\\Local'}, homedir, 'win32'), 'C:\\Users\\dev\\AppData\\Local\\countinghouse');
-  assert.strictEqual(home({LOCALAPPDATA: 'D:\\Profiles\\dev\\Local'}, homedir, 'win32'), 'D:\\Profiles\\dev\\Local\\countinghouse');
+  assert.strictEqual(home({LOCALAPPDATA: 'D:\\Profiles\\dev\\Local'}, homedir, 'win32', AS_GIVEN), 'D:\\Profiles\\dev\\Local\\countinghouse');
   // (COUNTINGHOUSE_HOME still wins)
-  assert.strictEqual(home({LOCALAPPDATA: 'C:\\Users\\dev\\AppData\\Local', COUNTINGHOUSE_HOME: 'E:\\ch'}, homedir, 'win32'), 'E:\\ch');
+  assert.strictEqual(home({LOCALAPPDATA: 'C:\\Users\\dev\\AppData\\Local', COUNTINGHOUSE_HOME: 'E:\\ch'}, homedir, 'win32', AS_GIVEN), 'E:\\ch');
 });
 
 test('on Windows a LOCALAPPDATA missing or not absolute is refused, never guessed', () => {
   for (const env of [{}, {LOCALAPPDATA: ''}, {LOCALAPPDATA: 'AppData\\Local'}, {LOCALAPPDATA: '\\AppData\\Local'}]) {
     assert.throws(() => defaultHome(env, homedir, 'win32'), (e) => e.code === 'HOME_NO_LOCALAPPDATA' && /COUNTINGHOUSE_HOME/.test(e.message), JSON.stringify(env));
-    assert.throws(() => home(env, homedir, 'win32'), (e) => e.code === 'HOME_NO_LOCALAPPDATA', JSON.stringify(env));
+    assert.throws(() => home(env, homedir, 'win32', AS_GIVEN), (e) => e.code === 'HOME_NO_LOCALAPPDATA', JSON.stringify(env));
   }
 });
 

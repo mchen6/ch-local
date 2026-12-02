@@ -8,7 +8,8 @@ const os = require('node:os');
 const path = require('node:path');
 const {fakeIo} = require('./fake-io');
 
-const tmpHome = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-d-')));
+// (the kernel's real path, as the daemon and lib/home.js take a home: Windows' temp folder may be spelled short)
+const tmpHome = () => fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-d-')));
 const hmac = (secret, ...parts) => crypto.createHmac('sha256', secret).update(Buffer.concat(parts.map((p) => Buffer.from(p)))).digest();
 const frame = (kind, obj) => { const b = Buffer.from(JSON.stringify(obj)); const h = Buffer.alloc(5); h.write(kind, 0, 'ascii'); h.writeUInt32BE(b.length, 1); return Buffer.concat([h, b]); };
 

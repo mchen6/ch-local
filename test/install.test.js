@@ -1748,7 +1748,7 @@ test('Windows: a new home whose DACL is not private after makePrivateDirs is ref
 test('a first install under a folder another user could write in is refused, and makes nothing', {skip: process.platform === 'win32' && 'POSIX modes'}, async () => {
   const r = release();
   const os = require('node:os');
-  const parent = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-first-above-')));
+  const parent = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-first-above-')));
   fs.chmodSync(parent, 0o777);
   try {
     const h = path.join(parent, 'new-home');

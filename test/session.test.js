@@ -43,7 +43,7 @@ function nativeProbe() {
   if (probe !== undefined) return probe;
   probe = null;
   if (!POSIX) return probe;
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-probe-')));
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-probe-')));
   roots.push(dir);
   fs.writeFileSync(path.join(dir, 'probe.c'), PROBE_C);
   const r = spawnSync('cc', ['-o', path.join(dir, 'probe'), path.join(dir, 'probe.c')], {encoding: 'utf8', timeout: 60000});
@@ -68,7 +68,7 @@ function writeShimJsonFor(h, fields = {}) {
   fs.chmodSync(path.join(h, 'shim.json'), 0o600);
 }
 function home({recorded = true, placed = true, body = null, version = '0.5.0', shimJson = true} = {}) {
-  const h = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-session-')));
+  const h = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-session-')));
   roots.push(h);
   fs.chmodSync(h, 0o700);
   const record = {v: 2, runtime: {versions: {}}, release: null, unreleased: true, packs: {}, modules: {}, withdrawn: [], at: new Date().toISOString()};
@@ -361,7 +361,7 @@ test('a home another user could change (0775 under umask 0002): refused, exit 2,
   const saved = process.umask(0o002);
   let h;
   try {
-    const parent = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-session-open-')));
+    const parent = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-session-open-')));
     roots.push(parent);
     h = path.join(parent, 'home');
     fs.mkdirSync(h);
@@ -454,7 +454,7 @@ test('a shim that can\'t be run from where it is (a noexec mount: EACCES at acce
 test('a home under a folder another user could write in is refused; a sticky one, or your own group\'s, is not', {skip: !POSIX && 'POSIX modes'}, async() => {
   const {homeOpenProblem} = require('../lib/home');
   const under = (mode) => {
-    const parent = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-above-')));
+    const parent = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-above-')));
     roots.push(parent);
     const h = path.join(parent, 'home');
     fs.mkdirSync(h, {mode: 0o700});
@@ -470,7 +470,7 @@ test('a home under a folder another user could write in is refused; a sticky one
   assert.strictEqual(homeOpenProblem(under(0o1777).h), null, 'sticky, as /tmp');
   assert.strictEqual(homeOpenProblem(under(0o775).h), null, 'writable by this user\'s own primary group (umask 0002)');
   // (a folder whose path can't be quoted safely: no fix to paste, the medium on the round, 4)
-  const odd = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-above-$x-')));
+  const odd = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-above-$x-')));
   roots.push(odd);
   fs.mkdirSync(path.join(odd, 'home'), {mode: 0o700});
   fs.chmodSync(odd, 0o777);
@@ -506,7 +506,7 @@ test('Windows: session reads its home\'s ACL once for its owner and its DACL che
 // the session's cached reader over both.
 test('A2: the session\'s ACL object carries win-acl\'s checks whatever io gives; the shim passes with only a reader faked', () => {
   const {sessionAcl} = require('../lib/session');
-  const h = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-session-acl-')));
+  const h = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-session-acl-')));
   roots.push(h);
   fs.mkdirSync(path.join(h, 'shim'));
   fs.writeFileSync(path.join(h, 'shim', 'ch-shim.exe'), 'MZ');
@@ -531,7 +531,7 @@ test('A2: the session\'s ACL object carries win-acl\'s checks whatever io gives;
 // a private read or the store read given it uses its fileAcl)
 test('Windows: a session\'s reader carries no prefetch', () => {
   const {sessionAcl} = require('../lib/session');
-  const h = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-sess-pf-')));
+  const h = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-sess-pf-')));
   roots.push(h);
   const acl = sessionAcl({platform: 'win32', winAcl: {fileAcl: () => ({})}}, layout({COUNTINGHOUSE_HOME: h}, os.homedir));
   assert.strictEqual(acl.prefetch, undefined);

@@ -63,8 +63,9 @@ function fakeIo({env = {}, answers = [], exec, fetch, version = 'v24.21.0', home
   return io;
 }
 
-// (by the kernel's real path, as the home is taken: Windows' temp folder may be spelled with a short name)
-const tmp = (prefix) => fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+// (on Windows by the kernel's real path, as the home is taken there: its temp folder may be spelled with a short name;
+// elsewhere as made, macOS's long /private/var too long for a socket under it)
+const tmp = (prefix) => { const d = fs.mkdtempSync(path.join(os.tmpdir(), prefix)); return process.platform === 'win32' ? fs.realpathSync.native(d) : d; };
 
 // The shipped allowlist, its packs those the home's record lists (null
 // with no home, or none installed: the shipped one, then), in the pins'

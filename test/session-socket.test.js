@@ -10,7 +10,7 @@ const os = require('node:os');
 const path = require('node:path');
 const ss = require('../lib/session-socket');
 
-const tmp = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-ss-')));
+const tmp = () => fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-ss-')));
 
 test('Windows: a named pipe of the form, a new random name at each runtime start, never a path', () => {
   const runDir = 'C:\\Users\\u\\.countinghouse\\run\\daemon';
