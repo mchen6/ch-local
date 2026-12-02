@@ -3740,7 +3740,8 @@ test('a reload whose kept names a directory this ch-local didn\'t place: not vou
     assert.strictEqual(await install({pack: 'ci-failure-triage', from: r2.from}, s.cmd(), r2.allow), 0);
     const line = 'ch-pack-ci-failure-triage not loaded in place: the running runtime didn\'t confirm the reload; restart to load it (restart your client)';
     await until(() => s.f.err.includes(line));
-    assert.strictEqual(triageRun(s)[REDACT], '0.1.0', 'not recorded at what was asked');
+    // (recorded at none -- the next apply's load finds what runs -- and both closures it may run kept from collection)
+    assert.deepStrictEqual([].concat(triageRun(s)[REDACT]).sort(), ['0.1.0', '0.2.0'], JSON.stringify(triageRun(s)));
     assert.ok(!/ch-pack-ci-failure-triage[^\n]*not applied in place/.test(s.f.err), 'never "not applied": the runtime may have switched');
   } finally {
     s.end();
