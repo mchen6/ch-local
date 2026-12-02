@@ -140,7 +140,7 @@ test('the gh offer: only at a terminal, with a gh login, for exactly https://api
   assert.strictEqual(yes.prompts.length, 1);
   assert.match(yes.prompts[0], GH_Q);
   assert.deepStrictEqual(bound(h), {origin: ORIGIN, source: 'gh'});
-  assert.match(yes.err, /stored for ch-access-github: your gh login's token, asked at each start/);
+  assert.match(yes.err, /Your gh login's token will be used for ch-access-github, fetched from gh at each start and sent to https:\/\/api\.githubcopilot\.com\. /);
   const key = made();
   const no = io(h, {typed: ['', key], gh: made()});
   assert.strictEqual(await credentials({action: 'add', name: 'ch-access-github'}, no), 0, no.err);

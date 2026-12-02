@@ -39,10 +39,6 @@
     "en": "7575f55fbfe8c0c7",
     "text": "升级到 {to}？(yes/no) "
   },
-  "ask.ghToken": {
-    "en": "8bdd69b474a4f06f",
-    "text": "要把你 gh 登录的 token 用于 {module} 吗？[y/N]（输入不会显示）： "
-  },
   "ask.credential": {
     "en": "17147834f7b35a4a",
     "text": "{module} 的 {variable}（输入不会显示）： "

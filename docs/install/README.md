@@ -29,7 +29,7 @@
    is still missing, with nothing shown as you type or paste it (when it
    isn't run from a terminal, it prints the line to run instead). If it
    offers your `gh` login's token (`Use your gh login's token for
-   ch-access-github? [y/N]`), that token usually has wider access than this
+   ch-access-github?`), that token usually has wider access than this
    pack needs; answer N and paste a read-only token instead (fine-grained,
    with Actions read and Contents read; see
    [Credentials](claude-code.md#credentials)). Any time later, in your own terminal:
