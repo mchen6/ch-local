@@ -286,6 +286,19 @@ say so; each release checks them again for what it changes.
       beside them.
     - Evidence: the step's output, saved with the checklist.
 
+36. **The MCP Registry listing describes this release.**
+    - Why: server.json's description says what the listing answers for, by
+      pack (it names CI failure triage today), and it is what people
+      browsing or searching the registry read. A release that adds or
+      renames a pack changes it.
+    - How: the description, the title and the website link are business's
+      current text. The description stays within the registry's 100
+      characters. server.json's two versions move with package.json's.
+    - Check: `test/mcp-registry.test.js` passes (the registry's schema, the
+      name against `mcpName`, the versions), and the description is
+      business's text for this release's packs.
+    - Evidence: business's text, and the test's run.
+
 ## Reviews, Windows and the notes
 
 16. **The pre-release trust-boundary review is done, and its findings are
@@ -418,6 +431,18 @@ with the pins and floors moved to match.
       `ci_failure_triage` call.
     - Check: each system's call returns an answer and a receipt.
     - Evidence: the run.
+35. **The MCP Registry listing is published, once npm has the version and
+    before `latest` moves.**
+    - How: the maintainer, with their own GitHub login (the registry checks
+      an `io.github.mchen6/` name against it), in a checkout of ch-local's
+      `v<version>` tag: `mcp-publisher validate`, `mcp-publisher login
+      github`, then `mcp-publisher publish`. It reads that checkout's
+      server.json. The registry checks that npm holds
+      `@countinghouse/ch-local` at server.json's version, and that its
+      `mcpName` is server.json's `name`. Development never runs it.
+    - Check: `validate` passes, and `publish` reports the listing published
+      at the version.
+    - Evidence: the three commands' output.
 33. **`latest` moves last, to exactly the gated versions.**
     - How: the maintainer, with their own npm login and two-factor
       authentication (trusted publishing can't move a dist-tag): `npm

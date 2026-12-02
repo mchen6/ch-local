@@ -159,8 +159,9 @@ test('only bin/ch-local.js builds an io that claims a terminal, and only from th
   // (every shipped directory: package.json's files, bin/, lib/ and clients/)
   const shipped = (d) => fs.readdirSync(path.join(ROOT, d), {recursive: true}).filter((f) => String(f).endsWith('.js')).map((f) => path.join(ROOT, d, String(f)));
   const files = [...shipped('bin'), ...shipped('lib'), ...shipped('clients')];
-  // (locales/ is language data, no code: test/locale.test.js holds it to that)
-  assert.deepStrictEqual(require('../package.json').files, ['bin/', 'lib/', 'clients/', 'locales/'], 'the pin covers what is shipped');
+  // (locales/ is language data, no code: test/locale.test.js holds it to that; server.json is the MCP Registry's
+  // listing, data too: test/mcp-registry.test.js holds it to the registry's schema)
+  assert.deepStrictEqual(require('../package.json').files, ['bin/', 'lib/', 'clients/', 'locales/', 'server.json'], 'the pin covers what is shipped');
   const claims = [];
   for (const file of files) {
     for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
