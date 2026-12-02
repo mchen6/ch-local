@@ -20,7 +20,7 @@ const SCENARIO = '@countinghouse/ch-pack-ci-failure-triage';
 const ACCESS = '@countinghouse/ch-access-github';
 const GH_ORIGIN = 'https://api.githubcopilot.com';
 const GITHUB = {name: 'github', transport: 'streamable-http', url: `${GH_ORIGIN}/mcp/`,
-  credential: {env: 'COUNTINGHOUSE_GITHUB_TOKEN', fallbackEnv: 'GITHUB_TOKEN', header: 'Authorization', scheme: 'Bearer'}};
+  credential: {env: 'COUNTINGHOUSE_GITHUB_TOKEN', fallbackEnv: 'GITHUB_TOKEN', header: 'Authorization', scheme: 'Bearer'}, tools: ['actions_list', 'get_job_logs', 'list_commits']};
 const SVC = 'urn:countinghouse-test:serviceID:toolService';
 
 // packs: false -- a home whose every pack was removed (remove-pack leaves
