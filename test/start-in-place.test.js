@@ -78,7 +78,7 @@ test.afterEach(() => {
 });
 
 async function running({answer = () => ({ok: true}), timeoutMs, passThrough = [], duringSpawn = null, beforeStart = null, shared = false, ghToken = null, home: reuse = null, deep = false,
-  env = {}, bound = 'stored', clientAncestry = Promise.resolve({lines: null, policyPresent: false}), release: running_release = null, heldRetryMs = null, codes = undefined} = {}) {
+  env = {}, bound = 'stored', clientAncestry = Promise.resolve({lines: null, policyPresent: false}), release: running_release = null, heldRetryMs = null, keptRetryMs = null, keptSchedule = null, codes = undefined} = {}) {
   // (deep: a home whose launcher path is as long as a user's, or longer:
   // the notices' 200 characters are measured with it -- #147's M3; 'long':
   // one far longer, where a line is cut before its command; 'far': one whose
@@ -98,6 +98,8 @@ async function running({answer = () => ({ok: true}), timeoutMs, passThrough = []
   // recordRelease)
   f.selfVersion = '0.2.0';
   if (heldRetryMs != null) f.heldRetryMs = heldRetryMs;
+  if (keptRetryMs != null) f.keptRetryMs = keptRetryMs;
+  if (keptSchedule != null) f.keptSchedule = keptSchedule;
   // release: the running release's allowlist, for a withdrawn pack's tests (else the shipped one)
   // (by default fakeIo's: the packs the home holds are listed)
   if (running_release != null) f.release = running_release;
@@ -704,7 +706,11 @@ function moduleMessageProblem(m) {
   if (m.credentials !== undefined) {
     if (!isObj(m.credentials)) return 'credentials';
     for (const [n, e] of Object.entries(m.credentials)) {
-      if (!(n in m.dirs) || !isObj(e) || !Object.values(e).every((v) => isObj(v) && Object.values(v).every((slot) => new RegExp(MODULE_V.slotPattern).test(slot)))) return 'credentials';
+      // (a binding: its slot, or {slot, url, headers, tools} naming one)
+      const shaped = (b) => isObj(b) && JSON.stringify(Object.keys(b).sort()) === '["headers","slot","tools","url"]' && typeof b.url === 'string'
+        && isObj(b.headers) && (b.tools === null || (Array.isArray(b.tools) && b.tools.length > 0));
+      const slotOf = (b) => (typeof b === 'string' ? b : (shaped(b) && typeof b.slot === 'string' ? b.slot : ''));
+      if (!(n in m.dirs) || !isObj(e) || !Object.values(e).every((v) => isObj(v) && Object.values(v).every((b) => new RegExp(MODULE_V.slotPattern).test(slotOf(b))))) return 'credentials';
     }
   }
   return null;
@@ -1896,7 +1902,7 @@ test('a credential unload the runtime refuses is retried, then told: restart you
 // declaring a credential of its own, and both modules' keys stored.
 const OTHER_STEP = '@countinghouse/ch-step-other';
 const OTHER_ORIGIN = 'https://api.other.example';
-async function twoCredentialed({otherOff = false} = {}) {
+async function twoCredentialed({otherOff = false, otherTools = undefined} = {}) {
   const home = tmp('ch-home-');
   const r = release();
   const cmd = () => fakeIo({env: {COUNTINGHOUSE_HOME: home}, exec: npm()});
@@ -1906,7 +1912,7 @@ async function twoCredentialed({otherOff = false} = {}) {
   const record = require('../lib/module-record').readModulesRecord(where);
   const manifestOf = (m) => path.join(require('../lib/store-paths').versionDir(where, m, record.modules[m].version), 'package.json');
   const edit = (m, fn) => { const f = manifestOf(m); const p = JSON.parse(fs.readFileSync(f, 'utf8')); fn(p); fs.writeFileSync(f, JSON.stringify(p)); };
-  edit(OTHER_STEP, (p) => { p.countinghouse.remotes = [{name: 'o', url: `${OTHER_ORIGIN}/mcp/`, credential: 'OTHER_TOKEN'}]; });
+  edit(OTHER_STEP, (p) => { p.countinghouse.remotes = [{name: 'o', url: `${OTHER_ORIGIN}/mcp/`, credential: 'OTHER_TOKEN', ...(otherTools !== undefined ? {tools: otherTools} : {})}]; });
   bindAccess(home);
   require('../lib/credential-store').bind(home, OTHER_STEP, 'OTHER_TOKEN', {origin: OTHER_ORIGIN, source: 'stored', value: 'test-stored-value-2'}, {held: require('./store-helpers').FIXTURE_HELD});
   if (otherOff) fs.writeFileSync(path.join(home, 'settings.json'), JSON.stringify({version: 1, values: {'pack.other': false}}));
@@ -1937,6 +1943,23 @@ test('an unreadable store: an unchanged declaration keeps its key, a changed one
     else assert.match(why, /the stored credentials are not used \(.*could not be read/);
   } finally {
     fs.chmodSync(path.join(t.home, 'credentials', 'credentials.json'), 0o600);
+    s.end();
+    await s.done;
+  }
+});
+
+// the medium on 2b: a module loaded after start carries the binding exactly as the start's file gave it, its endpoint
+// and tools with its slot (the runtime refuses a later one wider than the start's, and a bare slot is wider)
+test('a module turned on while running carries the start\'s binding with its endpoint and tools', async () => {
+  const t = await twoCredentialed({otherOff: true, otherTools: ['search']});
+  const s = await running({home: t.home});
+  try {
+    await until(() => s.args() != null);
+    fs.writeFileSync(path.join(t.home, 'settings.json'), JSON.stringify({version: 1, values: {'pack.other': true}}));
+    await until(() => s.requests.some((m) => m.type === 'load' && named(m) === '@countinghouse/ch-pack-other'));
+    const load = s.requests.find((m) => m.type === 'load' && named(m) === '@countinghouse/ch-pack-other');
+    assert.deepStrictEqual(load.credentials, {[OTHER_STEP]: {[OTHER_ORIGIN]: {OTHER_TOKEN: {slot: 'COUNTINGHOUSE_CREDENTIAL_2', url: `${OTHER_ORIGIN}/mcp/`, headers: {}, tools: ['search']}}}});
+  } finally {
     s.end();
     await s.done;
   }
@@ -2814,6 +2837,137 @@ for (const code of ['CONTROL_OPERATION_UNDER_WAY', 'CONTROL_STILL_UNLOADING', 'C
   });
 }
 
+// (countinghouse's CONTROL_KEPT_UNKNOWN: a load that would keep a module between runs, refused before anything loads --
+// a passing state, read as a load that reached nothing and sent again shortly, said only if it still can't)
+const KEPT_CODES = [...new Set([...NEW_CODES, 'CONTROL_KEPT_UNKNOWN'])].sort();
+// (each kept retry handed to the test and run on the next turn of the loop: counted, never timed. One write may be
+// seen twice on Windows -- two applies, each sending the load -- so no case counts loads against a fixed number)
+const handedRetries = () => { const retries = []; return {retries, keptSchedule: (fn) => { retries.push(fn); setImmediate(fn); return {}; }}; };
+const loadedOther = (s) => JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8')).loaded['@countinghouse/ch-pack-other'] != null;
+test('a runtime that speaks CONTROL_KEPT_UNKNOWN: the load is sent again shortly, nothing said, and loads once it can', async () => {
+  let n = 0;
+  const h = handedRetries();
+  const s = await otherRefusedBy(null, {codes: KEPT_CODES, keptSchedule: h.keptSchedule,
+    answer: (m) => (m.type === 'load' && m.name === '@countinghouse/ch-pack-other' && (n += 1) <= 2 ? {ok: false, code: 'CONTROL_KEPT_UNKNOWN', message: 'x'} : {ok: true})});
+  try {
+    assert.strictEqual(await addPack({pack: 'other', from: s.r.from}, s.cmd(), s.r.allow), 0);
+    await until(() => loadedOther(s));
+    assert.ok(h.retries.length >= 1 && h.retries.length <= 2, `retried by its own retries: ${h.retries.length}`);
+    assert.ok(!/ch-pack-other[^\n]*not (applied|loaded) in place/.test(s.f.err), s.f.err.slice(-1500));
+    assert.ok(!s.f.err.includes(UNCONFIRMED), 'never the unconfirmed line');
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
+test('a runtime that speaks CONTROL_KEPT_UNKNOWN, answering it every time: after the tries, the not-applied line, once; never the refused or unconfirmed one', async () => {
+  const h = handedRetries();
+  const s = await otherRefusedBy({ok: false, code: 'CONTROL_KEPT_UNKNOWN', message: 'x'}, {codes: KEPT_CODES, keptSchedule: h.keptSchedule});
+  try {
+    assert.strictEqual(await addPack({pack: 'other', from: s.r.from}, s.cmd(), s.r.allow), 0);
+    await until(() => /ch-pack-other[^\n]*: not applied in place \(CONTROL_KEPT_UNKNOWN\)/.test(s.f.err));
+    // (at most four of its own retries before the line -- fewer where another apply's load answered so after one came due)
+    assert.ok(h.retries.length >= 1 && h.retries.length <= 4, `its own retries: ${h.retries.length}`);
+    assert.ok(loadsOf(s, '@countinghouse/ch-pack-other').length >= 5, 'five tries at least');
+    assert.strictEqual((s.f.err.match(/not applied in place \(CONTROL_KEPT_UNKNOWN\)/g) || []).length, 1, s.f.err.slice(-1500));
+    assert.ok(!s.f.err.includes(UNCONFIRMED) && !s.f.err.includes('A restart won\'t load it'), s.f.err.slice(-1500));
+    const run = JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8'));
+    assert.deepStrictEqual(run.loaded, TRIAGE_LOADED, 'not taken as loaded');
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
+// (each retry handed to the test, which runs it when it chooses: what is retried, and when, is counted, never timed)
+test('CONTROL_KEPT_UNKNOWN: other applies meanwhile send the load but use no try; once the tries are used up, read as a busy load is, never retried on its own', async () => {
+  const retries = [];
+  const s = await otherRefusedBy({ok: false, code: 'CONTROL_KEPT_UNKNOWN', message: 'x'}, {codes: KEPT_CODES, keptSchedule: (fn) => { retries.push(fn); return {}; }});
+  const LINE = /not applied in place \(CONTROL_KEPT_UNKNOWN\)/g;
+  const loads = () => loadsOf(s, '@countinghouse/ch-pack-other').length;
+  const refusals = () => s.history().filter((h) => h.module === '@countinghouse/ch-pack-other' && /^CONTROL_KEPT_UNKNOWN/.test(h.problem || '')).length;
+  const edit = (v) => require('../lib/settings').setSetting(layout({COUNTINGHOUSE_HOME: s.home}), 'upgradeCheck', v, {by: 'cli'});
+  try {
+    assert.strictEqual(await addPack({pack: 'other', from: s.r.from}, s.cmd(), s.r.allow), 0);
+    await until(() => retries.length === 1);
+    // (other applies while that retry waits: each sends the load, answered so -- none is a try, none another retry)
+    for (const v of ['weekly', 'daily', 'weekly', 'daily']) {
+      const n = loads();
+      edit(v);
+      await until(() => loads() > n);
+    }
+    // (its own retries, run one by one until the line -- the applies run one at a time, so each retry's answer comes
+    // after those applies' answers. Had they been tries, the line would come before any retry ran; it comes only after
+    // at least three of its own -- four, unless another apply's load was answered just after one came due)
+    let fired = 0;
+    while ((s.f.err.match(LINE) || []).length === 0) {
+      await until(() => retries.length > fired || (s.f.err.match(LINE) || []).length > 0);
+      if ((s.f.err.match(LINE) || []).length > 0) break;
+      retries[fired++]();
+    }
+    assert.ok(fired >= 3 && fired <= 4, `the line after its own retries, none from the other applies: ${fired}`);
+    // (after the tries: an apply's load answered so is recorded, as a busy one's is; no retry of its own is armed)
+    const handed = retries.length;
+    const recorded = refusals();
+    edit('weekly');
+    await until(() => refusals() > recorded);
+    assert.strictEqual(retries.length, handed, 'no retry of its own after the tries');
+    assert.strictEqual((s.f.err.match(LINE) || []).length, 1, s.f.err.slice(-1500));
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
+test('CONTROL_KEPT_UNKNOWN, then busy on its retry: still quiet, retried, and loads', async () => {
+  let n = 0;
+  const answers = [{ok: false, code: 'CONTROL_KEPT_UNKNOWN', message: 'x'}, {ok: false, code: 'CONTROL_BUSY'}];
+  const h = handedRetries();
+  const s = await otherRefusedBy(null, {codes: KEPT_CODES, keptSchedule: h.keptSchedule,
+    answer: (m) => (m.type === 'load' && m.name === '@countinghouse/ch-pack-other' && n < answers.length ? answers[n++] : {ok: true})});
+  try {
+    assert.strictEqual(await addPack({pack: 'other', from: s.r.from}, s.cmd(), s.r.allow), 0);
+    await until(() => loadedOther(s));
+    assert.strictEqual(n, answers.length, 'both answers given before it loaded');
+    assert.ok(!/ch-pack-other[^\n]*not (applied|loaded) in place/.test(s.f.err), s.f.err.slice(-1500));
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
+test('CONTROL_KEPT_UNKNOWN\'s retry ends with start: nothing sent after it ends', async () => {
+  // (the retry handed over and held; run only after start ended: it sends nothing)
+  const retries = [];
+  const s = await otherRefusedBy({ok: false, code: 'CONTROL_KEPT_UNKNOWN', message: 'x'}, {codes: KEPT_CODES, keptSchedule: (fn) => { retries.push(fn); return {}; }});
+  let sent;
+  try {
+    assert.strictEqual(await addPack({pack: 'other', from: s.r.from}, s.cmd(), s.r.allow), 0);
+    await until(() => retries.length >= 1);
+  } finally {
+    s.end();
+    await s.done;
+    sent = loadsOf(s, '@countinghouse/ch-pack-other').length;
+  }
+  for (const fn of retries) fn();
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(loadsOf(s, '@countinghouse/ch-pack-other').length, sent, 'no retry after start ended');
+});
+
+test('a runtime that doesn\'t name CONTROL_KEPT_UNKNOWN among its codes: the code read as any other it doesn\'t speak (unconfirmed), never retried', async () => {
+  const retries = [];
+  const s = await otherRefusedBy({ok: false, code: 'CONTROL_KEPT_UNKNOWN', message: 'x'}, {codes: NEW_CODES.filter((c) => c !== 'CONTROL_KEPT_UNKNOWN'), keptSchedule: (fn) => { retries.push(fn); return {}; }});
+  try {
+    assert.strictEqual(await addPack({pack: 'other', from: s.r.from}, s.cmd(), s.r.allow), 0);
+    await until(() => s.f.err.includes(UNCONFIRMED));
+    assert.strictEqual(retries.length, 0, 'no retry armed');
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
 // (the 8.0.0 pairing: a 1.0 start's runtime, which says no codes and answers
 // CONTROL_FAILED for loaded already, busy and refused alike)
 test('a runtime that says no codes (8.0.0): a load\'s CONTROL_FAILED is the neutral line, never the refused one; loaded already is never taken as loaded', async () => {
@@ -3051,12 +3205,103 @@ test('M1, the real path: a callee whose code changed, held by a unit whose load 
     }
     assert.strictEqual(swaps(), before, 'the swap is not sent again');
     assert.strictEqual(s.f.err.split(line).length - 1, 1, 'said once');
-    // (the reviewer's re-check of #236, N2, accepted: my-a was unloaded for the swap before its callee's load came back
-    // kept -- the kept answer comes only with that load -- so it is not loaded in place again (it takes my-b's new code,
-    // which runs old), said once, until a restart; never a loop)
+    // (my-a, unloaded for the swap before its callee's load came back kept -- the kept answer comes only with that
+    // load -- is loaded again at the closure it ran with, my-b at the old code that runs; never left out until a
+    // restart, never the clash line, and not swapped again while my-c holds my-b's old code)
     const dark = 'my-a not loaded in place: it takes my-b ';
-    assert.ok(!('my-a' in run().loaded), 'my-a not recorded as loaded');
+    assert.ok(!s.f.err.includes(dark), s.f.err.slice(-1500));
+    await until(() => run().loaded['my-a'] != null);
+    const aLoad = s.requests.filter((m) => m.type === 'load' && named(m) === 'my-a').pop();
+    assert.strictEqual(realDir(aLoad.dirs['my-b']), realDir(require('../lib/own-tree').copyDir(b.where, 'my-b', b.tree)), 'my-b at its old code');
+    const aSwaps = () => s.requests.filter((m) => ['load', 'unload'].includes(m.type) && named(m) === 'my-a').length;
+    const aBefore = aSwaps();
+    more['my-f'] = placeOwn(s.home, 'my-f').entry;
+    writeOwnRecord(b.where, {v: 1, modules: {'my-b': b2.entry, 'my-a': a.entry, 'my-c': c.entry, ...more}});
+    await until(() => s.requests.some((m) => m.type === 'load' && named(m) === 'my-f'));
+    assert.strictEqual(aSwaps(), aBefore, 'my-a not swapped again while my-c holds my-b');
+    // (my-c removed: the holder lets go, so my-b and my-a are swapped to my-b's new code)
+    const {['my-c']: gone, ...rest} = {'my-b': b2.entry, 'my-a': a.entry, 'my-c': c.entry, ...more};
+    writeOwnRecord(b.where, {v: 1, modules: rest});
+    await until(() => run().loaded['my-b'] === b2.tree && run().loaded['my-a'] != null
+      && realDir(s.requests.filter((m) => m.type === 'load' && named(m) === 'my-a').pop().dirs['my-b']) === realDir(require('../lib/own-tree').copyDir(b.where, 'my-b', b2.tree)), 10000);
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
+// (my-b's old copy edited while the swap runs: the kept closure is not whole, so my-a gets the clash, said once, and
+// apply doesn't loop on it)
+test('M1, the callee\'s old copy edited during the swap: the caller is the clash, said once, its state restart, no loop', {skip: OWN_SKIP}, async () => {
+  const rt = holdingRuntime({silent: new Set(['my-c'])});
+  let bLoads = 0;
+  let oldCopy = null;
+  const answer = (m) => {
+    if (m.type === 'load' && named(m) === 'my-b' && (bLoads += 1) === 2 && oldCopy != null) {
+      fs.chmodSync(path.join(oldCopy, 'api.json'), 0o644);
+      fs.appendFileSync(path.join(oldCopy, 'api.json'), '// edited\n');
+    }
+    return rt.answer(m);
+  };
+  const s = await running({codes: NEW_CODES, timeoutMs: 300, answer});
+  try {
+    const run = () => JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8'));
+    const b = placeOwn(s.home, 'my-b');
+    const a = placeOwn(s.home, 'my-a', {calls: ['my-b/toolService.run']});
+    const c = placeOwn(s.home, 'my-c', {calls: ['my-b/toolService.run']});
+    writeOwnRecord(b.where, {v: 1, modules: {'my-b': b.entry, 'my-a': a.entry, 'my-c': c.entry}});
+    await until(() => run().ownSeen != null && ['my-a', 'my-b', 'my-c'].every((n) => run().ownSeen[n] != null));
+    oldCopy = require('../lib/own-tree').copyDir(b.where, 'my-b', b.tree);
+    const b2 = placeOwn(s.home, 'my-b', {body: '// edited\n'});
+    writeOwnRecord(b.where, {v: 1, modules: {'my-b': b2.entry, 'my-a': a.entry, 'my-c': c.entry}});
+    const dark = 'my-a not loaded in place: it takes my-b ';
+    await until(() => s.f.err.includes(dark));
+    await until(() => run().ownSeen['my-a'] != null && run().ownSeen['my-a'].state === 'restart');
+    // (no loop: another apply sends no load of my-a, and the line isn't said again)
+    const aLoads = () => s.requests.filter((m) => m.type === 'load' && named(m) === 'my-a').length;
+    const before = aLoads();
+    const d = placeOwn(s.home, 'my-d').entry;
+    writeOwnRecord(b.where, {v: 1, modules: {'my-b': b2.entry, 'my-a': a.entry, 'my-c': c.entry, 'my-d': d}});
+    await until(() => s.requests.some((m) => m.type === 'load' && named(m) === 'my-d'));
+    assert.strictEqual(aLoads(), before, 'no load of my-a at the kept closure');
     assert.strictEqual(s.f.err.split('\n').filter((l) => l.includes(dark)).length, 1, s.f.err.slice(-1500));
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
+// (the caller's load at the kept closure refused once: nothing left guarding it, and a later apply loads it there, its
+// unloaded-for-the-swap record kept while its plan holds)
+test('M1, a caller\'s load at the kept closure refused once: loaded there by a later apply', {skip: OWN_SKIP}, async () => {
+  const rt = holdingRuntime({silent: new Set(['my-c'])});
+  let aLoads = 0;
+  const answer = (m) => {
+    if (m.type === 'load' && named(m) === 'my-a' && (aLoads += 1) === 2) return {ok: false, code: 'CONTROL_FAILED', message: 'not now'};
+    return rt.answer(m);
+  };
+  const s = await running({codes: NEW_CODES, timeoutMs: 300, answer});
+  try {
+    const run = () => JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8'));
+    const b = placeOwn(s.home, 'my-b');
+    const a = placeOwn(s.home, 'my-a', {calls: ['my-b/toolService.run']});
+    const c = placeOwn(s.home, 'my-c', {calls: ['my-b/toolService.run']});
+    writeOwnRecord(b.where, {v: 1, modules: {'my-b': b.entry, 'my-a': a.entry, 'my-c': c.entry}});
+    await until(() => run().ownSeen != null && ['my-a', 'my-b', 'my-c'].every((n) => run().ownSeen[n] != null));
+    const b2 = placeOwn(s.home, 'my-b', {body: '// edited\n'});
+    writeOwnRecord(b.where, {v: 1, modules: {'my-b': b2.entry, 'my-a': a.entry, 'my-c': c.entry}});
+    await until(() => aLoads === 2);
+    // (the refused one: at the kept closure)
+    const keptCopy = realDir(require('../lib/own-tree').copyDir(b.where, 'my-b', b.tree));
+    assert.strictEqual(realDir(s.requests.filter((m) => m.type === 'load' && named(m) === 'my-a')[1].dirs['my-b']), keptCopy);
+    await until(() => s.f.err.includes('my-a not loaded (CONTROL_FAILED)'));
+    assert.ok(!('my-a' in run().loaded), 'not loaded');
+    const d = placeOwn(s.home, 'my-d').entry;
+    writeOwnRecord(b.where, {v: 1, modules: {'my-b': b2.entry, 'my-a': a.entry, 'my-c': c.entry, 'my-d': d}});
+    await until(() => run().loaded['my-a'] != null);
+    const aLoad = s.requests.filter((m) => m.type === 'load' && named(m) === 'my-a').pop();
+    assert.strictEqual(realDir(aLoad.dirs['my-b']), realDir(require('../lib/own-tree').copyDir(b.where, 'my-b', b.tree)), 'at the kept closure');
+    assert.ok(!s.f.err.includes('my-a not loaded in place: it takes my-b '), s.f.err.slice(-1500));
   } finally {
     s.end();
     await s.done;

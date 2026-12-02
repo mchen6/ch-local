@@ -159,7 +159,8 @@ test('only bin/ch-local.js builds an io that claims a terminal, and only from th
   // (every shipped directory: package.json's files, bin/, lib/ and clients/)
   const shipped = (d) => fs.readdirSync(path.join(ROOT, d), {recursive: true}).filter((f) => String(f).endsWith('.js')).map((f) => path.join(ROOT, d, String(f)));
   const files = [...shipped('bin'), ...shipped('lib'), ...shipped('clients')];
-  assert.deepStrictEqual(require('../package.json').files, ['bin/', 'lib/', 'clients/'], 'the pin covers what is shipped');
+  // (locales/ is language data, no code: test/locale.test.js holds it to that)
+  assert.deepStrictEqual(require('../package.json').files, ['bin/', 'lib/', 'clients/', 'locales/'], 'the pin covers what is shipped');
   const claims = [];
   for (const file of files) {
     for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
@@ -167,21 +168,22 @@ test('only bin/ch-local.js builds an io that claims a terminal, and only from th
       // (an object's key -- at a line's start, or after { or , -- whose
       // value is anything but false: an io that says it has no terminal
       // only adds a refusal)
-      for (const m of line.matchAll(/(?:^|[{,])\s*(interactive|stdoutTTY|stdinIsTTY|terminal)\s*:\s*([^,}\n]+)/g)) {
+      for (const m of line.matchAll(/(?:^|[{,])\s*(interactive|stdoutTTY|stderrTTY|stdinIsTTY|terminal)\s*:\s*([^,}\n]+)/g)) {
         if (m[2].trim() !== 'false') claims.push(`${path.relative(ROOT, file).split(path.sep).join('/')}: ${m[1]}: ${m[2].trim()}`);
       }
       // (an assignment, or a shorthand key, claims one too)
-      for (const m of line.matchAll(/\.(interactive|stdoutTTY|stdinIsTTY|terminal)\s*=(?!=)\s*([^;\n]+)/g)) claims.push(`${path.relative(ROOT, file).split(path.sep).join('/')}: ${m[1]} = ${m[2].trim()}`);
-      for (const m of line.matchAll(/[{,]\s*(interactive|stdoutTTY|stdinIsTTY)\s*[,}]/g)) claims.push(`${path.relative(ROOT, file).split(path.sep).join('/')}: ${m[1]} (shorthand)`);
+      for (const m of line.matchAll(/\.(interactive|stdoutTTY|stderrTTY|stdinIsTTY|terminal)\s*=(?!=)\s*([^;\n]+)/g)) claims.push(`${path.relative(ROOT, file).split(path.sep).join('/')}: ${m[1]} = ${m[2].trim()}`);
+      for (const m of line.matchAll(/[{,]\s*(interactive|stdoutTTY|stderrTTY|stdinIsTTY)\s*[,}]/g)) claims.push(`${path.relative(ROOT, file).split(path.sep).join('/')}: ${m[1]} (shorthand)`);
       // (and a getter: bin/ch-local.js reads the real ones only when asked,
       // so `session` never opens a stdio pipe before the shim runs: #120)
-      for (const m of line.matchAll(/\bget\s+(interactive|stdoutTTY|stdinIsTTY|terminal)\s*\(\)\s*\{\s*return\s+([^;}]+?)\s*;?\s*\}/g)) {
+      for (const m of line.matchAll(/\bget\s+(interactive|stdoutTTY|stderrTTY|stdinIsTTY|terminal)\s*\(\)\s*\{\s*return\s+([^;}]+?)\s*;?\s*\}/g)) {
         if (m[2].trim() !== 'false') claims.push(`${path.relative(ROOT, file).split(path.sep).join('/')}: ${m[1]}: ${m[2].trim()}`);
       }
     }
   }
   assert.deepStrictEqual(claims.sort(), [
     'bin/ch-local.js: interactive: Boolean(process.stdin.isTTY)',
+    'bin/ch-local.js: stderrTTY: Boolean(process.stderr.isTTY)',
     'bin/ch-local.js: stdinIsTTY: Boolean(process.stdin.isTTY)',
     'bin/ch-local.js: stdoutTTY: Boolean(process.stdout.isTTY)',
     'bin/ch-local.js: terminal: Boolean(process.stdin.isTTY && process.stderr.isTTY)'

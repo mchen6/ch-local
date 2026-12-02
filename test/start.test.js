@@ -238,7 +238,7 @@ test('start removes its run directory when it fails after creating it', async ()
   assert.deepStrictEqual(fs.readdirSync(path.join(home, 'run')), []);
 });
 
-// English-only product rule: ch-local has no language to choose
+// The old option: --locale is no option of start (the language is the `language` setting, test/locale.test.js)
 test('locale is no option of start: refused by name, nothing started; a stored one is ignored and never passed', async () => {
   const home = installedHome();
   for (const passThrough of [['--locale', 'en-US'], ['--locale=en-US']]) {
@@ -1084,8 +1084,8 @@ test('start --home names the home, over COUNTINGHOUSE_HOME; --own-runtime is tak
   const f = io(other);   // COUNTINGHOUSE_HOME names another home
   assert.strictEqual(await main(['start', '--stdio', '--own-runtime', '--home', home, '--moduleSandbox', 'audit'], f), 0, f.err);
   const {args} = f.spawned[0];
-  // --home is taken by its real path (macOS: /var is a link to /private/var)
-  assert.strictEqual(valueOf(args, '--storePath'), path.join(fs.realpathSync(home), 'store'), 'the --home given, not COUNTINGHOUSE_HOME');
+  // --home is taken by the kernel's real path (macOS: /var is a link to /private/var; Windows: a short name spelled long)
+  assert.strictEqual(valueOf(args, '--storePath'), path.join(fs.realpathSync.native(home), 'store'), 'the --home given, not COUNTINGHOUSE_HOME');
   assert.ok(!args.includes('--own-runtime') && !args.includes('--home'), 'neither reaches the runtime');
   assert.strictEqual(valueOf(args, '--moduleSandbox'), 'audit', 'the pass-through still does');
 });
@@ -1258,11 +1258,16 @@ test('start in session mode sends the daemon\'s restore first, passes the table\
   };
   const told = [];
   let request = null;
+  const progress = [];
   const table = {type: 'restore', sessions: [], declines: []};
-  start({passThrough: [], session: {socket: path.join(home, 'run', 'daemon', 'sessions.sock'), home, restore: () => table, onTold: (m) => told.push(m), onControl: (fn) => { request = fn; }}}, f);
+  start({passThrough: [], session: {socket: path.join(home, 'run', 'daemon', 'sessions.sock'), home, restore: () => table, onTold: (m) => told.push(m), onControl: (fn) => { request = fn; }, onProgress: (w) => progress.push(w)}}, f);
   for (let i = 0; i < 100 && deliver == null; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.deepStrictEqual(progress, [], 'nothing before the runtime says it is ready');
   deliver({type: 'ready'});
   for (let i = 0; i < 100 && sent.length === 0; i++) await new Promise((r) => setTimeout(r, 10));
+  // (its progress, for the daemon's wait past its plain bound: its control channel up, then its table taken -- Matt, 12-01)
+  for (let i = 0; i < 100 && progress.length < 2; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.deepStrictEqual(progress, ['control', 'table']);
   assert.strictEqual(sent[0].type, 'restore', 'the restore is the first request');
   assert.deepStrictEqual(Object.assign({}, sent[0], {id: undefined}), Object.assign({}, table, {id: undefined}));
   for (const m of [{type: 'session-resume', session: 'a'.repeat(32), hash: 'f'.repeat(64)}, {type: 'session-state', session: 'a'.repeat(32), state: {}}, {type: 'session-gone', session: 'a'.repeat(32)}, {type: 'decline', kind: 'pack', at: 1}, {type: 'idle'}, {type: 'busy'}]) deliver(m);
@@ -1477,4 +1482,23 @@ test('start gives the runtime the setting extraCaCerts as its private copy, neve
   assert.strictEqual(await start({passThrough: []}, g), 1);
   assert.match(g.err, /extra certificate authorities \(the setting extraCaCerts\) can't be given to the runtime or npm: their private copy .*extra-ca\.pem can't be written/);
   assert.strictEqual(g.spawned.length, 0, 'no runtime started without the trust the setting asks for');
+});
+
+// 2b: a key stored before endpoints were bound is narrowed, once, to the endpoint its module declares now: the store
+// records it (a tightening, never asked) and history says so, which status shows; a key bound already is left alone
+test('start narrows an old key to the tools its module declares, once: recorded in the store and in history', async () => {
+  const tools = ['actions_list', 'list_commits'];
+  const home = installedHome({remotes: [{...GITHUB, headers: {'X-MCP-Readonly': 'true'}, tools}]});
+  const f = io(home);
+  assert.strictEqual(await start({passThrough: []}, f), 0, f.err);
+  const b = credentialStore.readStore(home).modules.get(ACCESS).get(VAR);
+  assert.deepStrictEqual(b.endpoint, {url: 'https://api.githubcopilot.com/mcp/', headers: {'X-MCP-Readonly': 'true'}, tools});
+  const narrowed = () => fs.readFileSync(path.join(home, 'history.jsonl'), 'utf8').split('\n').filter((l) => l !== '' && JSON.parse(l).change === 'key narrowed');
+  assert.strictEqual(narrowed().length, 1);
+  assert.deepStrictEqual((({module, variable, origin, tools: t}) => ({module, variable, origin, tools: t}))(JSON.parse(narrowed()[0])), {module: ACCESS, variable: VAR, origin: GH_ORIGIN, tools});
+  assert.deepStrictEqual(f.spawned[0].remoteCredentials.modules[ACCESS][GH_ORIGIN][VAR], {slot: 'COUNTINGHOUSE_CREDENTIAL_1', url: 'https://api.githubcopilot.com/mcp/', headers: {'X-MCP-Readonly': 'true'}, tools});
+  // (the next start: bound already, nothing narrowed again)
+  const g = io(home);
+  assert.strictEqual(await start({passThrough: []}, g), 0, g.err);
+  assert.strictEqual(narrowed().length, 1);
 });

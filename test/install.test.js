@@ -479,12 +479,26 @@ test('--from with this platform\'s shim in the folder: placed by its pinned sha5
   fs.chmodSync(path.join(h, 'run'), 0o700);
   fs.chmodSync(runDir, 0o700);
   fs.writeFileSync(path.join(runDir, 'failed.json'), JSON.stringify({v: 1, at: Date.now(), exit: 1, signal: null, reason: 'restarts-exhausted'}), {mode: 0o600});
-  if (process.platform !== 'win32') assert.match(await statusOf(), /^the shared runtime: gave up \(it failed 5 times in 10 minutes\); the sessions run their own runtimes for now$/m);
+  // (and the way back, business's words: restart starts it again, or a new session does once the record is 2 minutes old)
+  if (process.platform !== 'win32') assert.match(await statusOf(), /^the shared runtime: gave up \(it failed 5 times in 10 minutes\); the sessions run their own runtimes for now: `[^`]+ restart` starts it again, or a new session does after 2 minutes$/m);
   // (one a session would ignore -- stale -- is no "gave up", as the shim
   // reads it: the medium on the closing pass, 1)
   fs.writeFileSync(path.join(runDir, 'failed.json'), JSON.stringify({v: 1, at: Date.now() - 600001, exit: 1, signal: null, reason: 'restarts-exhausted'}), {mode: 0o600});
   assert.match(await statusOf(), /^the shared runtime: not running; the next session starts it$/m);
   fs.rmSync(path.join(runDir, 'failed.json'));
+  // (a start past its plain bound and still making progress: starting.json, fresh and its daemon alive -- said with
+  // when, in business's words; stale, or its daemon gone, is no start)
+  const starting = path.join(runDir, 'starting.json');
+  const put = (o) => { fs.writeFileSync(starting, JSON.stringify({v: 1, pid: process.pid, at: Date.now() - 25000, until: Date.now() + 30000, ...o}), {mode: 0o600}); };
+  // (alive: this test's own process only)
+  const statusAlive = async() => { const o = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: h}}), {alive: (pid) => pid === process.pid}); await require('../lib/packs-command').status({}, o); return o.out; };
+  put({});
+  assert.match(await statusAlive(), /^the shared runtime: starting \(since [^;]+; slower than usual\)$/m);
+  put({until: Date.now() - 1});
+  assert.match(await statusAlive(), /^the shared runtime: not running; the next session starts it$/m);
+  put({pid: process.pid + 1000000});
+  assert.match(await statusAlive(), /^the shared runtime: not running; the next session starts it$/m);
+  fs.rmSync(starting);
   const d = require('../lib/daemon');
   const realServing = d.daemonServing;
   try {

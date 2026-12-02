@@ -455,6 +455,12 @@ test('status says the last automatic upgrade check\'s outcome, as it was told, w
     assert.ok(io.out.includes(`\nthe last automatic upgrade notice (${when}): upgraded ch-local 0.1.0 -> 0.1.1; rollback undoes it?\n`), `${TZ}: ${io.out}`);
   }
   assert.match(fs.readFileSync(path.join(s.home, 'history.jsonl'), 'utf8'), /"at":"2026-11-21T10:00:00\.000Z"/, 'history stays UTC');
+  // (a notice's own quotes and backticks -- the command it names -- are shown as written; only what can move the
+  // cursor or hide a line is cleaned)
+  appendHistory(where, {by: 'auto-upgrade', change: 'upgrade check', notice: 'automatic upgrades paused: run `npx @countinghouse/ch-local upgrade --resume` "now" $HOME 100% ok!\u001b[2K'}, {now: Date.parse('2026-11-22T10:00:00Z')});
+  const q = s.io({TZ: 'UTC'});
+  assert.strictEqual(await status({}, q), 0, q.err);
+  assert.ok(q.out.includes('\nthe last automatic upgrade notice (2026-11-22T10:00:00+00:00): automatic upgrades paused: run `npx @countinghouse/ch-local upgrade --resume` "now" $HOME 100% ok!?[2K\n'), q.out);
 });
 
 test('status with nothing installed, as Windows prints it: the npx line names a non-default home in words', async () => {
@@ -462,4 +468,25 @@ test('status with nothing installed, as Windows prints it: the npx line names a 
   const io = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: h}}), {platform: 'win32'});
   assert.strictEqual(await status({}, io), 1);
   assert.match(io.out, new RegExp(`nothing is installed; run \`npx @countinghouse/ch-local install --pack <name>\` \\(with COUNTINGHOUSE_HOME set to "${h.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')}"\\)`));
+});
+
+// 2b: a key narrowed at a start to the tools its module declares is said, with when (business's words), while the
+// binding is still that one
+test('status says a key narrowed to the tools its module declares, with when, while it is still bound so', async () => {
+  const {appendHistory} = require('../lib/history');
+  const s = await installed();
+  const where = layout({COUNTINGHOUSE_HOME: s.home});
+  const ACCESS = '@countinghouse/ch-access-github';
+  const GH = 'https://api.githubcopilot.com';
+  const tools = ['actions_list', 'get_job_logs', 'list_commits'];
+  const bindWith = (endpoint) => require('../lib/credential-store').bind(s.home, ACCESS, 'GITHUB_TOKEN', {origin: GH, source: 'stored', value: 'test-stored-value-1', ...(endpoint != null ? {endpoint} : {})}, {held: require('./store-helpers').FIXTURE_HELD});
+  bindWith({url: `${GH}/mcp/`, headers: {}, tools});
+  appendHistory(where, {change: 'key narrowed', module: ACCESS, variable: 'GITHUB_TOKEN', origin: GH, tools}, {now: Date.parse('2026-11-21T10:00:00Z')});
+  const said = async () => { const io = s.io({TZ: 'UTC'}); assert.strictEqual(await status({}, io), 0, io.err); return io.out; };
+  assert.ok((await said()).includes(`\nch-access-github's key (GITHUB_TOKEN for ${GH}) is now used only for the tools it declares: actions_list, get_job_logs and list_commits (narrowed 2026-11-21T10:00:00+00:00)\n`));
+  // (added again since, for other tools, or with no endpoint: not said)
+  bindWith({url: `${GH}/mcp/`, headers: {}, tools: ['actions_list']});
+  assert.doesNotMatch(await said(), /is now used only for the tools/);
+  bindWith(null);
+  assert.doesNotMatch(await said(), /is now used only for the tools/);
 });

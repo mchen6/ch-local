@@ -167,6 +167,12 @@ pub fn unreachable_with(id: &[u8], reason: &str, status: &Option<String>) -> Vec
     )
 }
 
+/// The shared runtime's start still making progress when this session's wait came to its ceiling: said in business's
+/// words, alone, never wrapped in "could not reach" (still retried, never a runtime of the session's own).
+pub fn still_starting(id: &[u8]) -> Vec<u8> {
+    error(id, -32603, crate::attach::STILL_STARTING)
+}
+
 /// A request past the in-flight table's bound: answered by the shim, never
 /// forwarded.
 pub fn too_many(id: &[u8]) -> Vec<u8> {
@@ -261,5 +267,13 @@ mod tests {
         let answer: serde_json::Value = serde_json::from_slice(&different_releases(b"7", &None, &None)).unwrap();
         assert_eq!((answer["id"].as_i64(), answer["error"]["code"].as_i64()), (Some(7), Some(-32603)));
         assert_eq!(answer["error"]["message"].as_str(), Some(different_releases_line(&None, &None).as_str()));
+    }
+
+    /// The start-timeout fix's (a): the waiting session's ceiling, in business's words, alone
+    #[test]
+    fn a_start_still_making_progress_is_said_in_business_words_alone() {
+        let v: serde_json::Value = serde_json::from_slice(&still_starting(b"7")).unwrap();
+        assert_eq!(v["error"]["code"], -32603);
+        assert_eq!(v["error"]["message"], "the shared runtime is still starting (the machine may be busy); try again");
     }
 }
