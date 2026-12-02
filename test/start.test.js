@@ -1258,11 +1258,16 @@ test('start in session mode sends the daemon\'s restore first, passes the table\
   };
   const told = [];
   let request = null;
+  const progress = [];
   const table = {type: 'restore', sessions: [], declines: []};
-  start({passThrough: [], session: {socket: path.join(home, 'run', 'daemon', 'sessions.sock'), home, restore: () => table, onTold: (m) => told.push(m), onControl: (fn) => { request = fn; }}}, f);
+  start({passThrough: [], session: {socket: path.join(home, 'run', 'daemon', 'sessions.sock'), home, restore: () => table, onTold: (m) => told.push(m), onControl: (fn) => { request = fn; }, onProgress: (w) => progress.push(w)}}, f);
   for (let i = 0; i < 100 && deliver == null; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.deepStrictEqual(progress, [], 'nothing before the runtime says it is ready');
   deliver({type: 'ready'});
   for (let i = 0; i < 100 && sent.length === 0; i++) await new Promise((r) => setTimeout(r, 10));
+  // (its progress, for the daemon's wait past its plain bound: its control channel up, then its table taken -- Matt, 12-01)
+  for (let i = 0; i < 100 && progress.length < 2; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.deepStrictEqual(progress, ['control', 'table']);
   assert.strictEqual(sent[0].type, 'restore', 'the restore is the first request');
   assert.deepStrictEqual(Object.assign({}, sent[0], {id: undefined}), Object.assign({}, table, {id: undefined}));
   for (const m of [{type: 'session-resume', session: 'a'.repeat(32), hash: 'f'.repeat(64)}, {type: 'session-state', session: 'a'.repeat(32), state: {}}, {type: 'session-gone', session: 'a'.repeat(32)}, {type: 'decline', kind: 'pack', at: 1}, {type: 'idle'}, {type: 'busy'}]) deliver(m);
@@ -1366,6 +1371,23 @@ test('a runtime of its own gets an allowlisted environment: no client credential
   // extra certificate authorities come from the setting extraCaCerts only -- test/extra-ca.test.js)
   assert.deepStrictEqual(Object.keys(env).sort(), ['COUNTINGHOUSE_ACCEPTANCE', 'COUNTINGHOUSE_CREDENTIAL_1', 'HOME', 'LANG', 'LC_ALL', 'PATH', 'TMPDIR', 'TZ']);
   assert.ok(!Object.values(env).some((v) => /^client-/.test(v)));
+});
+
+// (the runtime is a child, given its environment from an allowlist and the setting's trust (lib/extra-ca.js childEnv):
+// no variable Node reads at launch reaches it from start's own environment, a client's own runtime or a shared one)
+test('the runtime child gets no TLS-trust variable of start\'s own environment, own runtime or shared', async () => {
+  for (const shared of [false, true]) {
+    const home = installedHome();
+    const f = io(home, {env: {PATH: process.env.PATH, NODE_EXTRA_CA_CERTS: '/client/ca.pem', NODE_USE_SYSTEM_CA: '1', NODE_OPTIONS: '--use-openssl-ca',
+      NODE_TLS_REJECT_UNAUTHORIZED: '0', SSL_CERT_FILE: '/client/c.pem'}});
+    if (shared) await start({passThrough: [], session: {socket: path.join(home, 'run', 'daemon', 'sessions.sock'), home}}, ghLoggedIn(f));
+    else await start({passThrough: []}, f);
+    assert.strictEqual(f.spawned.length, 1, `${shared ? 'shared' : 'own'}: ${f.err}`);
+    const {env} = f.spawned[0];
+    for (const name of ['NODE_EXTRA_CA_CERTS', 'NODE_USE_SYSTEM_CA', 'NODE_OPTIONS', 'NODE_TLS_REJECT_UNAUTHORIZED', 'SSL_CERT_FILE']) {
+      assert.ok(!(name in env) && !(name.toLowerCase() in env), `${shared ? 'shared' : 'own'}: ${name}`);
+    }
+  }
 });
 
 // the Reviewer's high review of L5a, 6: the "sends" line only for what loads

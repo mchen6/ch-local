@@ -32,6 +32,7 @@ pub mod reader;
 pub mod records;
 pub mod relay;
 pub mod secret;
+pub mod starting;
 pub mod trust;
 #[cfg(unix)]
 #[allow(unsafe_code)]

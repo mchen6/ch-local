@@ -63,6 +63,13 @@ function parse(argv, {flags = [], values = []}) {
   return out;
 }
 
+// The commands that make TLS calls in their own process (through io.fetch, the one seam: test/fetch-seam.test.js):
+// install (the release, the shim) and upgrade (the check, the release, the shim; --apply-auto, start's background
+// check, is this command in a child). Only these take the full TLS-trust start (lib/extra-ca.js applyAtStart: a
+// restart, a rebuilt store or a refusal for a variable Node read at launch, then the setting's trust); every other
+// command drops the variables and nothing more (dropAtStart), and its io.fetch refuses to run (main). The runtime and
+// npm are children, given the setting's trust at each spawn (childEnv).
+const FETCHES = new Set(['install', 'upgrade']);
 // argv -> {command, ...its arguments} | null (a usage error). The command
 // line's syntax alone, the one place it is decided: main dispatches on what
 // this returns, and the hints' pin (test/command-line.test.js) parses every
@@ -175,6 +182,11 @@ function snippetCommand(client, io) {
 }
 
 async function main(argv, io) {
+  // (a command outside FETCHES never makes a TLS call: its store may be one the environment shaped at launch)
+  if (argv.length > 0 && !FETCHES.has(argv[0])) {
+    const command = String(argv[0]).replace(/[^a-z-]/g, '').slice(0, 40) || 'this';
+    io.fetch = async () => { throw new Error(`the ${command} command makes no TLS call of its own; this one was refused (a bug)`); };
+  }
   if (!check(io.version).ok) {
     io.stderr.write(`ch-local: needs Node 22.16 or later; this is ${io.version}\n`);
     await offerNode(io);
@@ -232,7 +244,8 @@ async function main(argv, io) {
     if (command === 'remove-module') return await require('../lib/own-command').removeModule({name: p.name}, io);
     if (command === 'rollback') return await require('../lib/rollback').rollback({}, io);
     if (command === 'status') return await require('../lib/packs-command').status({}, io);
-    if (command === 'restart') return await require('../lib/restart-command').restart({}, io);
+    // (with no shared runtime running, restart starts one, as a session would: Matt, 12-01)
+    if (command === 'restart') return await require('../lib/restart-command').restart({}, Object.assign(io, {spawnDaemon: (args, {handoff}) => require('../lib/handoff-io').spawnDaemon(args[2], args, {handoff, env: process.env})}));
     if (command === 'add') return await require('../lib/clients').add(p.client, io);
     if (command === 'credentials') return await require('../lib/credentials-command').credentials({action: p.action, name: p.name, to: p.to}, io);
     if (command === 'uninstall') return await require('../lib/uninstall').uninstall({keepData: p.keepData}, io);
@@ -506,34 +519,27 @@ function startHome(v) {
   return {home, problem: null};
 }
 
-// The home whose setting decides this process's own TLS trust: the command's own --home (daemon, session, conditions,
-// start), else the environment's home rule; null when that is no home (no trust added; the command itself then refuses
-// it) -- the Reviewer's ruling on #260's round: trust follows the home the command acts on
-
+// The home whose setting decides a fetching command's own TLS trust (only FETCHES take it): the command's own --home
+// where its syntax has one, else the environment's home rule; null when that is no home (no trust added; the command
+// itself then refuses it) -- trust follows the home the command acts on
 function trustWhere(argv, env) {
   const {layout, isFullPath} = require('../lib/home');
   let home;
-  if (argv[0] === 'start') {
-    // (start's own reading of its options: a --home among the runtime's pass-through flags is the runtime's, never this)
-    // (no start at all without --stdio, as parseCommand reads it: no trust added)
-    const o = argv[1] === '--stdio' ? startOptions(argv.slice(1)) : {problem: 'not a start'};
-    home = o.problem != null ? null : o.home;
-  } else {
-    const c = parseCommand(argv);
-    if (c != null && Object.prototype.hasOwnProperty.call(c, 'home') && c.home !== undefined) home = c.home;
-    else if (argv.includes('--home')) home = null;
-  }
+  const c = parseCommand(argv);
+  if (c != null && Object.prototype.hasOwnProperty.call(c, 'home') && c.home !== undefined) home = c.home;
+  else if (argv.includes('--home')) home = null;
   if (home === null || (home !== undefined && (typeof home !== 'string' || !isFullPath(home)))) return null;
   try { return layout(home !== undefined ? {...env, COUNTINGHOUSE_HOME: home} : env); } catch (err) { return null; }
 }
 
 function run() {
   // TLS trust from the setting extraCaCerts only, never this process's inherited environment (a client's or a
-  // terminal's): first, before any command and any TLS use (lib/extra-ca.js; 1.1). A variable
-  // Node read at launch: on POSIX this process becomes itself again without it (the same pid and stdio); on Windows,
-  // where Node can't rebuild its store, ch-local refuses to run.
+  // terminal's): first, before any command and any TLS use (lib/extra-ca.js; 1.1). Every command drops the variables;
+  // a fetching one (FETCHES) also takes the setting's trust, and for a variable Node read at launch, on POSIX it
+  // becomes itself again without it (the same pid and stdio), and on Windows, where Node can't rebuild its store, it
+  // refuses to run. Any other command makes no TLS call of its own, so it neither restarts nor refuses.
   const ca = require('../lib/extra-ca');
-  const extraCa = ca.applyAtStart(trustWhere(process.argv.slice(2), process.env));
+  const extraCa = FETCHES.has(process.argv[2]) ? ca.applyAtStart(trustWhere(process.argv.slice(2), process.env)) : ca.dropAtStart();
   if (extraCa.action === 'restart') {
     try {
       process.execve(process.execPath, [process.execPath, ...process.execArgv, ...process.argv.slice(1)], process.env);
@@ -557,4 +563,4 @@ function run() {
 
 if (require.main === module) run();
 
-module.exports = {main, run, parseCommand, realIo, trustWhere, startOptions};
+module.exports = {main, run, parseCommand, realIo, trustWhere, startOptions, FETCHES};

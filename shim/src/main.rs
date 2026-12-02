@@ -59,7 +59,18 @@ fn main() -> ExitCode {
     }
     let client_env = std::env::vars_os().collect();
     let relay = Relay::new(
-        Setup { home: home.clone(), rest: Vec::new(), client_env, parent, timing: Default::default() },
+        Setup {
+            home: home.clone(),
+            rest: Vec::new(),
+            client_env,
+            parent,
+            // (the starting wait inside the client's own connect limit: its MCP_TIMEOUT, which reaches the servers it
+            // starts)
+            timing: relay::Timing {
+                starting_cap: ch_shim::attach::starting_cap(std::env::var_os("MCP_TIMEOUT").as_deref()),
+                ..Default::default()
+            },
+        },
         Out::stdout(),
     );
     let children = relay.children();
