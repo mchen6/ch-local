@@ -1,11 +1,11 @@
 'use strict';
+require('./tmp-dirs');
 // `ch-local session` run from outside the home -- npx, as the MCP Registry's listing starts it, or a checkout -- hands
 // over to the home's own launcher, <home>/bin/ch-local.js, as the Claude Code plugin's launcher does: the same checks
 // first (one rule, clients/claude-code/bin/launch.js's), stdio inherited, the exit code and a stop passed through, its
 // arguments `session --home <the home>`. The home decides from there, even when it is an older release than the copy
 // that started (the home is the truth). No home: today's line, nothing handed over; a home that fails a check, or one
 // without its launcher: refused with the plugin launcher's words, never a run of this copy as if it were the home.
-require('./tmp-dirs');
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -53,6 +53,13 @@ function run(file, args, env, input = null) {
   return {child, done};
 }
 const realOf = (p) => fs.realpathSync.native(p);
+// what the launcher was given: `session --home <a path to this home>` (the home as lib/home.js names it: on POSIX the
+// path as given, on Windows the kernel's -- compared here as the same real folder)
+const handedHome = (seen, h) => {
+  assert.deepStrictEqual(seen.argv.slice(0, 2), ['session', '--home']);
+  assert.strictEqual(seen.argv.length, 3);
+  assert.strictEqual(realOf(seen.argv[2]), realOf(h.home));
+};
 const cleanup = (h) => fs.rmSync(h.base, {recursive: true, force: true});
 const bounded = (p, ms = 20000) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error(`no exit within ${ms} ms`)), ms))]);
 
@@ -67,7 +74,7 @@ test('session from outside the home hands over to the home\'s launcher, an older
     const seen = h.seen();
     assert.ok(seen != null, `the home's launcher ran: ${r.err}`);
     assert.strictEqual(seen.release, '0.0.1-older', 'the home decides, older than this copy');
-    assert.deepStrictEqual(seen.argv, ['session', '--home', realOf(h.home)]);
+    handedHome(seen, h);
     // (POSIX: it became the launcher, the same process; elsewhere its child)
     if (POSIX && typeof process.execve === 'function') assert.strictEqual(seen.pid, child.pid);
     else assert.strictEqual(seen.ppid, child.pid);
@@ -81,7 +88,7 @@ test('session --home <home> from outside it hands over the same', async() => {
     child.stdin.write('exit\n');
     const r = await bounded(done);
     assert.strictEqual(r.code, 7, r.err);
-    assert.deepStrictEqual(h.seen().argv, ['session', '--home', realOf(h.home)]);
+    handedHome(h.seen(), h);
   } finally { cleanup(h); }
 });
 
@@ -145,37 +152,34 @@ test('a home that fails a check, or one without its launcher: refused in the plu
   } finally { cleanup(open); cleanup(bare); }
 });
 
-test('a hand-over marker the client set (not this process\'s own pid, nor its parent\'s) is not believed: handed over all the same', async() => {
-  const h = homeWith();
-  try {
-    const {child, done} = run(BIN, ['session'], {COUNTINGHOUSE_HOME: h.home, CH_LOCAL_HANDED_TO_HOME: '1'});
-    child.stdin.write('exit\n');
-    const r = await bounded(done);
-    assert.strictEqual(r.code, 7, r.err);
-    assert.deepStrictEqual(h.seen().argv, ['session', '--home', realOf(h.home)]);
-  } finally { cleanup(h); }
+test('a marker not in runHome\'s own form, or naming another process, is not believed: handed over all the same', async() => {
+  for (const value of ['1', String(process.pid), 'exec:1', 'spawn:1', `exec:${process.pid}`]) {
+    const h = homeWith();
+    try {
+      const {child, done} = run(BIN, ['session'], {COUNTINGHOUSE_HOME: h.home, CH_LOCAL_HANDED_TO_HOME: value});
+      child.stdin.write('exit\n');
+      const r = await bounded(done);
+      assert.strictEqual(r.code, 7, `${value}: ${r.err}`);
+      handedHome(h.seen(), h);
+    } finally { cleanup(h); }
+  }
 });
 
 test('a home whose launcher runs this same code takes the session once: never handed on again, no loop', async() => {
   const h = homeWith({launcher: false});
   try {
     // (the home's launcher re-enters bin/ch-local.js: the guard -- as each platform hands over -- stops a second hand-over)
-    fs.writeFileSync(path.join(h.home, 'bin', 'ch-local.js'), `require(${JSON.stringify(BIN)}).run();\n`, {mode: 0o600});
+    fs.writeFileSync(path.join(h.home, 'bin', 'ch-local.js'), [
+      `require('node:fs').appendFileSync(require('node:path').join(__dirname, '..', 'hops'), JSON.stringify(process.argv.slice(2)) + '\\n');`,
+      `require(${JSON.stringify(BIN)}).run();`, ''].join('\n'), {mode: 0o600});
     const r = await bounded(run(BIN, ['session'], {COUNTINGHOUSE_HOME: h.home}, '').done);
+    // (handed over exactly once: the home's launcher ran, one time)
+    const hops = fs.readFileSync(path.join(h.home, 'hops'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.strictEqual(hops.length, 1, JSON.stringify(hops));
+    assert.deepStrictEqual(hops[0].slice(0, 2), ['session', '--home']);
     // (today's session in the home: no pack is installed there, said; never a "launcher" line, never a loop)
     assert.doesNotMatch(r.err, /the launcher is not installed/);
     assert.match(r.err, /no pack is installed|install/, r.err);
-  } finally { cleanup(h); }
-});
-
-test('POSIX: a direct parent naming itself as the hand-over is not believed (a hand-over there is an execve)', {skip: !POSIX && 'POSIX hands over by execve'}, async() => {
-  const h = homeWith();
-  try {
-    const {child, done} = run(BIN, ['session'], {COUNTINGHOUSE_HOME: h.home, CH_LOCAL_HANDED_TO_HOME: String(process.pid)});
-    child.stdin.write('exit\n');
-    const r = await bounded(done);
-    assert.strictEqual(r.code, 7, r.err);
-    assert.ok(h.seen() != null, 'handed over all the same');
   } finally { cleanup(h); }
 });
 
@@ -186,4 +190,35 @@ test('a home without its launcher is told the install command for that home, its
     assert.strictEqual(r.code, 1, r.err);
     assert.match(r.err, /the launcher is not installed at .*; install it with: .*COUNTINGHOUSE_HOME.*install --pack ci-failure-triage/);
   } finally { cleanup(bare); }
+});
+
+test('--home A with COUNTINGHOUSE_HOME naming another home B: handed to A, B untouched', async() => {
+  const a = homeWith();
+  const b = homeWith();
+  try {
+    const {child, done} = run(BIN, ['session', '--home', a.home], {COUNTINGHOUSE_HOME: b.home});
+    child.stdin.write('exit\n');
+    const r = await bounded(done);
+    assert.strictEqual(r.code, 7, r.err);
+    handedHome(a.seen(), a);
+    assert.strictEqual(b.seen(), null, 'B\'s launcher never ran');
+  } finally { cleanup(a); cleanup(b); }
+});
+
+test('a home whose launcher is a link is refused before anything of it runs, exit 2', {skip: !POSIX && 'links need a privilege on Windows'}, async() => {
+  const h = homeWith({launcher: false});
+  const other = homeWith();
+  try {
+    fs.symlinkSync(path.join(other.home, 'bin', 'ch-local.js'), path.join(h.home, 'bin', 'ch-local.js'));
+    const r = await bounded(run(BIN, ['session'], {COUNTINGHOUSE_HOME: h.home}, '').done);
+    assert.strictEqual(r.code, 2, r.err);
+    assert.match(r.err, /is a link, so another user could change what runs from it/);
+    assert.strictEqual(other.seen(), null, 'the linked file never ran');
+    // (a dangling one too)
+    fs.rmSync(path.join(h.home, 'bin', 'ch-local.js'));
+    fs.symlinkSync(path.join(h.base, 'nowhere.js'), path.join(h.home, 'bin', 'ch-local.js'));
+    const d = await bounded(run(BIN, ['session'], {COUNTINGHOUSE_HOME: h.home}, '').done);
+    assert.strictEqual(d.code, 2, d.err);
+    assert.match(d.err, /is a link/);
+  } finally { cleanup(h); cleanup(other); }
 });

@@ -266,7 +266,7 @@ function dropClientCa(env, platform = process.platform) {
 // -> {problem, share} when a check refuses (nothing of the home has run); otherwise never returns: POSIX execs the
 // launcher (the same process, stdio as given); elsewhere it runs as a child with this process's stdio, a stop passed
 // on, and this process ends the way it ended.
-// The variable that tells the home's launcher it was handed the session: "<the pid that handed it>"
+// The variable that tells the home's launcher it was handed the session: "exec:<pid>" or "spawn:<the parent's pid>"
 const HANDED = 'CH_LOCAL_HANDED_TO_HOME';
 function runHome(launcher, args, {named = null, dropped = [], failWith = fail} = {}) {
   const checked = homeProblem(path.dirname(path.dirname(launcher)), launcher, {named});
@@ -274,17 +274,18 @@ function runHome(launcher, args, {named = null, dropped = [], failWith = fail} =
   // (the path checked is the one run)
   const run = checked.launcher;
   if (dropped.length > 0) process.env.CH_LOCAL_TRUST_IGNORED = `${process.pid}:${dropped.join(',')}`;
-  // (the launcher run is the home's: it never hands over again, believed only for this pid or its parent's -- a
-  // client's own value is not -- bin/ch-local.js sessionFromOutside)
-  process.env[HANDED] = String(process.pid);
   // (a failed execve ends Node 22 and 24 outright, so only a call that can't
   // fail is made: POSIX, this Node's own executable, runnable from where it
   // is. And nothing touches stdin, stdout or stderr before it, so the pipes
   // reach the launcher, and the shim after it, as the client gave them.)
+  // (the launcher run is the home's: it never hands over again -- bin/ch-local.js sessionFromOutside -- told how it was
+  // handed: "exec:<pid>", the pid execve keeps, or "spawn:<pid>", its parent's)
   if (canExec(process.platform, process.execve, process.execPath)) {
+    process.env[HANDED] = `exec:${process.pid}`;
     process.execve(process.execPath, [process.execPath, run, ...args], process.env);
   }
-  const child = spawn(process.execPath, [run, ...args], {stdio: 'inherit'});
+  process.env[HANDED] = `spawn:${process.pid}`;
+  const child = spawn(process.execPath, [run, ...args], {stdio: 'inherit', windowsHide: true});
   child.on('error', (err) => failWith(`could not start ${launcher} (${err.code || err.message})`));
   const forward = (signal) => {
     if (child.exitCode != null || child.signalCode != null) return;

@@ -215,8 +215,8 @@ const runIt = (cmd, args, env) => new Promise((resolve) => {
 // `ch-local session <args>` run as the home's own launcher runs it, handed the session, as each platform hands it over:
 // POSIX by execve (the pid kept), Windows by a spawned child (its parent's pid, this process's) -> [command, args, env]
 const asHanded = (args) => (process.platform === 'win32'
-  ? [process.execPath, [path.join(ROOT, 'bin', 'ch-local.js'), ...args], {CH_LOCAL_HANDED_TO_HOME: String(process.pid)}]
-  : [process.execPath, ['-e', `process.env.CH_LOCAL_HANDED_TO_HOME = String(process.pid); process.execve(process.execPath, [process.execPath, ...${JSON.stringify([path.join(ROOT, 'bin', 'ch-local.js'), ...args])}], process.env);`], {}]);
+  ? [process.execPath, [path.join(ROOT, 'bin', 'ch-local.js'), ...args], {CH_LOCAL_HANDED_TO_HOME: `spawn:${process.pid}`}]
+  : [process.execPath, ['-e', `process.env.CH_LOCAL_HANDED_TO_HOME = 'exec:' + process.pid; process.execve(process.execPath, [process.execPath, ...${JSON.stringify([path.join(ROOT, 'bin', 'ch-local.js'), ...args])}], process.env);`], {}]);
 const envWith = (extra) => {
   const e = {...process.env, ...extra};
   delete e.NODE_OPTIONS;

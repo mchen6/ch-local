@@ -548,20 +548,29 @@ async function sessionFromOutside(home, io) {
   const fs = require('node:fs');
   const path = require('node:path');
   const env = io.env || process.env;
-  // (handed this session by a launcher already, never handed on again, so no loop -- believed only as each platform
-  // hands over: POSIX by execve, which keeps this pid; Windows by a spawned child, whose parent's pid it is. Any other
-  // value is a client's -- a direct parent naming itself on POSIX included -- and is not believed)
+  // (handed this session by a launcher already, never handed on again, so no loop: "exec:<this pid>", as execve keeps
+  // it, or "spawn:<the parent's pid>", as a spawned child has it -- runHome's own two ways. A client can name either
+  // too, about itself; what that gets it is only this copy's own session, as before the hand-over existed: no check is
+  // skipped by it, and the home's code is never what it runs)
   const launch = require('../clients/claude-code/bin/launch.js');
   const handedBy = env[launch.HANDED];
   delete env[launch.HANDED];
-  if (handedBy === String(process.platform === 'win32' ? process.ppid : process.pid)) return null;
+  if (handedBy === `exec:${process.pid}` || handedBy === `spawn:${process.ppid}`) return null;
   let where;
   try { where = require('../lib/home').layout(home != null ? {...env, COUNTINGHOUSE_HOME: home} : env); } catch (err) { return null; }
   if (require('../lib/packs').runsFromHome(where)) return null;
   if (!fs.existsSync(where.home)) return null;
+  // (another user's home goes the way it went before: the session refuses it -- "owned by …; nothing was started",
+  // exit 2 -- before anything of it runs; never "not installed" from a launcher this user can't read)
+  if (require('../lib/session').ownerProblem(where.home, io.platform || process.platform) != null) return null;
   const launcher = path.join(where.home, 'bin', 'ch-local.js');
-  // (a home with no launcher: never this copy run as if it were the home's -- the plugin entry's words)
-  if (!fs.existsSync(launcher)) {
+  let found = null;
+  try { found = fs.lstatSync(launcher); } catch (err) {
+    if (err.code !== 'ENOENT') { io.stderr.write(`ch-local session: ${launcher} could not be read (${err.code || err.message}); nothing was started\n`); return 2; }
+  }
+  // (a home with no launcher: never this copy run as if it were the home's; a link -- dangling or not -- goes to the
+  // checks, which refuse it)
+  if (found == null) {
     // (the install's command for this home, its COUNTINGHOUSE_HOME included, as `ch-local clients` says it)
     io.stderr.write(`ch-local session: the launcher is not installed at ${launcher}; install it with: ${require('../lib/command-line').hintCommand(where, 'install --pack ci-failure-triage', io.platform || process.platform)}\n`);
     return 1;
