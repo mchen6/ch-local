@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use crate::config::ShimInfo;
+use crate::process::Parent;
 
 pub const TIMEOUT: Duration = Duration::from_secs(10);
 /// The shim's first run of the child starts with the shim, while it attaches, so its bound counts from the shim's start, and
@@ -190,21 +191,25 @@ pub fn client_frame(seq: Option<u64>, printed: Result<Vec<u8>, String>) -> Vec<u
     out
 }
 
-/// Runs the child for the client `for_pid`; what it printed, or why it
-/// failed.
+/// Runs the child for the client `for_pid`; what it printed, or why it failed. A shim with no parent, or one it can't
+/// read, starts no child: the check fails with why (the conditions-failed hand-over says it), never run for process 0.
 pub fn run(
     shim: &ShimInfo,
     home: &std::path::Path,
-    for_pid: u32,
+    for_pid: Parent,
     env: Vec<(OsString, OsString)>,
     timeout: Duration,
     children: &Children,
 ) -> Result<Vec<u8>, String> {
+    let pid = match for_pid {
+        Parent::Pid(p) => p,
+        other => return Err(other.unnamed_why().unwrap_or("no client process").to_string()),
+    };
     let mut cmd = Command::new(&shim.node);
     cmd.arg(&shim.ch_local)
         .arg("conditions")
         .arg("--for")
-        .arg(for_pid.to_string())
+        .arg(pid.to_string())
         .arg("--home")
         .arg(home)
         .env_clear()
@@ -348,7 +353,7 @@ mod tests {
         let p = std::env::temp_dir().join(format!("ch-shim-twolines-{}.sh", std::process::id()));
         std::fs::write(&p, "echo '{\"status\":\"ok\"}'; echo '{\"status\":\"also\"}'\n").unwrap();
         let shim = ShimInfo { node: "/bin/sh".into(), ch_local: p.clone(), env: vec![] };
-        let r = run(&shim, std::path::Path::new("/h"), 1, vec![], TIMEOUT, &Children::default());
+        let r = run(&shim, std::path::Path::new("/h"), Parent::Pid(1), vec![], TIMEOUT, &Children::default());
         let _ = std::fs::remove_file(&p);
         assert!(r.as_ref().is_err_and(|w| w.contains("more than one line")), "{r:?}");
     }
@@ -359,7 +364,14 @@ mod tests {
         let p = std::env::temp_dir().join(format!("ch-shim-slow-{}.sh", std::process::id()));
         std::fs::write(&p, "sleep 5\n").unwrap();
         let shim = ShimInfo { node: "/bin/sh".into(), ch_local: p.clone(), env: vec![] };
-        let r = run(&shim, std::path::Path::new("/h"), 1, vec![], Duration::from_secs(1), &Children::default());
+        let r = run(
+            &shim,
+            std::path::Path::new("/h"),
+            Parent::Pid(1),
+            vec![],
+            Duration::from_secs(1),
+            &Children::default(),
+        );
         let _ = std::fs::remove_file(&p);
         assert_eq!(r, Err("the check of the client's setup did not finish within 1 s".to_string()));
     }
@@ -378,7 +390,7 @@ mod tests {
         let (theirs, shim2) = (children.clone(), shim.clone());
         let started = Instant::now();
         let handle = std::thread::spawn(move || {
-            run(&shim2, std::path::Path::new("/h"), 1, vec![], Duration::from_secs(60), &theirs)
+            run(&shim2, std::path::Path::new("/h"), Parent::Pid(1), vec![], Duration::from_secs(60), &theirs)
         });
         // (the pid file appears whole: written aside, then moved)
         while !pid.exists() && started.elapsed() < Duration::from_secs(5) {
@@ -394,7 +406,7 @@ mod tests {
         assert!(children.none_running());
         // (stopped: a run asked for after it spawns nothing)
         let _ = std::fs::remove_file(&pid);
-        let after = run(&shim, std::path::Path::new("/h"), 1, vec![], Duration::from_secs(60), &children);
+        let after = run(&shim, std::path::Path::new("/h"), Parent::Pid(1), vec![], Duration::from_secs(60), &children);
         assert_eq!(after, Err("the shim has stopped relaying".to_string()));
         assert!(!pid.exists(), "a child was spawned after the relay ended");
         let _ = std::fs::remove_file(&p);
@@ -467,7 +479,7 @@ mod tests {
         std::fs::write(&p, "(sleep 30 &) ; echo '{\"status\":\"ok\"}'\n").unwrap();
         let shim = ShimInfo { node: "/bin/sh".into(), ch_local: p.clone(), env: vec![] };
         let started = Instant::now();
-        let r = run(&shim, std::path::Path::new("/h"), 1, vec![], TIMEOUT, &Children::default());
+        let r = run(&shim, std::path::Path::new("/h"), Parent::Pid(1), vec![], TIMEOUT, &Children::default());
         assert!(started.elapsed() < Duration::from_secs(2), "held for {:?}", started.elapsed());
         // the line it printed is its answer: read to its newline, not to EOF
         assert_eq!(r.unwrap(), b"{\"status\":\"ok\"}\n");
@@ -502,15 +514,30 @@ mod tests {
         };
         let hang = shim("sleep 30\n");
         let started = Instant::now();
-        let r = run(&hang, Path::new("/h"), 1, vec![], Duration::from_millis(500), &Children::default());
+        let r = run(&hang, Path::new("/h"), Parent::Pid(1), vec![], Duration::from_millis(500), &Children::default());
         assert!(r.is_err_and(|w| w.contains("did not finish")));
         assert!(started.elapsed() < Duration::from_secs(5));
         let prints = shim("echo \"{\\\"status\\\":\\\"ok\\\",\\\"args\\\":\\\"$*\\\"}\"\n");
-        let out = run(&prints, Path::new("/h"), 42, vec![], TIMEOUT, &Children::default()).unwrap();
+        let out = run(&prints, Path::new("/h"), Parent::Pid(42), vec![], TIMEOUT, &Children::default()).unwrap();
         assert_eq!(String::from_utf8(out).unwrap(), "{\"status\":\"ok\",\"args\":\"conditions --for 42 --home /h\"}\n");
+        // (a shim with no parent, or one it can't read, starts no child: the check fails, saying why, never --for 0)
+        let ran = std::env::temp_dir().join(format!("ch-shim-noparent-{}", std::process::id()));
+        let _ = std::fs::remove_file(&ran);
+        let marks = shim(&format!("touch {}\necho ok\n", ran.display()));
+        for (parent, why) in [
+            (Parent::NoneSeen, "the shim has no parent process, as when it is a container's first process"),
+            (Parent::Unreadable, "the shim's parent process could not be read"),
+        ] {
+            assert_eq!(
+                run(&marks, Path::new("/h"), parent, vec![], TIMEOUT, &Children::default()),
+                Err(why.to_string())
+            );
+        }
+        assert!(!ran.exists(), "no child was started");
         let fails = shim("exit 3\n");
         assert!(
-            run(&fails, Path::new("/h"), 1, vec![], TIMEOUT, &Children::default()).is_err_and(|w| w.contains("exited"))
+            run(&fails, Path::new("/h"), Parent::Pid(1), vec![], TIMEOUT, &Children::default())
+                .is_err_and(|w| w.contains("exited"))
         );
     }
 }

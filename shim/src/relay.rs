@@ -103,8 +103,8 @@ pub struct Setup {
     pub rest: Vec<OsString>,
     /// The client's environment, as the shim was given it.
     pub client_env: Vec<(OsString, OsString)>,
-    /// The client's pid, read once at startup.
-    pub parent: u32,
+    /// The client that started the shim, read once at startup.
+    pub parent: crate::process::Parent,
     pub timing: Timing,
 }
 
@@ -1782,7 +1782,13 @@ mod tests {
         let (mut client_in, input) = UnixStream::pair().unwrap();
         let sink = Sink::default();
         let relay = Relay::new(
-            Setup { home, rest: vec![], client_env: vec![], parent: 1, timing: Timing::default() },
+            Setup {
+                home,
+                rest: vec![],
+                client_env: vec![],
+                parent: crate::process::Parent::Pid(1),
+                timing: Timing::default(),
+            },
             Out::new(Box::new(sink.clone())),
         );
         let done = thread::spawn(move || relay.run(input));
@@ -1819,7 +1825,13 @@ mod tests {
         let (mut client_in, input) = UnixStream::pair().unwrap();
         let sink = Sink::default();
         let relay = Relay::new(
-            Setup { home, rest: vec![], client_env: vec![], parent: 1, timing: Timing::default() },
+            Setup {
+                home,
+                rest: vec![],
+                client_env: vec![],
+                parent: crate::process::Parent::Pid(1),
+                timing: Timing::default(),
+            },
             Out::new(Box::new(sink.clone())),
         );
         let done = thread::spawn(move || relay.run(input));
@@ -1860,7 +1872,13 @@ mod tests {
         let (client_in, input) = UnixStream::pair().unwrap();
         let sink = Sink::default();
         let relay = Relay::new(
-            Setup { home, rest: vec![], client_env: vec![], parent: 1, timing: Timing::default() },
+            Setup {
+                home,
+                rest: vec![],
+                client_env: vec![],
+                parent: crate::process::Parent::Pid(1),
+                timing: Timing::default(),
+            },
             Out::new(Box::new(sink.clone())),
         );
         (client_in, sink, thread::spawn(move || relay.run(input)))
@@ -2589,7 +2607,7 @@ mod tests {
             ..Timing::default()
         };
         let relay = Relay::new(
-            Setup { home, rest: vec![], client_env: vec![], parent: 1, timing },
+            Setup { home, rest: vec![], client_env: vec![], parent: crate::process::Parent::Pid(1), timing },
             Out::new(Box::new(sink.clone())),
         );
         let mut client_in = client_in;
@@ -2702,10 +2720,18 @@ mod tests {
     }
 
     fn start_with(home: Home, timing: Timing) -> (UnixStream, Sink, thread::JoinHandle<Exit>) {
+        start_for(home, timing, crate::process::Parent::Pid(1))
+    }
+
+    fn start_for(
+        home: Home,
+        timing: Timing,
+        parent: crate::process::Parent,
+    ) -> (UnixStream, Sink, thread::JoinHandle<Exit>) {
         let (client_in, input) = UnixStream::pair().unwrap();
         let sink = Sink::default();
         let relay = Relay::new(
-            Setup { home, rest: vec![], client_env: vec![], parent: 1, timing },
+            Setup { home, rest: vec![], client_env: vec![], parent, timing },
             Out::new(Box::new(sink.clone())),
         );
         (client_in, sink, thread::spawn(move || relay.run(input)))
@@ -2813,6 +2839,38 @@ mod tests {
         until_op(&mut s, "bye");
         drop(s);
         done.join().unwrap();
+    }
+
+    // a shim with no parent (a container's first process, or started across a namespace boundary) runs no child: its
+    // first client frame fails with why, and a conditions-failed hand-over says it -- never a child run for process 0
+    #[test]
+    fn a_shim_with_no_parent_starts_no_child_and_hands_over_saying_why() {
+        let (home, sock) = home();
+        let (first, gate, answered) =
+            (home.root().join("first"), home.root().join("gate"), home.root().join("answered"));
+        gated_child(&home, &first, &gate, &answered);
+        let listener = UnixListener::bind(&sock).unwrap();
+        let (client_in, _sink, done) = start_for(home, Timing::default(), crate::process::Parent::NoneSeen);
+        let (mut s, _) = listener.accept().unwrap();
+        welcome(&mut s, "rt1");
+        let failed = control_payload(&mut s);
+        assert_eq!(
+            failed["why"].as_str(),
+            Some("the shim has no parent process, as when it is a container's first process"),
+            "{failed}"
+        );
+        frame::write_frame(&mut s, Kind::Control, br#"{"op":"own-runtime","reason":"conditions-failed"}"#, BIG)
+            .unwrap();
+        let Exit::OwnRuntime { code, why, .. } = done.join().unwrap() else { panic!("not handed over") };
+        assert_eq!(
+            (code.as_deref(), why.as_deref()),
+            (
+                Some("conditions-failed"),
+                Some("the shim has no parent process, as when it is a container's first process")
+            )
+        );
+        assert!(!first.exists(), "no conditions child was started");
+        drop(client_in);
     }
 
     // the failed first frame's why reaches the hand-over as the client's reason
@@ -2986,7 +3044,13 @@ printf '{{"status":"ok","conditions":"no","repo":"run-%s","token":null}}\n' "$((
         let (client_in, input) = UnixStream::pair().unwrap();
         drop(client_in);
         let relay = Relay::new(
-            Setup { home, rest: vec![], client_env: vec![], parent: 1, timing: Timing::default() },
+            Setup {
+                home,
+                rest: vec![],
+                client_env: vec![],
+                parent: crate::process::Parent::Pid(1),
+                timing: Timing::default(),
+            },
             Out::new(Box::new(Sink::default())),
         );
         let children = relay.children();

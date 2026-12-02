@@ -30,8 +30,9 @@ fn main() -> ExitCode {
             );
         }
     }
-    // read once, before any wait (pid reuse)
-    let parent = ch_shim::process::parent_pid().unwrap_or(0);
+    // read once, before any wait (pid reuse); a shim with no parent, or one it can't read, names no client: its
+    // client checks fail, saying why, never run for process 0
+    let parent = ch_shim::process::Parent::read();
     let (home, rest) = match Home::from_args(std::env::args_os().skip(1)) {
         Ok(x) => x,
         Err(e) => {

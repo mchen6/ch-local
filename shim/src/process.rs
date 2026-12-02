@@ -11,6 +11,43 @@ pub fn parent_pid() -> Option<u32> {
     return crate::win_ffi::parent_pid();
 }
 
+/// What the shim knows of the client that started it, for the conditions child's `--for`: its pid; none, when the
+/// shim has no parent process (it is a container's first process, or was started across a PID-namespace or sandbox
+/// boundary -- docker exec, nsenter, flatpak -- where getppid() reads 0); or unreadable (Windows' process snapshot
+/// failed). Only a pid is ever passed: never process 0, and never a client named that the shim couldn't see.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Parent {
+    Pid(u32),
+    NoneSeen,
+    Unreadable,
+}
+
+impl Parent {
+    /// Read once, at startup, before any wait (pid reuse).
+    pub fn read() -> Parent {
+        #[cfg(unix)]
+        return match parent_pid() {
+            Some(p) => Parent::Pid(p),
+            None => Parent::NoneSeen,
+        };
+        #[cfg(windows)]
+        return match parent_pid() {
+            Some(0) => Parent::NoneSeen,
+            Some(p) => Parent::Pid(p),
+            None => Parent::Unreadable,
+        };
+    }
+
+    /// Why no client can be named, as the conditions-failed hand-over says it (shown to the user in start's line).
+    pub fn unnamed_why(self) -> Option<&'static str> {
+        match self {
+            Parent::Pid(_) => None,
+            Parent::NoneSeen => Some("the shim has no parent process, as when it is a container's first process"),
+            Parent::Unreadable => Some("the shim's parent process could not be read"),
+        }
+    }
+}
+
 /// Windows: the shim's own stdin, stdout and stderr made non-inheritable, so nothing it starts holds the client's pipes
 /// (CreateProcessW runs with handle inheritance on); a child's own stdio is set for it. Elsewhere nothing to do.
 pub fn keep_stdio_from_children() -> std::io::Result<()> {
