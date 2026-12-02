@@ -18,6 +18,8 @@ const {layout} = require('../lib/home');
 // a command as the home names it once an install wrote its launcher
 // (lib/command-line.js), as a regular expression's source
 const cmd = (h, args) => chLocal(layout({COUNTINGHOUSE_HOME: h}), args).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// (the copy this process is, as a line for a development home or a --from refusal names it: lib/command-line.js chLocalSelf)
+const selfCmd = (h, args) => require('../lib/command-line').chLocalSelf(layout({COUNTINGHOUSE_HOME: h}), args).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const TRIAGE = ['@countinghouse/ch-pack-ci-failure-triage', '@countinghouse/ch-access-github', '@countinghouse/ch-step-redact'];
 const run = (r, io, args = {}) => install({pack: 'ci-failure-triage', from: r.from, ...args}, io, r.allow);
@@ -839,7 +841,8 @@ test('a released ch-local given --from: refused with the reason (it installs fro
   const pins = {...r.allow.pins}; delete pins['@countinghouse/ch-local'];
   const io = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm()});
   assert.strictEqual(await install({pack: 'ci-failure-triage', from: r.from}, io, {...r.allow, pins}), 1);
-  assert.match(io.err, /^ch-local: nothing was installed\. A released ch-local installs only from the npm registry, checking each package against its pin and its provenance: run `[^`]*install --pack ci-failure-triage`(?: \(with COUNTINGHOUSE_HOME set to "[^"]+"\))? without --from\. \(--from is only for a prepared development release, with --unreleased-pins under CH_LOCAL_DEV=1\.\)$/m);
+  // (the copy the user just ran, never the home's launcher, which can be older than the one typed)
+  assert.match(io.err, new RegExp(`^ch-local: nothing was installed\\. A released ch-local installs only from the npm registry, checking each package against its pin and its provenance: run \`${selfCmd(h, 'install --pack ci-failure-triage')}\`(?: \\(with COUNTINGHOUSE_HOME set to "[^"]+"\\))? without --from\\. \\(--from is only for a prepared development release, with --unreleased-pins under CH_LOCAL_DEV=1\\.\\)$`, 'm'));
   assert.doesNotMatch(io.err, /is pinned in this ch-local yet/);
   assert.deepStrictEqual(io.execs, [], 'nothing run');
 });
@@ -852,7 +855,7 @@ test('a released ch-local reinstalling with --from: the same reason, and the com
   const pins = {...r.allow.pins}; delete pins['@countinghouse/ch-local'];
   const io2 = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm()});
   assert.strictEqual(await install({from: r.from}, io2, {...ours(r), pins}), 1);
-  assert.match(io2.err, new RegExp(`^ch-local: nothing was installed\\. A released ch-local installs only from the npm registry, checking each package against its pin and its provenance: run \`${cmd(h, 'install')}\`(?: \\(with COUNTINGHOUSE_HOME set to "[^"]+"\\))? without --from\\. \\(--from is only for a prepared development release, with --unreleased-pins under CH_LOCAL_DEV=1\\.\\)$`, 'm'));
+  assert.match(io2.err, new RegExp(`^ch-local: nothing was installed\\. A released ch-local installs only from the npm registry, checking each package against its pin and its provenance: run \`${selfCmd(h, 'install')}\`(?: \\(with COUNTINGHOUSE_HOME set to "[^"]+"\\))? without --from\\. \\(--from is only for a prepared development release, with --unreleased-pins under CH_LOCAL_DEV=1\\.\\)$`, 'm'));
 });
 
 // (and the development route stays: the same tarballs with their own pins, under CH_LOCAL_DEV=1)
@@ -1565,7 +1568,7 @@ test('install with no --pack on an unreleased home, run by a released ch-local: 
   assert.ok(require('../lib/pins').npmOnlyRelease(released), 'a release\'s shape');
   const io2 = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm()});
   assert.strictEqual(await install({}, io2, released), 2);
-  assert.match(io2.err, new RegExp(`^ch-local: this home was made by an unreleased build \\(development only\\): reinstall it with \`${cmd(h, 'install --pack ci-failure-triage')}\`; nothing was installed$`, 'm'));
+  assert.match(io2.err, new RegExp(`^ch-local: this home was made by an unreleased build \\(development only\\): reinstall it with \`${selfCmd(h, 'install --pack ci-failure-triage')}\`; nothing was installed$`, 'm'));
   assert.doesNotMatch(io2.err, /--from|--unreleased-pins/);
   assert.deepStrictEqual([...io2.execs, ...io2.fetches], [], 'nothing run or fetched');
 });

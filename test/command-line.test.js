@@ -191,9 +191,9 @@ test('the pin\'s reading of a template: nested braces, a } in a literal, an empt
 // (A shell command, such as a chmod line, is not chLocal's and is not read.)
 test('every ch-local command a hint prints parses as the command line takes it', () => {
   const {parseCommand} = require('../bin/ch-local.js');
-  // (chLocalSelf's commands too: the running ch-local's own)
+  // (chLocalSelf's commands too: the running ch-local's own; and publishedChLocal's, a development home's way out)
   // (hintCommand's too: the hints it prints are chLocal's, with Windows' home words)
-  const CALL = /(?:chLocal(?:Self)?|npxLatest|hintCommand)\(\s*[^,()]+,\s*(['`])((?:\\.|(?!\1)[^\\])*)\1/g;
+  const CALL = /(?:chLocal(?:Self)?|npxLatest|publishedChLocal|hintCommand)\(\s*[^,()]+,\s*(['`])((?:\\.|(?!\1)[^\\])*)\1/g;
   // (every .js under lib/, its subdirectories too, and the CLI)
   const walk = (d) => fs.readdirSync(d, {withFileTypes: true}).flatMap((e) => e.isDirectory() ? walk(path.join(d, e.name)) : e.name.endsWith('.js') && e.name !== 'command-line.js' ? [path.join(d, e.name)] : []);
   const files = [...walk(LIB), BIN];
@@ -204,7 +204,7 @@ test('every ch-local command a hint prints parses as the command line takes it',
     const text = fs.readFileSync(file, 'utf8');
     // a call the pattern can't read (a first argument with ( or ,, a
     // command that is not a literal) is a failure too, the medium's 8
-    const calls = (text.match(/\b(?:chLocal(?:Self)?|npxLatest|hintCommand)\(/g) || []).length - (text.match(/function (?:chLocal(?:Self)?|npxLatest|hintCommand)\(/g) || []).length;
+    const calls = (text.match(/\b(?:chLocal(?:Self)?|npxLatest|publishedChLocal|hintCommand)\(/g) || []).length - (text.match(/function (?:chLocal(?:Self)?|npxLatest|publishedChLocal|hintCommand)\(/g) || []).length;
     const read = [...text.matchAll(CALL)].length;
     if (read !== calls) unread.push(`${path.relative(LIB, file)}: ${calls - read} chLocal call(s) not read`);
     for (const m of text.matchAll(CALL)) {
@@ -419,3 +419,21 @@ test('displayText keeps a command\'s characters, cleans every invisible one, and
   assert.ok(cut.endsWith('…') && (cut.match(/`/g) || []).length % 2 === 0 && !cut.includes('credentials add some-mo'), cut);
   assert.strictEqual([...displayText('\u{1F600}'.repeat(400), 300)].length, 300, 'cut by code points');
 });
+
+// A development home's lines name a published ch-local: the copy the user ran when it isn't the home's own (the one its
+// launcher runs, <home>/app/node_modules/@countinghouse/ch-local, by the kernel's real paths), else npx @latest -- never
+// the home's own launcher, a development build npm may not have
+test('publishedChLocal: this copy when it is not the home\'s own, npx @latest when it is', () => {
+  const {publishedChLocal, homesOwnCopy, chLocalSelf, npxLatest} = require('../lib/command-line');
+  const w = layout({COUNTINGHOUSE_HOME: tmp('ch-cmd-home-')});
+  assert.strictEqual(homesOwnCopy(w), false, 'a home with no app');
+  assert.strictEqual(publishedChLocal(w, 'install --pack p'), chLocalSelf(w, 'install --pack p'));
+  // the home's own copy: its app's ch-local is this package, by its real path
+  const own = path.join(w.app, 'node_modules', '@countinghouse');
+  fs.mkdirSync(own, {recursive: true});
+  fs.symlinkSync(path.join(__dirname, '..'), path.join(own, 'ch-local'), process.platform === 'win32' ? 'junction' : 'dir');
+  assert.strictEqual(homesOwnCopy(w), true, 'this package is the home\'s own copy');
+  assert.strictEqual(publishedChLocal(w, 'install --pack p'), npxLatest(w, 'install --pack p'));
+  assert.ok(/npx @countinghouse\/ch-local@latest install --pack p$/.test(publishedChLocal(w, 'install --pack p')));
+});
+

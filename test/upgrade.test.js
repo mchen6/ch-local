@@ -258,7 +258,8 @@ test('upgrade refuses over an unreleased install until a clean install from a re
 test('an unreleased home is told to reinstall from npm on a release, from a folder otherwise', () => {
   const {unreleasedAdvice} = require('../lib/upgrade');
   const w = require('../lib/home').layout({COUNTINGHOUSE_HOME: tmp('ch-home-')});
-  assert.strictEqual(unhomed(unreleasedAdvice(w, true)), 'reinstall with `npx @countinghouse/ch-local install --pack <name>` first');
+  // (on a release: a published copy -- this one, as it isn't the home's own; never the home's development launcher)
+  assert.strictEqual(unreleasedAdvice(w, true), `reinstall with \`${require('../lib/command-line').chLocalSelf(w, 'install --pack <name>')}\` first`);
   assert.strictEqual(unhomed(unreleasedAdvice(w, false)), 'reinstall with `npx @countinghouse/ch-local install --pack <name> --from <release directory>` first');
 });
 
