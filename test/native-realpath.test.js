@@ -209,7 +209,10 @@ test('session --home is the kernel\'s real path of the folder given', async () =
   const realNative = fs.realpathSync.native;
   fs.realpathSync.native = (p, ...rest) => (p === link ? `${realNative(p, ...rest)}${path.sep}.` : realNative(p, ...rest));
   try {
-    assert.strictEqual(await main(['session', '--home', link], fakeIo({env: {}})), 0);
+    // (as the home's own launcher runs it, handed the session by execve -- this process's own pid -- so no hand-over:
+    // what is pinned here is the home's path as session gets it)
+    const handed = `exec:${process.pid}`;
+    assert.strictEqual(await main(['session', '--home', link], fakeIo({env: {CH_LOCAL_HANDED_TO_HOME: handed}})), 0);
   } finally { fs.realpathSync.native = realNative; sessionLib.session = was; fs.rmSync(link, {force: true}); }
   assert.strictEqual(got, `${real}${path.sep}.`);
 });

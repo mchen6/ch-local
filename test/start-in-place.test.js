@@ -498,6 +498,56 @@ test('A5: in shared mode a setting the runtime could not take in place is told, 
   }
 });
 
+// (extra certificate authorities: the runtime's TLS trust is given at its start, so a change while it runs is said, as
+// the sandbox's and automatic upgrades' are: a loosening told, applying at the next start; back to none, said)
+test('extraCaCerts changed while start runs: told as a loosening applying at the next start; back to none, said', {skip: process.platform === 'win32' && 'the file\'s POSIX owner and mode'}, async () => {
+  const {setSetting} = require('../lib/settings');
+  const {layout} = require('../lib/home');
+  const s = await running();
+  try {
+    const where = layout({COUNTINGHOUSE_HOME: s.home});
+    const pem = path.join(fs.realpathSync.native(tmp('ch-inplace-ca-')), 'corp-ca.pem');
+    fs.writeFileSync(pem, require('node:tls').rootCertificates[0] + '\n', {mode: 0o600});
+    setSetting(where, 'extraCaCerts', pem, {by: 'cli', mayLoosen: true});
+    await until(() => notices(s).some(([, t]) => /^extraCaCerts loosened/.test(t)));
+    assert.ok(notices(s).some(([, t]) => t === `extraCaCerts loosened from none to ${pem}, at the next start`), notices(s).map(([, t]) => t).join(' | '));
+    setSetting(where, 'extraCaCerts', 'none', {by: 'cli'});
+    await until(() => s.f.err.includes('extraCaCerts set to none: applies at the next start'));
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
+test('extraCaCerts flipped twice while start runs: each change back to none is said; a long path keeps "at the next start" within the cut', {skip: process.platform === 'win32' && 'the file\'s POSIX owner and mode'}, async () => {
+  const {setSetting} = require('../lib/settings');
+  const {layout} = require('../lib/home');
+  const s = await running();
+  try {
+    const where = layout({COUNTINGHOUSE_HOME: s.home});
+    let dir = fs.realpathSync.native(tmp('ch-inplace-ca2-'));
+    for (let i = 0; i < 4; i++) { dir = path.join(dir, 'a-folder-name-as-long-as-a-corporate-one-is-'.repeat(1) + i); fs.mkdirSync(dir, {mode: 0o700}); }
+    const pem = path.join(dir, 'corp-ca.pem');
+    fs.writeFileSync(pem, require('node:tls').rootCertificates[0] + '\n', {mode: 0o600});
+    const saidNone = () => s.f.err.split('extraCaCerts set to none: applies at the next start').length - 1;
+    for (const round of [1, 2]) {
+      setSetting(where, 'extraCaCerts', pem, {by: 'cli', mayLoosen: true});
+      await until(() => notices(s).filter(([, t]) => /^extraCaCerts loosened/.test(t)).length === round);
+      setSetting(where, 'extraCaCerts', 'none', {by: 'cli'});
+      await until(() => saidNone() === round);
+    }
+    const told = notices(s).map(([, t]) => t).filter((t) => /^extraCaCerts loosened/.test(t));
+    assert.ok(pem.length > 200, String(pem.length));
+    for (const t of told) {
+      assert.ok([...t].length <= 200, `${[...t].length}: ${t}`);
+      assert.ok(t.endsWith(', at the next start'), t);
+    }
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
 // The runtime's trust is a copy of its own, in its start's run folder: an npm call while it runs (a packs add) gets
 // another, so a change of the setting meanwhile never reaches the runtime, nor a child it spawns later (Node reads
 // NODE_EXTRA_CA_CERTS at its first TLS use), until it starts again
