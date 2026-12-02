@@ -1549,3 +1549,96 @@ test('start keeps back a key whose first record can\'t be written, and says why 
   assert.strictEqual(await start({passThrough: []}, g), 0, g.err);
   assert.deepStrictEqual(g.spawned[0].remoteCredentials.modules[ACCESS][GH_ORIGIN][VAR].tools, tools);
 });
+
+// <home>/run made owner-only by start, as the daemon makes it: this start's folder and the runtime's copy of the extra
+// certificate authorities are in it; a run/ that is a link is refused, its target never changed
+test('start makes <home>/run owner-only, narrows a wider one, and refuses one that is a link', {skip: process.platform === 'win32' && 'POSIX modes'}, async () => {
+  const home = installedHome();
+  const run = path.join(home, 'run');
+  fs.rmSync(run, {recursive: true, force: true});
+  const f = io(home);
+  let mode = null;
+  f.duringRun = () => { mode = fs.statSync(run).mode & 0o777; };
+  assert.strictEqual(await start({passThrough: []}, f), 0, f.err);
+  assert.strictEqual(mode, 0o700, 'made 0700');
+  fs.chmodSync(run, 0o755);
+  const g = io(home);
+  assert.strictEqual(await start({passThrough: []}, g), 0, g.err);
+  assert.strictEqual(fs.statSync(run).mode & 0o777, 0o700, 'narrowed');
+  fs.rmSync(run, {recursive: true, force: true});
+  const elsewhere = tmp('ch-run-elsewhere-');
+  fs.chmodSync(elsewhere, 0o755);
+  fs.symlinkSync(elsewhere, run, 'dir');
+  const h = io(home);
+  assert.strictEqual(await start({passThrough: []}, h), 1);
+  assert.strictEqual(h.err, `ch-local: ${home}: its run directory ${run} is not a directory (a link or a junction is refused); nothing was started\n`);
+  assert.strictEqual(h.spawned.length, 0);
+  assert.strictEqual(fs.statSync(elsewhere).mode & 0o777, 0o755, 'the link\'s target untouched');
+  assert.deepStrictEqual(fs.readdirSync(elsewhere), [], 'nothing made in it');
+  fs.rmSync(run);
+});
+
+test('the run folders on Windows: a link or junction refused before any DACL is set; each made private and checked', () => {
+  const {ensurePrivateDirs} = require('../lib/private-write');
+  const base = tmp('ch-run-win-');
+  const a = path.join(base, 'run');
+  const calls = [];
+  const acl = {makePrivateDirs: (d, r) => { calls.push(d); for (const x of d) fs.mkdirSync(x, {recursive: true}); return r.map(() => ({ok: true})); },
+    privateProblem: (name, read) => (read.ok ? null : `${name} is open`)};
+  assert.deepStrictEqual(ensurePrivateDirs([a], {platform: 'win32', winAcl: acl}), {});
+  assert.deepStrictEqual(calls, [[a]]);
+  const open = {...acl, makePrivateDirs: (d, r) => r.map(() => ({ok: false}))};
+  assert.deepStrictEqual(ensurePrivateDirs([a], {platform: 'win32', winAcl: open}), {problem: `its run directory ${a} is open`});
+  const failing = {...acl, makePrivateDirs: () => { const e = new Error('x'); e.code = 'EPERM'; throw e; }};
+  assert.deepStrictEqual(ensurePrivateDirs([a], {platform: 'win32', winAcl: failing}), {problem: 'its run directory could not be made private (EPERM)'});
+  fs.rmSync(a, {recursive: true});
+  fs.symlinkSync(tmp('ch-run-win-target-'), a, process.platform === 'win32' ? 'junction' : 'dir');
+  calls.length = 0;
+  assert.deepStrictEqual(ensurePrivateDirs([a], {platform: 'win32', winAcl: acl}), {problem: `its run directory ${a} is not a directory (a link or a junction is refused)`});
+  assert.deepStrictEqual(calls, [], 'no DACL set through it');
+});
+
+test('start on Windows refuses a run/ that is a junction, before anything is set through it', {skip: process.platform !== 'win32' && 'Windows only'}, async () => {
+  const home = installedHome();
+  const run = path.join(home, 'run');
+  fs.rmSync(run, {recursive: true, force: true});
+  const target = tmp('ch-run-junction-');
+  fs.symlinkSync(target, run, 'junction');
+  const f = io(home);
+  assert.strictEqual(await start({passThrough: []}, f), 1);
+  assert.strictEqual(f.err, `ch-local: ${home}: its run directory ${run} is not a directory (a link or a junction is refused); nothing was started\n`);
+  assert.strictEqual(f.spawned.length, 0);
+  assert.deepStrictEqual(fs.readdirSync(target), []);
+  fs.rmSync(run);
+});
+
+test('a run/ this user can\'t make private: refused in one line, never a throw', {skip: process.platform === 'win32' && 'POSIX modes'}, () => {
+  const {ensurePrivateDirs} = require('../lib/private-write');
+  const d = path.join(tmp('ch-run-eperm-'), 'run');
+  fs.mkdirSync(d, {mode: 0o755});
+  const was = fs.fchmodSync;
+  fs.fchmodSync = () => { const e = new Error('no'); e.code = 'EPERM'; throw e; };
+  try {
+    assert.deepStrictEqual(ensurePrivateDirs([d]), {problem: `its run directory ${d} could not be made private (EPERM)`});
+    // (another user's folder: the likely cause said, only when its owner was read as another's)
+    const lstat = fs.lstatSync;
+    fs.lstatSync = (p, ...rest) => { const s = lstat(p, ...rest); if (p === d) s.uid = process.geteuid() + 1; return s; };
+    try {
+      assert.deepStrictEqual(ensurePrivateDirs([d]), {problem: `its run directory ${d} could not be made private (EPERM: it belongs to another user, as after a \`sudo\` run)`});
+    } finally { fs.lstatSync = lstat; }
+  } finally { fs.fchmodSync = was; }
+});
+
+test('the run folders on Windows, onlyMissing: one already there is checked as not a link and left; one made now is made private', () => {
+  const {ensurePrivateDirs} = require('../lib/private-write');
+  const base = tmp('ch-run-win2-');
+  const there = path.join(base, 'there');
+  const fresh = path.join(base, 'fresh');
+  fs.mkdirSync(there);
+  const calls = [];
+  const acl = {makePrivateDirs: (d, r) => { calls.push(d); for (const x of d) fs.mkdirSync(x, {recursive: true}); return r.map(() => ({ok: true})); }, privateProblem: () => null};
+  assert.deepStrictEqual(ensurePrivateDirs([there], {platform: 'win32', winAcl: acl, onlyMissing: true}), {});
+  assert.deepStrictEqual(calls, [], 'no PowerShell run for one already there');
+  assert.deepStrictEqual(ensurePrivateDirs([there, fresh], {platform: 'win32', winAcl: acl, onlyMissing: true}), {});
+  assert.deepStrictEqual(calls, [[fresh]]);
+});
