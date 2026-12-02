@@ -181,6 +181,27 @@ test('npmOnlyRelease: a release\'s allowlist (self unpinned, the rest pinned, no
   assert.strictEqual(npmOnlyRelease(require('../lib/allowlist').ALLOWLIST), true, 'the shipped allowlist installs only from npm');
 });
 
+// installed.json's pack goes into a command the user copies: only a pack name's shape goes in, anything else is <name>
+// (as install's own lines take it), through either reader of the record
+test('a home made by an earlier development ch-local: a pack string that is not a pack name is never put in the command', () => {
+  const bad = ['x`; touch p`', 'a b', 'two\nlines', '$(id)', 'A-Upper', '-dash', 'x'.repeat(65), ''];
+  for (const pack of bad) {
+    assert.strictEqual(unhomed(rec.earlierDevAdvice(where(), pack, true)), 'run `npx @countinghouse/ch-local install --pack <name>` again', JSON.stringify(pack));
+    assert.strictEqual(unhomed(rec.earlierDevAdvice(where(), pack, false)), 'run `npx @countinghouse/ch-local install --pack <name> --from <dir>` again', JSON.stringify(pack));
+    for (const read of [(w) => rec.readModulesRecord(w), (w) => require('../lib/record').readRecord(w)]) {
+      const w = where();
+      fs.mkdirSync(w.home, {recursive: true});
+      fs.writeFileSync(w.installed, JSON.stringify({pack}));
+      let err = null;
+      try { read(w); } catch (e) { err = e; }
+      assert.ok(err != null && err.code === 'RECORD_EARLIER_DEV', JSON.stringify(pack));
+      assert.ok(err.message.includes('install --pack <name>') && (pack === '' || !err.message.includes(pack)), `${JSON.stringify(pack)}: ${err.message}`);
+    }
+  }
+  // (a pack name's shape goes in as it is)
+  assert.strictEqual(unhomed(rec.earlierDevAdvice(where(), 'ci-failure-triage', true)), 'run `npx @countinghouse/ch-local install --pack ci-failure-triage` again');
+});
+
 test('a home made by an earlier development ch-local: told to install from npm on a release, from a folder otherwise', () => {
   const w = where();
   assert.strictEqual(unhomed(rec.earlierDevAdvice(w, 'ci-failure-triage', true)), 'run `npx @countinghouse/ch-local install --pack ci-failure-triage` again');
