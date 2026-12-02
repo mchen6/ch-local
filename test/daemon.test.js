@@ -224,13 +224,13 @@ test('a daemon.json naming a socket this home\'s daemon would not choose is stal
 
 // C4c, Windows's wiring with the platform and the DACL calls injected, so it
 // runs everywhere (the real calls run in test/win-acl.test.js on Windows)
-const PRIVATE = () => ({user: 'S-1-5-21-1-2-3-1001', owner: 'S-1-5-21-1-2-3-1001', otherAces: false, rules: []});
+const PRIVATE = () => ({user: 'S-1-5-21-1-2-3-1001', owner: 'S-1-5-21-1-2-3-1001', otherAces: false, reader: 'directory', rules: []});
 const winAclFake = (acl = PRIVATE, homeAcl = PRIVATE) => {
   const calls = [];
   return {calls, privateProblem: require('../lib/win-acl').privateProblem, fileAcl: (p) => { calls.push({fileAcl: p}); return homeAcl(p); },
     makePrivateDirs: (dirs, read) => { calls.push({dirs, read}); for (const d of dirs) fs.mkdirSync(d, {recursive: true}); return read.map(acl); }};
 };
-const OPEN = () => ({user: 'S-1-5-21-1-2-3-1001', owner: 'S-1-5-21-1-2-3-1001', otherAces: false, rules: [{sid: 'S-1-1-0', rights: 1179817, type: 'Allow', inheritOnly: false}]});
+const OPEN = () => ({user: 'S-1-5-21-1-2-3-1001', owner: 'S-1-5-21-1-2-3-1001', otherAces: false, reader: 'directory', rules: [{sid: 'S-1-1-0', rights: 1179817, type: 'Allow', inheritOnly: false}]});
 
 test('Windows (injected): the run directories made private first; each runtime start a new pipe of the form, with --sessionDir the run directory', async() => {
   const home = tmpHome();
@@ -341,7 +341,7 @@ test('the home on Windows (injected): its owner and DACL as a directory, an unre
     const another = PRIVATE();
     another.rules.push({sid: 'S-1-5-21-1-2-3-1002', rights: 2032127, type: 'Allow', inheritOnly: true});
     assert.match(String(homeOwnershipProblem(home, 'win32', {fileAcl: () => another})), /inherit-only rule for S-1-5-21-1-2-3-1002/);
-    assert.match(String(homeOwnershipProblem(home, 'win32', {fileAcl: () => { throw new Error('denied'); }})), /ACL could not be read/);
+    assert.match(String(homeOwnershipProblem(home, 'win32', {fileAcl: () => { throw new Error('denied'); }})), /access list could not be read/);
   } finally {
     fs.rmSync(home, {recursive: true, force: true});
   }
@@ -352,7 +352,7 @@ test('a home too long for a socket path: the runtime listens in $TMPDIR/ch-<uid>
   const home = path.join(base, 'h'.repeat(120));
   fs.mkdirSync(home, {mode: 0o700});
   fs.chmodSync(home, 0o700);
-  const tmpdir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-t-')));
+  const tmpdir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-t-')));
   let runtime = null;
   try {
     const io = daemonIo(home);
@@ -387,7 +387,7 @@ test('a fallback directory that is not the user\'s own directory refuses the sta
   const home = path.join(base, 'h'.repeat(120));
   fs.mkdirSync(home, {mode: 0o700});
   fs.chmodSync(home, 0o700);
-  const tmpdir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-t-')));
+  const tmpdir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-t-')));
   try {
     fs.symlinkSync(base, path.join(tmpdir, `ch-${process.geteuid()}`));
     const io = daemonIo(home);

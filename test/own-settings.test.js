@@ -110,7 +110,7 @@ test('settings set and reset an own module\'s setting; its own confirm is asked 
   assert.strictEqual(fileValues(h.home)['module.my-tool.units'], 'imperial');
   const off = await cli(h.home, ['settings', 'set', 'my-tool.shareStats', 'true'], {interactive: false});
   assert.strictEqual(off.code, 2);
-  assert.match(off.io.err, /shareStats for my-tool is confirmed at a terminal/);
+  assert.match(off.io.err, /shareStats for my-tool is confirmed at a terminal: run `[^`]*settings set \S*shareStats \S+` in one; nothing was changed/);
   const yes = await cli(h.home, ['settings', 'set', 'my-tool.shareStats', 'true'], {answers: ['y']});
   assert.strictEqual(yes.code, 0, yes.io.err);
   assert.match(yes.io.asked[0], /^Change shareStats for my-tool from false to true\? \[y\/N\] $/);

@@ -24,7 +24,8 @@ const SVC = 'urn:countinghouse-test:serviceID:toolService';
 const made = () => `t${crypto.randomBytes(12).toString('hex')}`;
 
 // packMyTool: a pack module of the own module's name, which declares none
-function home({packMyTool = false} = {}) {
+// tools: the tools its remote names (null: it names none -- refused since step 3)
+function home({packMyTool = false, tools = ['search']} = {}) {
   const ownName = 'my-tool';
   const base = fs.realpathSync.native(tmp('ch-owncred-'));
   const h = path.join(base, 'home');
@@ -36,7 +37,7 @@ function home({packMyTool = false} = {}) {
   const where = layout({COUNTINGHOUSE_HOME: h});
   const src = path.join(base, 'work', 'mine');
   fs.mkdirSync(path.join(src, 'handlers', 'toolService'), {recursive: true});
-  fs.writeFileSync(path.join(src, 'package.json'), JSON.stringify({name: ownName, version: '1.0.0', countinghouse: {role: 'scenario', remotes: [{name: 'mine', url: `${MINE}/mcp/`, credential: 'MY_TOKEN'}]}}));
+  fs.writeFileSync(path.join(src, 'package.json'), JSON.stringify({name: ownName, version: '1.0.0', countinghouse: {role: 'scenario', remotes: [{name: 'mine', url: `${MINE}/mcp/`, credential: 'MY_TOKEN', ...(tools !== null ? {tools} : {})}]}}));
   fs.writeFileSync(path.join(src, 'api.json'), JSON.stringify({device: {friendlyName: 'my-tool', serviceList: {[SVC]: {actionList: [{name: 'run'}]}}}}));
   fs.writeFileSync(path.join(src, 'handlers', 'toolService', 'run.js'), 'module.exports = async () => ({output: {}});\n');
   const c = ownTree.checkFolder(src, h);
@@ -70,12 +71,29 @@ test('credentials add <own module>: from standard input to its declared origin o
   assert.match(wrong.err, new RegExp(`my-tool \\(own, ${tree.slice(0, 12)}\\) sends its credential to https://api\\.mine\\.example, not the address given`));
   const ok = io(h, {stdin: `${value}\n`});
   assert.strictEqual(await credentials({action: 'add', name: 'my-tool', to: MINE}, ok), 0, ok.err);
-  assert.deepStrictEqual(bound(h), {origin: MINE, source: 'stored', value});
+  // (with the endpoint it was given for: its remote's URL and the tools it names -- 2b)
+  assert.deepStrictEqual(bound(h), {origin: MINE, source: 'stored', value, endpoint: {url: `${MINE}/mcp/`, headers: {}, tools: ['search']}});
   const typed = made();
   const t = io(h, {terminal: true, typed});
   assert.strictEqual(await credentials({action: 'add', name: 'my-tool'}, t), 0, t.err);
   assert.match(t.out + t.err, new RegExp(`my-tool \\(own, ${tree.slice(0, 12)}\\) declares one credential:`));
   assert.strictEqual(bound(h).value, typed);
+});
+
+// step 3: a key is given only for the tools a remote names -- an own module whose remote names none is refused before a
+// key is asked for, on standard input or at a terminal, and nothing is stored (before step 3 it was given for every tool)
+test('credentials add <own module> whose remote names no tools: refused before a key is asked, nothing stored', POSIX, async () => {
+  const {h} = home({tools: null});
+  const piped = io(h, {stdin: `${made()}\n`});
+  assert.notStrictEqual(await credentials({action: 'add', name: 'my-tool', to: MINE}, piped), 0);
+  assert.match(piped.err, /remote names no tools: a key is given only for the tools a remote names, and this version names none\. Nothing was stored\./);
+  const t = io(h, {terminal: true});
+  let asked = 0;
+  t.readHidden = async () => { asked += 1; return made(); };
+  assert.notStrictEqual(await credentials({action: 'add', name: 'my-tool'}, t), 0);
+  assert.strictEqual(asked, 0, 'never asked');
+  assert.match(t.err, /names no tools/);
+  assert.strictEqual(bound(h), null);
 });
 
 test('a start gives an own module\'s key its slot; without one it is held back for it', POSIX, async () => {

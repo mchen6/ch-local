@@ -32,7 +32,7 @@ test('install runs npm ci for the runtime alone, from its pinned lockfile', asyn
   assert.strictEqual(pkg.private, true);
   assert.deepStrictEqual(Object.keys(pkg.dependencies), RUNTIME.map(([n]) => n), 'the packs are not npm dependencies');
   assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(app, 'package-lock.json'), 'utf8')), r.lockfile);
-  assert.deepStrictEqual(io.execs.map((e) => e.args.slice(1)), [['ci', '--omit=optional', '--ignore-scripts', '--no-audit', '--no-fund', '--registry=https://registry.npmjs.org/', '--replace-registry-host=never']]);
+  assert.deepStrictEqual(io.execs.map((e) => e.args.slice(1)), [['ci', '--omit=optional', '--ignore-scripts', '--no-audit', '--no-fund', '--registry=https://registry.npmjs.org/', '--replace-registry-host=never', '--strict-ssl=true']]);
   assert.ok(io.execs.every((e) => e.cmd === io.node && /npm-cli\.js$/.test(e.args[0])), 'npm runs as node npm-cli.js, no shell');
   assert.ok(!fs.existsSync(path.join(h, 'app.new')), 'no build directory left');
 });
@@ -479,12 +479,26 @@ test('--from with this platform\'s shim in the folder: placed by its pinned sha5
   fs.chmodSync(path.join(h, 'run'), 0o700);
   fs.chmodSync(runDir, 0o700);
   fs.writeFileSync(path.join(runDir, 'failed.json'), JSON.stringify({v: 1, at: Date.now(), exit: 1, signal: null, reason: 'restarts-exhausted'}), {mode: 0o600});
-  if (process.platform !== 'win32') assert.match(await statusOf(), /^the shared runtime: gave up \(it failed 5 times in 10 minutes\); the sessions run their own runtimes for now$/m);
+  // (and the way back, business's words: restart starts it again, or a new session does once the record is 2 minutes old)
+  if (process.platform !== 'win32') assert.match(await statusOf(), /^the shared runtime: gave up \(it failed 5 times in 10 minutes\); the sessions run their own runtimes for now: `[^`]+ restart` starts it again, or a new session does after 2 minutes$/m);
   // (one a session would ignore -- stale -- is no "gave up", as the shim
   // reads it: the medium on the closing pass, 1)
   fs.writeFileSync(path.join(runDir, 'failed.json'), JSON.stringify({v: 1, at: Date.now() - 600001, exit: 1, signal: null, reason: 'restarts-exhausted'}), {mode: 0o600});
   assert.match(await statusOf(), /^the shared runtime: not running; the next session starts it$/m);
   fs.rmSync(path.join(runDir, 'failed.json'));
+  // (a start past its plain bound and still making progress: starting.json, fresh and its daemon alive -- said with
+  // when, in business's words; stale, or its daemon gone, is no start)
+  const starting = path.join(runDir, 'starting.json');
+  const put = (o) => { fs.writeFileSync(starting, JSON.stringify({v: 1, pid: process.pid, at: Date.now() - 25000, until: Date.now() + 30000, ...o}), {mode: 0o600}); };
+  // (alive: this test's own process only)
+  const statusAlive = async() => { const o = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: h}}), {alive: (pid) => pid === process.pid}); await require('../lib/packs-command').status({}, o); return o.out; };
+  put({});
+  assert.match(await statusAlive(), /^the shared runtime: starting \(since [^;]+; slower than usual\)$/m);
+  put({until: Date.now() - 1});
+  assert.match(await statusAlive(), /^the shared runtime: not running; the next session starts it$/m);
+  put({pid: process.pid + 1000000});
+  assert.match(await statusAlive(), /^the shared runtime: not running; the next session starts it$/m);
+  fs.rmSync(starting);
   const d = require('../lib/daemon');
   const realServing = d.daemonServing;
   try {
@@ -1699,18 +1713,18 @@ test('Windows: install makes a new home private, and refuses an existing one ano
   const made = [];
   const h = path.join(home(), 'new-home');
   const ME0 = 'S-1-5-21-1-2-3-1001';
-  const PRIVATE0 = {user: ME0, owner: ME0, otherAces: false, rules: [{sid: ME0, rights: 2032127, type: 'Allow', inheritOnly: false}]};
+  const PRIVATE0 = {user: ME0, owner: ME0, otherAces: false, reader: 'directory', rules: [{sid: ME0, rights: 2032127, type: 'Allow', inheritOnly: false}]};
   assert.strictEqual(ensureHome(h, 'win32', {makePrivateDirs: (dirs, read) => { made.push([dirs, read]); return [PRIVATE0]; }}), true);
   // (read is never empty: makePrivateDirs refuses an empty list)
   assert.deepStrictEqual(made, [[[h], [h]]], 'made private as it is made, its ACL read back');
   const ME = 'S-1-5-21-1-2-3-1001';
-  const OPEN = {user: ME, owner: ME, otherAces: false, rules: [{sid: 'S-1-1-0', rights: 1245631, type: 'Allow', inheritOnly: false}]};
-  const PRIVATE = {user: ME, owner: ME, otherAces: false, rules: [{sid: ME, rights: 2032127, type: 'Allow', inheritOnly: false}]};
+  const OPEN = {user: ME, owner: ME, otherAces: false, reader: 'directory', rules: [{sid: 'S-1-1-0', rights: 1245631, type: 'Allow', inheritOnly: false}]};
+  const PRIVATE = {user: ME, owner: ME, otherAces: false, reader: 'directory', rules: [{sid: ME, rights: 2032127, type: 'Allow', inheritOnly: false}]};
   // (a lookup that names none: on a Windows runner Windows' own would name S-1-1-0, in the runner's language)
   const unnamed = () => ({names: {}, machine: null, localAppData: null});
   assert.strictEqual(unsafeHomeLine(h, 'win32', {fileAcl: () => PRIVATE}), null);
   assert.strictEqual(unsafeHomeLine(h, 'win32', {fileAcl: () => OPEN, principalNames: unnamed}), 'this home can be changed by S-1-1-0, so another account could change what runs from it; it may already have been changed: move it aside and install again');
-  const READABLE = {user: ME, owner: ME, otherAces: false, rules: [{sid: 'S-1-1-0', rights: 1179817, type: 'Allow', inheritOnly: false}]};
+  const READABLE = {user: ME, owner: ME, otherAces: false, reader: 'directory', rules: [{sid: 'S-1-1-0', rights: 1179817, type: 'Allow', inheritOnly: false}]};
   assert.match(String(unsafeHomeLine(h, 'win32', {fileAcl: () => READABLE, principalNames: unnamed})), /^this home is readable by S-1-1-0, so another account could read what is stored in it, its credentials included; make it a folder only you can read, in Windows PowerShell \(powershell\.exe\): icacls '/);
 });
 
@@ -1788,7 +1802,7 @@ test('install writes its launcher 0600, even over an older 0664 one (high L6)', 
 test('Windows: a new home whose DACL is not private after makePrivateDirs is refused (high L5)', () => {
   const {ensureHome} = require('../lib/home');
   const ME = 'S-1-5-21-1-2-3-1001';
-  const OPEN = {user: ME, owner: ME, otherAces: false, rules: [{sid: 'S-1-1-0', rights: 1245631, type: 'Allow', inheritOnly: false}]};
+  const OPEN = {user: ME, owner: ME, otherAces: false, reader: 'directory', rules: [{sid: 'S-1-1-0', rights: 1245631, type: 'Allow', inheritOnly: false}]};
   assert.throws(() => ensureHome(path.join(home(), 'h2'), 'win32', {makePrivateDirs: () => [OPEN]}), /could not be made private: it is accessible by S-1-1-0/);
 });
 
@@ -1797,7 +1811,7 @@ test('Windows: a new home whose DACL is not private after makePrivateDirs is ref
 test('a first install under a folder another user could write in is refused, and makes nothing', {skip: process.platform === 'win32' && 'POSIX modes'}, async () => {
   const r = release();
   const os = require('node:os');
-  const parent = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-first-above-')));
+  const parent = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-first-above-')));
   fs.chmodSync(parent, 0o777);
   try {
     const h = path.join(parent, 'new-home');
@@ -1815,7 +1829,7 @@ test('a first install under a folder another user could write in is refused, and
 test('Windows: a new home that is not empty once its DACL is set is refused (F4)', () => {
   const {ensureHome} = require('../lib/home');
   const ME = 'S-1-5-21-1-2-3-1001';
-  const PRIVATE = {user: ME, owner: ME, otherAces: false, rules: [{sid: ME, rights: 2032127, type: 'Allow', inheritOnly: false}]};
+  const PRIVATE = {user: ME, owner: ME, otherAces: false, reader: 'directory', rules: [{sid: ME, rights: 2032127, type: 'Allow', inheritOnly: false}]};
   const h = path.join(home(), 'planted');
   assert.throws(() => ensureHome(h, 'win32', {makePrivateDirs: ([d]) => { fs.writeFileSync(path.join(d, 'planted.js'), 'x'); return [PRIVATE]; }}), /is not empty/);
 });
@@ -1838,8 +1852,8 @@ test('install replaces a launcher that is a link, never writing through it (F8)'
 test('fixHint on a folder grants inheritable full control, so its own files stay reachable (F13)', () => {
   const {fixHint} = require('../lib/win-acl');
   const acl = {user: 'S-1-5-21-1-2-3-1001', owner: 'S-1-5-21-1-2-3-1001', rules: [{sid: 'S-1-1-0'}]};
-  assert.match(fixHint('C:\\h', acl, {directory: true}), /'\*S-1-5-21-1-2-3-1001:\(OI\)\(CI\)F' '\*S-1-5-18:\(OI\)\(CI\)F'/);
-  assert.match(fixHint('C:\\h\\f', acl), /'\*S-1-5-21-1-2-3-1001:F' '\*S-1-5-18:F'/);
+  assert.match(fixHint('C:\\h', {...acl, reader: 'directory'}, {directory: true}), /'\*S-1-5-21-1-2-3-1001:\(OI\)\(CI\)F' '\*S-1-5-18:\(OI\)\(CI\)F'/);
+  assert.match(fixHint('C:\\h\\f', {...acl, reader: 'file'}), /'\*S-1-5-21-1-2-3-1001:F' '\*S-1-5-18:F'/);
 });
 
 test('only lib/ceiling.js says "the operator\'s ceiling file": an open home is said as the home\'s (F7)', () => {

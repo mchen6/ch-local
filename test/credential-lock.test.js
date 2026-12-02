@@ -1,5 +1,6 @@
 'use strict';
 require('./tmp-dirs');
+const {readAs, asDir} = require('./win-acl-reader');
 // The stored credentials' lock (post-rel cred-race): every change to the
 // store (credentials add, credentials remove, uninstall's removal) is made
 // under <home>/credentials.lock, lib/lock.js's protocol with its started
@@ -35,8 +36,8 @@ function home() {
   const {storeModule, writeHome} = require('./store-helpers');
   const pkgs = {
     '@countinghouse/ch-pack-ci-failure-triage': {role: 'scenario'},
-    [ACCESS]: {role: 'part', remotes: [{name: 'github', url: `${ORIGIN}/mcp/`, credential: VAR}]},
-    [OTHER]: {role: 'part', remotes: [{name: 'other', url: `${OTHER_ORIGIN}/mcp/`, credential: 'OTHER_TOKEN'}]},
+    [ACCESS]: {role: 'part', remotes: [{name: 'github', url: `${ORIGIN}/mcp/`, credential: VAR, tools: ['actions_list', 'get_job_logs', 'list_commits']}]},
+    [OTHER]: {role: 'part', remotes: [{name: 'other', url: `${OTHER_ORIGIN}/mcp/`, credential: 'OTHER_TOKEN', tools: ['search']}]},
   };
   for (const [name, countinghouse] of Object.entries(pkgs)) storeModule(h, name, '1.0.0', {countinghouse});
   writeHome(h, {'ci-failure-triage': Object.fromEntries(Object.keys(pkgs).map((n) => [n, '1.0.0']))});
@@ -130,7 +131,7 @@ test('an add, then an uninstall --keep-data beside it: the uninstall waits, remo
   const adding = child({op: 'add', home: h, user, name: 'ch-other-step', value: made(), to: OTHER_ORIGIN, slowMs: 1500});
   await adding.ready;
   const u = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: h}, homedir: user, answers: ['yes']}), {pid: 4243, hostname: 'box-1'});
-  const code = await require('../lib/uninstall').uninstall({keepData: true}, u);
+  const code = await require('../lib/uninstall').uninstall({keepData: true}, Object.assign(u, {interactive: true}));
   const r = await adding.done;
   assert.strictEqual(r.code, 0, r.err);
   assert.strictEqual(code, 0, u.err);
@@ -210,7 +211,7 @@ test('no home: the lock\'s function never runs unlocked, and no lock or home is 
 test('an uninstall whose store lock can\'t be made, or is held, says so and removes nothing, never an unhandled error', async () => {
   const uninstall = (h, extra = {}) => {
     const u = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: h}, homedir: tmp('ch-credlock-user-'), answers: ['yes']}), {pid: 4244, hostname: 'box-1'}, extra);
-    return require('../lib/uninstall').uninstall({}, u).then((code) => ({code, u}));
+    return require('../lib/uninstall').uninstall({}, Object.assign(u, {interactive: true})).then((code) => ({code, u}));
   };
   // can't be made (packs.lock can: the store's own lock fails, as a full
   // disk or a link refused would make it)
@@ -277,7 +278,7 @@ test('Windows (win-acl stubbed): a lock taken over before the rename leaves the 
   const me = 'S-1-5-21-1-2-3-1001';
   const mine = {owner: me, user: me, otherAces: false, rules: [{sid: me, type: 'Allow', rights: 2032127}, {sid: 'S-1-5-18', type: 'Allow', rights: 2032127}]};
   const {privateProblem} = require('../lib/win-acl');
-  const acl = {privateProblem, fileAcl: () => mine, makePrivateDirs: (dirs) => dirs.map(() => mine), createPrivate: (file, data) => fs.writeFileSync(file, data, {flag: 'wx'})};
+  const acl = {privateProblem, fileAcl: (p) => readAs(p, mine), makePrivateDirs: (dirs) => dirs.map(() => asDir(mine)), createPrivate: (file, data) => fs.writeFileSync(file, data, {flag: 'wx'})};
   const lost = () => { throw Object.assign(new Error('gone'), {code: 'LOCK_LOST'}); };
   // lost from the start: nothing made, the directory included
   assert.throws(() => store.bind(h, OTHER, 'OTHER_TOKEN', {origin: OTHER_ORIGIN, source: 'stored', value: made()}, {platform: 'win32', acl, held: store.testOnlyHeld(lost)}),
@@ -351,7 +352,7 @@ test('a taken-over holder makes no credentials directory', () => {
 test('uninstall: a store that can\'t be removed leaves the record and says so, exit 1; a home kept by a waiter is said as left', async () => {
   const uninstall = (h) => {
     const u = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: h}, homedir: tmp('ch-credlock-user-'), answers: ['yes']}), {pid: 4245, hostname: 'box-1'});
-    return require('../lib/uninstall').uninstall({}, u).then((code) => ({code, u}));
+    return require('../lib/uninstall').uninstall({}, Object.assign(u, {interactive: true})).then((code) => ({code, u}));
   };
   const h = home();
   const value = made();

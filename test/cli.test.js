@@ -1,5 +1,7 @@
 'use strict';
 require('./tmp-dirs');
+// (a home as lib/home.js takes it: on Windows the kernel's real path, as its temp folder may be spelled short)
+const asTaken = (d) => (process.platform === 'win32' ? require('node:fs').realpathSync.native(d) : d);
 // bin/ch-local.js snippet: stdout is the entry alone (pipe it), stderr says
 // which node was pinned and how to reprint.
 const test = require('node:test');
@@ -14,7 +16,7 @@ const BIN = path.join(__dirname, '..', 'bin', 'ch-local.js');
 const run = (args, env) => spawnSync(process.execPath, [BIN, ...args], {encoding: 'utf8', env: {...process.env, ...env}});
 
 test('a command run from a directory that no longer exists still answers as ch-local, not with a stack', {skip: process.platform === 'win32' && 'Windows cannot remove a working directory'}, () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-local-'));
+  const home = asTaken(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-local-')));
   const gone = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-local-gone-'));
   try {
     const r = spawnSync('sh', ['-c', 'cd "$1" && rmdir "$1" && exec "$2" "$3" snippet cursor', 'sh', gone, process.execPath, BIN], {encoding: 'utf8', env: {...process.env, COUNTINGHOUSE_HOME: home}});
@@ -27,7 +29,7 @@ test('a command run from a directory that no longer exists still answers as ch-l
 });
 
 test('snippet prints the entry for this machine: the running node and the home\'s launcher', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-local-'));
+  const home = asTaken(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-local-')));
   try {
     const r = run(['snippet', 'cursor'], {COUNTINGHOUSE_HOME: home, GITHUB_TOKEN: 'secret-value-123'});
     assert.strictEqual(r.status, 0, r.stderr);
@@ -110,14 +112,23 @@ test('the usage\'s install forms name no --from; the development route is said a
 // The real io's question (bin/ch-local.js realIo.ask): the answer is resolved
 // before readline closes, since close() fires the 'close' listener at once.
 // Every yes/no answer was read as empty, on a terminal and over a pipe alike.
-test('a yes answered on stdin reaches the command: uninstall over a pipe removes the home', () => {
+test('a yes answered on stdin reaches the asker: realIo.ask resolves the line read', () => {
+  const r = spawnSync(process.execPath, ['-e', `require(${JSON.stringify(BIN)}).realIo().ask('Go? ').then((a) => process.stdout.write(JSON.stringify(a)))`],
+    {encoding: 'utf8', input: 'yes\n'});
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(r.stdout, '"yes"');
+});
+
+// uninstall is confirmed at a terminal (lib/confirm-rule.js): a yes piped in removes nothing
+test('uninstall over a pipe is refused, a piped yes notwithstanding: exit 2, the home kept', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-local-ask-'));
   fs.mkdirSync(path.join(home, 'bin'));
   fs.writeFileSync(path.join(home, 'settings.json'), '{}');
   const r = spawnSync(process.execPath, [BIN, 'uninstall'], {encoding: 'utf8', input: 'yes\n', env: {...process.env, COUNTINGHOUSE_HOME: home}});
   try {
-    assert.strictEqual(r.status, 0, r.stdout + r.stderr);
-    assert.ok(!fs.existsSync(home), 'removed on yes');
+    assert.strictEqual(r.status, 2, r.stdout + r.stderr);
+    assert.match(r.stdout + r.stderr, /uninstall is confirmed at a terminal: run .*uninstall in one; nothing was removed/);
+    assert.ok(fs.existsSync(path.join(home, 'bin')), 'kept');
   } finally {
     fs.rmSync(home, {recursive: true, force: true});
   }
@@ -160,7 +171,8 @@ test('only bin/ch-local.js builds an io that claims a terminal, and only from th
   // (every shipped directory: package.json's files, bin/, lib/ and clients/)
   const shipped = (d) => fs.readdirSync(path.join(ROOT, d), {recursive: true}).filter((f) => String(f).endsWith('.js')).map((f) => path.join(ROOT, d, String(f)));
   const files = [...shipped('bin'), ...shipped('lib'), ...shipped('clients')];
-  assert.deepStrictEqual(require('../package.json').files, ['bin/', 'lib/', 'clients/'], 'the pin covers what is shipped');
+  // (locales/ is language data, no code: test/locale.test.js holds it to that)
+  assert.deepStrictEqual(require('../package.json').files, ['bin/', 'lib/', 'clients/', 'locales/'], 'the pin covers what is shipped');
   const claims = [];
   for (const file of files) {
     for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
@@ -168,21 +180,22 @@ test('only bin/ch-local.js builds an io that claims a terminal, and only from th
       // (an object's key -- at a line's start, or after { or , -- whose
       // value is anything but false: an io that says it has no terminal
       // only adds a refusal)
-      for (const m of line.matchAll(/(?:^|[{,])\s*(interactive|stdoutTTY|stdinIsTTY|terminal)\s*:\s*([^,}\n]+)/g)) {
+      for (const m of line.matchAll(/(?:^|[{,])\s*(interactive|stdoutTTY|stderrTTY|stdinIsTTY|terminal)\s*:\s*([^,}\n]+)/g)) {
         if (m[2].trim() !== 'false') claims.push(`${path.relative(ROOT, file).split(path.sep).join('/')}: ${m[1]}: ${m[2].trim()}`);
       }
       // (an assignment, or a shorthand key, claims one too)
-      for (const m of line.matchAll(/\.(interactive|stdoutTTY|stdinIsTTY|terminal)\s*=(?!=)\s*([^;\n]+)/g)) claims.push(`${path.relative(ROOT, file).split(path.sep).join('/')}: ${m[1]} = ${m[2].trim()}`);
-      for (const m of line.matchAll(/[{,]\s*(interactive|stdoutTTY|stdinIsTTY)\s*[,}]/g)) claims.push(`${path.relative(ROOT, file).split(path.sep).join('/')}: ${m[1]} (shorthand)`);
+      for (const m of line.matchAll(/\.(interactive|stdoutTTY|stderrTTY|stdinIsTTY|terminal)\s*=(?!=)\s*([^;\n]+)/g)) claims.push(`${path.relative(ROOT, file).split(path.sep).join('/')}: ${m[1]} = ${m[2].trim()}`);
+      for (const m of line.matchAll(/[{,]\s*(interactive|stdoutTTY|stderrTTY|stdinIsTTY)\s*[,}]/g)) claims.push(`${path.relative(ROOT, file).split(path.sep).join('/')}: ${m[1]} (shorthand)`);
       // (and a getter: bin/ch-local.js reads the real ones only when asked,
       // so `session` never opens a stdio pipe before the shim runs: #120)
-      for (const m of line.matchAll(/\bget\s+(interactive|stdoutTTY|stdinIsTTY|terminal)\s*\(\)\s*\{\s*return\s+([^;}]+?)\s*;?\s*\}/g)) {
+      for (const m of line.matchAll(/\bget\s+(interactive|stdoutTTY|stderrTTY|stdinIsTTY|terminal)\s*\(\)\s*\{\s*return\s+([^;}]+?)\s*;?\s*\}/g)) {
         if (m[2].trim() !== 'false') claims.push(`${path.relative(ROOT, file).split(path.sep).join('/')}: ${m[1]}: ${m[2].trim()}`);
       }
     }
   }
   assert.deepStrictEqual(claims.sort(), [
     'bin/ch-local.js: interactive: Boolean(process.stdin.isTTY)',
+    'bin/ch-local.js: stderrTTY: Boolean(process.stderr.isTTY)',
     'bin/ch-local.js: stdinIsTTY: Boolean(process.stdin.isTTY)',
     'bin/ch-local.js: stdoutTTY: Boolean(process.stdout.isTTY)',
     'bin/ch-local.js: terminal: Boolean(process.stdin.isTTY && process.stderr.isTTY)'
@@ -190,7 +203,7 @@ test('only bin/ch-local.js builds an io that claims a terminal, and only from th
 });
 
 test('add-module run with no terminal (pipes both ways) is refused, naming the command, and asks nothing', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-local-'));
+  const home = asTaken(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-local-')));
   try {
     const r = spawnSync(process.execPath, [BIN, 'add-module', path.join(home, 'mine')], {encoding: 'utf8', input: 'y\n', env: {...process.env, COUNTINGHOUSE_HOME: home}});
     assert.strictEqual(r.status, 2, `${r.stdout}\n${r.stderr}`);
@@ -217,7 +230,7 @@ test('a command acting on a home another user could change refuses it, exit 2, n
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-local-open-'));
   fs.chmodSync(home, 0o777);
   try {
-    for (const args of [['status'], ['rollback', '--yes'], ['settings', 'set', 'requestTimeout', '30000'], ['credentials', 'list'], ['uninstall'], ['upgrade', '--check'], ['remove-pack', 'x']]) {
+    for (const args of [['status'], ['rollback'], ['settings', 'set', 'requestTimeout', '30000'], ['credentials', 'list'], ['uninstall'], ['upgrade', '--check'], ['remove-pack', 'x']]) {
       const r = run(args, {COUNTINGHOUSE_HOME: home});
       assert.strictEqual(r.status, 2, `${args.join(' ')}: ${r.stderr}`);
       assert.match(r.stderr, /so another user could change what runs from it/, args.join(' '));

@@ -1,5 +1,7 @@
 'use strict';
 require('./tmp-dirs');
+// (a home as lib/home.js takes it: on Windows the kernel's real path, as its temp folder may be spelled short)
+const asTaken = (d) => (process.platform === 'win32' ? require('node:fs').realpathSync.native(d) : d);
 // One install with the real npm: this repository packed into a tarball, pinned,
 // installed into a temporary home, and run through <home>/bin/ch-local.js the
 // way a client runs it. ch-local's only dependencies are bundled in its tarball, so npm needs no network.
@@ -18,7 +20,7 @@ const pkg = require('../package.json');
 
 test('a real install of this launcher runs from <home>/bin/ch-local.js', {timeout: 120000}, async () => {
   const from = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-real-from-'));
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-real-home-'));
+  const home = asTaken(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-real-home-')));
   try {
     const io = {
       out: '', err: '', env: {COUNTINGHOUSE_HOME: home}, node: process.execPath, version: process.version, platform: process.platform, homedir: os.homedir,

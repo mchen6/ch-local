@@ -37,12 +37,33 @@ function defaultHome(env, platform = process.platform, homedir = os.homedir) {
     err.code = 'HOME_NO_LOCALAPPDATA';
     throw err;
   }
+  // (on a share, the default home would be too: refused as COUNTINGHOUSE_HOME on one is -- the code review of #260, I5)
+  if (isShare(local)) {
+    const err = new Error(`LOCALAPPDATA is on a network share ("${local}"): countinghouse runs code from its home, so the home must be on this computer. Set COUNTINGHOUSE_HOME to a local folder.`);
+    err.code = 'HOME_ON_SHARE';
+    throw err;
+  }
   return path.win32.join(local, 'countinghouse');
+}
+// A home on a network share (\\server\share, //server/share, \\?\UNC\..., any path a Windows process reads through two
+// leading separators) runs code another computer can change: refused (1.1; business's words).
+// lib/home.js's rule, repeated here (the plugin is copied on its own): test/plugin.test.js holds both to the same words.
+// \\server\share and //server/share, and the long form \\?\UNC\server\share; never \\?\C:\ or \\.\C:\, a drive of this computer
+const isShare = (p) => /^[\\/]{2}(?![?.][\\/])/.test(p) || /^[\\/]{2}[?.][\\/]UNC[\\/]/i.test(p);
+function shareProblem(set, platform) {
+  if (platform !== 'win32' || !isShare(set)) return null;
+  const err = new Error(`COUNTINGHOUSE_HOME is on a network share ("${set}"): countinghouse runs code from its home, so the home must be on this computer. Point COUNTINGHOUSE_HOME at a local folder, or unset it.`);
+  err.code = 'HOME_ON_SHARE';
+  return err;
 }
 function whereIs(env, platform = process.platform, homedir = os.homedir) {
   const set = env.COUNTINGHOUSE_HOME;
   const p = platform === 'win32' ? path.win32 : path;
+  // (the path as given: this only finds the launcher's file to run, and ch-local takes the home's identity itself --
+  // lib/home.js identity, the kernel's real path on Windows -- refusing a mapped drive there)
   if (typeof set !== 'string' || set === '') return p.join(defaultHome(env, platform, homedir), 'bin', 'ch-local.js');
+  const share = shareProblem(set, platform);
+  if (share != null) throw share;
   if (!isFullPath(set, platform)) return null;
   return p.join(p.normalize(set), 'bin', 'ch-local.js');
 }
@@ -68,7 +89,7 @@ const OPEN = 'so another user could change what runs from it';
 // rule is lib/command-line.js UNSAFE_ANY's, copied (a test checks the two
 // agree: the reviewer's high on #126, L8); built when used, so a Node too old
 // for its \p{} still gets the one-line message below.
-const UNSAFE_SOURCE = "[\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\"`$\\\\%!^\\u2018-\\u201f\\u200b-\\u200f\\u2028\\u2029\\u202a-\\u202e\\u2060-\\u2069\\u3164\\ufe00-\\ufe0f\\ufeff\\uffa0\\ufff0-\\ufffb\\u{e0000}-\\u{e007f}]|[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]";
+const UNSAFE_SOURCE = "[\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\"`$\\\\%!^\\u2018-\\u201f\\u200b-\\u200f\\u2028\\u2029\\u202a-\\u202e\\u2060-\\u2069\\u2800\\u3164\\ufe00-\\ufe0f\\ufeff\\uffa0\\ufff0-\\ufffb\\u{e0000}-\\u{e007f}\\u{e0100}-\\u{e01ef}]|[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]";
 const plain = (p, platform = process.platform) => !new RegExp(UNSAFE_SOURCE, 'u').test(platform === 'win32' ? p.replace(/\\/g, '/') : p);
 const shown = (p, platform = process.platform) => (plain(p, platform) ? `"${p}"` : '"<its folder>"');
 // The folders above a home (POSIX, as lib/home.js aboveProblem says it; the reviewer on #126 (a)), by countinghouse
@@ -114,7 +135,8 @@ function aboveProblem(home) {
 // home, launcher: as found by the home rule -> {problem} (the line, with the
 // fix) | {launcher} (the launcher's real path, the one checked and the one to
 // run: the medium on A-home-check, 3). fileAcls: a test's.
-function homeProblem(home, launcher, {platform = process.platform, fileAcls = null} = {}) {
+// named: [the variable the home comes from, its value as set], for a share's words; realpath: the kernel's, a test's own
+function homeProblem(home, launcher, {platform = process.platform, fileAcls = null, named = null, realpath = fs.realpathSync.native} = {}) {
   const items = [[home, true], [path.dirname(launcher), true], [launcher, false]];
   const reals = [];
   // (a launcher that is a link: its real folder is not the one checked, and
@@ -125,7 +147,15 @@ function homeProblem(home, launcher, {platform = process.platform, fileAcls = nu
   for (let i = 0; i < items.length; i++) {
     const [p, directory] = items[i];
     let real;
-    try { real = fs.realpathSync.native(p); } catch (err) { return {problem: `${p} could not be read (${err.code || err.message})`}; }
+    try { real = realpath(p); } catch (err) { return {problem: `${p} could not be read (${err.code || err.message})`}; }
+    // (the home on a network share by its real path -- a mapped drive's too -- is refused before anything of it runs, in
+    // lib/home.js's words: the launcher run from there is another computer's to change)
+    if (i === 0 && platform === 'win32' && isShare(real)) {
+      const [name, value] = named || ['COUNTINGHOUSE_HOME', home];
+      return {share: true, problem: name === 'LOCALAPPDATA'
+        ? `LOCALAPPDATA is on a network share ("${value}"): countinghouse runs code from its home, so the home must be on this computer. Set COUNTINGHOUSE_HOME to a local folder.`
+        : `COUNTINGHOUSE_HOME is on a network share ("${value}"): countinghouse runs code from its home, so the home must be on this computer. Point COUNTINGHOUSE_HOME at a local folder, or unset it.`};
+    }
     let st;
     try { st = fs.statSync(real); } catch (err) { return {problem: `${real} could not be read (${err.code || err.message})`}; }
     // (a wrong type is a broken install, not another user's: L8)
@@ -161,6 +191,12 @@ function homeProblem(home, launcher, {platform = process.platform, fileAcls = nu
       // (owned by another: never /setowner, which would take what is theirs:
       // remove it and install again, L8)
       const a = acls[i];
+      // (read by the other reader: it changed kind since its lstat, what a swap looks like: the line alone, since a changed
+      // kind is no proof of another user, and moved aside, never repaired, whoever it names as owner)
+      if (winAcl.readerMismatch(a, directory)) return {problem: `${why}; it may already have been changed: move the home aside and install again`};
+      // (no access list at all, as on a FAT32 or exFAT drive, whoever it names as owner -- such a volume may name Everyone: said
+      // plainly, as lib/home.js says it, and moved aside, never repaired)
+      if (a != null && a.noDacl === true) return {problem: `${reals[i]} has no access list (as on a FAT32 or exFAT drive), so anyone could change what runs from it; it may already have been changed: move the home aside and install again`};
       if (a != null && typeof a.owner === 'string' && ![a.user, winAcl.SYSTEM, winAcl.ADMINISTRATORS].includes(a.owner)) return {problem: `${why}, ${OPEN}; remove it and install again`};
       // another account holding more than it may (privateProblem's "accessible by"): every one holding the strongest right, by SID
       // (no name lookup on the way to a start), and the verb that right takes, as lib/home.js says it: changeable, or readable
@@ -201,19 +237,56 @@ function main() {
   const named = shown != null ? ` (with COUNTINGHOUSE_HOME set to ${shown})` : '';
   if (!fs.existsSync(launcher)) fail(`the launcher is not installed at ${launcher}; install it with: npx @countinghouse/ch-local@latest install --pack ci-failure-triage${named}`);
   // (nothing runs from a home another user could change: exit 2)
-  const checked = homeProblem(path.dirname(path.dirname(launcher)), launcher);
-  if (checked.problem != null) fail(`${checked.problem}; nothing was started`, 2);
+  const checked = runHome(launcher, process.argv.slice(2), {named: set != null ? ['COUNTINGHOUSE_HOME', process.env.COUNTINGHOUSE_HOME] : ['LOCALAPPDATA', process.env.LOCALAPPDATA],
+    dropped: dropClientCa(process.env)});
+  // (refused: said, exit 2; otherwise the launcher runs, in place of this process or as its child)
+  if (checked.problem != null) fail(checked.share === true ? checked.problem : `${checked.problem}; nothing was started`, 2);
+}
+
+// The client's NODE_EXTRA_CA_CERTS dropped from env (extra certificate authorities come from ch-local's own setting
+// extraCaCerts only -- lib/extra-ca.js; 1.1), any case on Windows, with an inherited marker -- a client's own -- never
+// passed on -> [the names dropped]
+function dropClientCa(env, platform = process.platform) {
+  const isName = (k, name) => (platform === 'win32' ? k.toUpperCase() === name : k === name);
+  let dropped = false;
+  for (const k of Object.keys(env)) {
+    if (isName(k, 'CH_LOCAL_TRUST_IGNORED')) delete env[k];
+    else if (isName(k, 'NODE_EXTRA_CA_CERTS')) { delete env[k]; dropped = true; }
+  }
+  return dropped ? ['NODE_EXTRA_CA_CERTS'] : [];
+}
+
+// Runs the home's launcher in place of this process, after the home's checks -- the one rule for every way into a home
+// from outside it: the plugin's entry (main above), and ch-local's own `session` run from outside the home
+// (bin/ch-local.js: npx, as the MCP Registry's listing starts it, or a checkout).
+// launcher: <home>/bin/ch-local.js as found by the home rule; args: what it is given; named: as homeProblem takes it;
+// dropped: the trust variables the caller dropped from this process's environment, said to the launcher once, by
+// CH_LOCAL_TRUST_IGNORED as "<this pid>:<names>" (lib/extra-ca.js reads it: the pid execve keeps, or the parent's of the
+// child spawned on Windows).
+// -> {problem, share} when a check refuses (nothing of the home has run); otherwise never returns: POSIX execs the
+// launcher (the same process, stdio as given); elsewhere it runs as a child with this process's stdio, a stop passed
+// on, and this process ends the way it ended.
+// The variable that tells the home's launcher it was handed the session: "exec:<pid>" or "spawn:<the parent's pid>"
+const HANDED = 'CH_LOCAL_HANDED_TO_HOME';
+function runHome(launcher, args, {named = null, dropped = [], failWith = fail} = {}) {
+  const checked = homeProblem(path.dirname(path.dirname(launcher)), launcher, {named});
+  if (checked.problem != null) return checked;
   // (the path checked is the one run)
   const run = checked.launcher;
+  if (dropped.length > 0) process.env.CH_LOCAL_TRUST_IGNORED = `${process.pid}:${dropped.join(',')}`;
   // (a failed execve ends Node 22 and 24 outright, so only a call that can't
   // fail is made: POSIX, this Node's own executable, runnable from where it
   // is. And nothing touches stdin, stdout or stderr before it, so the pipes
   // reach the launcher, and the shim after it, as the client gave them.)
+  // (the launcher run is the home's: it never hands over again -- bin/ch-local.js sessionFromOutside -- told how it was
+  // handed: "exec:<pid>", the pid execve keeps, or "spawn:<pid>", its parent's)
   if (canExec(process.platform, process.execve, process.execPath)) {
-    process.execve(process.execPath, [process.execPath, run, ...process.argv.slice(2)], process.env);
+    process.env[HANDED] = `exec:${process.pid}`;
+    process.execve(process.execPath, [process.execPath, run, ...args], process.env);
   }
-  const child = spawn(process.execPath, [run, ...process.argv.slice(2)], {stdio: 'inherit'});
-  child.on('error', (err) => fail(`could not start ${launcher} (${err.code || err.message})`));
+  process.env[HANDED] = `spawn:${process.pid}`;
+  const child = spawn(process.execPath, [run, ...args], {stdio: 'inherit', windowsHide: true});
+  child.on('error', (err) => failWith(`could not start ${launcher} (${err.code || err.message})`));
   const forward = (signal) => {
     if (child.exitCode != null || child.signalCode != null) return;
     // Windows cannot send every signal (SIGHUP throws ENOSYS): stop it plainly.
@@ -228,8 +301,9 @@ function main() {
     }
     process.exit(code != null ? code : 1);
   });
+  // (this process now waits on its child: never returns to its caller)
+  return new Promise(() => {});
 }
-
 if (require.main === module) main();
 
-module.exports = {whereIs, defaultHome, nodeOk, isFullPath, canExec, homeProblem, aboveProblem, UNSAFE_SOURCE};
+module.exports = {whereIs, defaultHome, nodeOk, isFullPath, canExec, homeProblem, aboveProblem, runHome, dropClientCa, HANDED, UNSAFE_SOURCE};

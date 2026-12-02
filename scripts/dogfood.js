@@ -73,7 +73,8 @@ function parseArgs(argv) {
 // A shell word: quoted when it holds anything but plain path characters.
 const word = (s) => (/^[A-Za-z0-9_/.:@%+=,-]+$/.test(s) ? s : `'${String(s).replace(/'/g, "'\\''")}'`);
 // (the launcher's own default: lib/home.js defaultHome, on Windows %LOCALAPPDATA%\\countinghouse)
-const DEFAULT_HOME = () => require('../lib/home').defaultHome();
+// (as every command takes it: on Windows its kernel's real path)
+const DEFAULT_HOME = () => require('../lib/home').home({...process.env, COUNTINGHOUSE_HOME: ''});
 
 // --home, else COUNTINGHOUSE_HOME as every ch-local command reads it, else the default (~/.countinghouse; on Windows
 // %LOCALAPPDATA%\countinghouse, refused, HOME_NO_LOCALAPPDATA, when LOCALAPPDATA is not set).

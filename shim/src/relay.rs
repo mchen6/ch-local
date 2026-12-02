@@ -34,9 +34,10 @@ const CLOSING_GRACE: Duration = Duration::from_secs(10);
 /// What a session that lost a record is refused with when the runtime can't
 /// resume it (a daemon death, or a resume refused): a new session can't be
 /// given back a tightening that wasn't kept.
-// (business's words: what happened, then the next step, as
-// SESSION_CANT_FALL_BACK says "restart the session"; "replay" is the shim's)
-const RECORD_LOST: &str = "ch-shim: the runtime couldn't resume this session, and a setting this session tightened couldn't be kept, so the session stops: restart it";
+// (what happened, then the next step, as the runtime's answer for the same
+// cause says it: the vectors' sessionTighteningsLostAnswer.stderr)
+const RECORD_LOST: &str =
+    "ch-shim: a setting this session tightened can no longer be kept, so its requests are refused: start a new session";
 /// What a session holding tightenings is refused with when the runtime tells
 /// it to run its own (`reason`, the op's, cleaned): a runtime of its own
 /// starts at the file's values, so never looser, it stops.
@@ -102,8 +103,8 @@ pub struct Setup {
     pub rest: Vec<OsString>,
     /// The client's environment, as the shim was given it.
     pub client_env: Vec<(OsString, OsString)>,
-    /// The client's pid, read once at startup.
-    pub parent: u32,
+    /// The client that started the shim, read once at startup.
+    pub parent: crate::process::Parent,
     pub timing: Timing,
 }
 
@@ -125,6 +126,8 @@ pub struct Timing {
     pub first_child: Duration,
     /// How long a welcomed connection waits for that run's answer (FIRST_WAIT).
     pub first_wait: Duration,
+    /// How long an attach waits on a shared runtime's start still making progress (attach::starting_cap).
+    pub starting_cap: Duration,
 }
 
 impl Default for Timing {
@@ -138,8 +141,16 @@ impl Default for Timing {
             barrier: STDOUT_BARRIER,
             first_child: child::FIRST_TIMEOUT,
             first_wait: FIRST_WAIT,
+            starting_cap: attach::COLD_BUDGET,
         }
     }
+}
+
+/// How long an attach waits on a shared runtime's start still making progress: the first attach, which holds the
+/// client's initialize, inside the client's connect limit (`cap`, attach::starting_cap); a re-attach mid-session --
+/// MCP_TIMEOUT governs only the connect -- up to the ceiling, so the calls it holds go on to a runtime still starting.
+fn starting_wait(first: bool, cap: Duration) -> Duration {
+    if first { cap } else { crate::starting::CEILING }
 }
 
 /// The longer budget, for the first attach only.
@@ -198,9 +209,10 @@ enum State {
     Draining,
     Unreachable(String),
     Closing(Instant),
-    /// A mid-session fallback refused (failed.json while holding records):
-    /// every request is answered SESSION_CANT_FALL_BACK until stdin ends,
-    /// then the shim exits non-zero. Nothing attaches again.
+    /// A session refused while holding records (a mid-session failure, a
+    /// session told to run its own runtime, a record lost): every request
+    /// is answered with the refusal's answer (refused_with) until stdin
+    /// ends, then the shim exits non-zero. Nothing attaches again.
     Refused,
 }
 
@@ -255,6 +267,12 @@ pub struct Relay {
     /// runtime is unreachable (its held requests answered) instead of
     /// retried every deadline for ever.
     settle_losses: u32,
+    /// The reason last said on stderr for being unreachable, until an attach: a background retry that fails the same way
+    /// says nothing again (an older runtime refusing for hours would fill the client's log otherwise)
+    said_unreachable: Option<String>,
+    /// What each request of a refused session is answered with: the
+    /// cant-fall-back answer, or, for a lost tightening, its own.
+    refused_with: fn(&[u8]) -> Vec<u8>,
     give_up: Option<String>,
 }
 
@@ -282,9 +300,10 @@ pub enum Exit {
         /// answer dropped (#236 section 6, failed.json).
         replay: Option<(Vec<u8>, String)>,
     },
-    /// A mid-session fallback refused: the session held records, and every
-    /// request was answered SESSION_CANT_FALL_BACK until stdin ended. The
-    /// shim exits non-zero.
+    /// A session refused while holding records: every request was answered
+    /// with the refusal's answer (SESSION_CANT_FALL_BACK, or for a lost
+    /// record SESSION_TIGHTENINGS_LOST) until stdin ended. The shim exits
+    /// non-zero.
     Refused,
 }
 
@@ -380,6 +399,8 @@ impl Relay {
             child_queue: std::collections::VecDeque::new(),
             stdout_gone: false,
             settle_losses: 0,
+            said_unreachable: None,
+            refused_with: answer::cant_fall_back,
             give_up: None,
         }
     }
@@ -428,16 +449,22 @@ impl Relay {
 
     fn attach(&mut self) {
         self.state = if matches!(self.state, State::Closing(_)) { return } else { State::Attaching };
-        let (tx, home, resume, budget) =
-            (self.tx.clone(), self.setup.home.clone(), self.resume.clone(), self.setup.timing.attach);
+        let (tx, home, resume, budget, cap) = (
+            self.tx.clone(),
+            self.setup.home.clone(),
+            self.resume.clone(),
+            self.setup.timing.attach,
+            self.setup.timing.starting_cap,
+        );
         // (only the process's first attach: a re-attach that happens to start
         // a daemon keeps its budget)
         let cold = first_attach_budget(&mut self.first_attach, self.setup.timing.cold_attach);
+        let cap = starting_wait(cold.is_some(), cap);
         thread::spawn(move || {
             let now = Instant::now();
             let got = match cold {
-                Some(c) => attach::attach_first(&home, resume.as_deref(), now + budget, now + c),
-                None => attach::attach_within(&home, resume.as_deref(), now + budget),
+                Some(c) => attach::attach_first(&home, resume.as_deref(), now + budget, now + c, cap),
+                None => attach::attach_within(&home, resume.as_deref(), now + budget, cap),
             };
             let _ = tx.send(Ev::Attached(got));
         });
@@ -448,7 +475,7 @@ impl Relay {
             Ev::Stdin(lines::Read::Line(line)) => self.line(line),
             // a refused session's unread line: the refusal, its id unknown
             Ev::Stdin(lines::Read::TooLong(_)) if self.state == State::Refused => {
-                self.say(&answer::cant_fall_back(b"null"))
+                self.say(&(self.refused_with)(b"null"))
             }
             Ev::Stdin(lines::Read::TooLong(_)) => self.say(&answer::too_long(self.limit.get())),
             Ev::Stdin(lines::Read::Eof) => return self.eof(),
@@ -456,6 +483,13 @@ impl Relay {
             Ev::Stdin(lines::Read::Chunk(_)) => {}
             Ev::Attached(Ok(a)) => return self.attached(a),
             Ev::Attached(Err(AttachError::SharedFailed(r))) => return self.shared_failed(r),
+            // (said by its own reason, the constant the answers test for, never by how the error displays)
+            Ev::Attached(Err(AttachError::DifferentReleases)) => {
+                return self.unreachable_or_end(crate::attach::UNPROVEN_PROTOCOL.to_string());
+            }
+            Ev::Attached(Err(AttachError::StillStarting)) => {
+                return self.unreachable_or_end(crate::attach::STILL_STARTING.to_string());
+            }
             Ev::Attached(Err(e)) => return self.unreachable_or_end(e.to_string()),
             Ev::Retry => {
                 if matches!(self.state, State::Unreachable(_)) {
@@ -615,15 +649,29 @@ impl Relay {
     fn answer_unreachable(&mut self, line: &[u8], why: &str) {
         // (the home's own status command, a line that runs: the reviewer)
         let status = answer::status_command(self.setup.home.root());
+        // (an unproven protocol refusal: a runtime of another release, said so with the restart and where to look --
+        // still retried, never ended)
+        let restart = answer::restart_command(self.setup.home.root());
+        let releases = why == crate::attach::UNPROVEN_PROTOCOL;
+        let starting = why == crate::attach::STILL_STARTING;
+        let one = |id: &[u8]| {
+            if releases {
+                answer::different_releases(id, &status, &restart)
+            } else if starting {
+                answer::still_starting(id)
+            } else {
+                answer::unreachable_with(id, why, &status)
+            }
+        };
         match message::classify(line) {
-            Line::Request { id, .. } => self.say(&answer::unreachable_with(&id, why, &status)),
+            Line::Request { id, .. } => self.say(&one(&id)),
             Line::Batch { ids } if !ids.is_empty() => {
                 let mut all = vec![b'['];
                 for (i, id) in ids.iter().enumerate() {
                     if i > 0 {
                         all.push(b',');
                     }
-                    all.extend_from_slice(&answer::unreachable_with(id, why, &status));
+                    all.extend_from_slice(&one(id));
                 }
                 all.push(b']');
                 self.say(&all);
@@ -741,10 +789,14 @@ impl Relay {
             // a new session can't be given back a record that wasn't kept:
             // the connection is dropped unused
             drop(a);
+            // (its own answer for the client: a tightening lost, not the
+            // shared runtime failing)
+            self.refused_with = answer::tightenings_lost;
             return self.refuse_session(RECORD_LOST);
         }
         self.generation += 1;
         self.retries = 0;
+        self.said_unreachable = None;
         self.to_runtime = a.welcome.to_runtime;
         self.limit.set((a.welcome.to_runtime.message as usize).saturating_sub(4096));
         self.resume = Some(a.welcome.resume_token.clone());
@@ -867,7 +919,8 @@ impl Relay {
                 self.state = State::Live;
                 self.settle_losses = 0;
                 // the records go back first, on every settled connection
-                // while any are held, a new session or a resumed one: the
+                // (protocol 2: an empty list when none are held), a new
+                // session or a resumed one: the
                 // runtime takes a replay only once settled, and a session
                 // lost after its settle (announced, so resumed) may never
                 // have read the one sent before. The runtime applies an
@@ -879,10 +932,10 @@ impl Relay {
                 // kept, which can only tighten too. It is ahead of every
                 // held line on this one connection, and the runtime applies
                 // it as it reads it, before the next frame
-                if !self.records.is_empty() {
-                    let frame = self.records.replay_frame();
-                    self.control(&frame);
-                }
+                // (protocol 2: after EVERY settle, an empty list when none are held -- the runtime only adds until a
+                // replay is judged, so an empty one is how it learns it may replace)
+                let frame = self.records.replay_frame();
+                self.control(&frame);
                 // the session is restored (section 6, step 4) before any of
                 // the client's held traffic reaches it
                 if self.reconnecting {
@@ -914,7 +967,21 @@ impl Relay {
                     None => self.records.lose(),
                 }
             }
-            "forget" => self.records.forget(),
+            "replace" => {
+                // the whole set, at once (never a forget then a record: a cut between them left nothing); each entry's
+                // bytes as the runtime sent them. One that can't be read keeps what was held, marked lost
+                type Fields = std::collections::BTreeMap<String, Box<serde_json::value::RawValue>>;
+                let entries = serde_json::from_slice::<Fields>(raw)
+                    .ok()
+                    .and_then(|mut f| f.remove("entries"))
+                    .and_then(|e| serde_json::from_str::<Vec<Box<serde_json::value::RawValue>>>(e.get()).ok());
+                match entries {
+                    Some(entries) => {
+                        self.records.replace(entries);
+                    }
+                    None => self.records.lose(),
+                }
+            }
             // a call the client cancelled has no answer (MCP completeness
             // section 13): its seq is forgotten, so no crash answer is made
             // for it, and a close waiting on it ends once nothing is left.
@@ -1109,8 +1176,18 @@ impl Relay {
         if matches!(self.state, State::Closing(_)) {
             return;
         }
-        if !matches!(self.state, State::Unreachable(_)) {
-            let _ = writeln!(io::stderr(), "ch-shim: countinghouse could not reach its shared runtime ({why})");
+        if !matches!(self.state, State::Unreachable(_)) && self.said_unreachable.as_deref() != Some(why.as_str()) {
+            self.said_unreachable = Some(why.clone());
+            if why == crate::attach::UNPROVEN_PROTOCOL {
+                let root = self.setup.home.root();
+                let line =
+                    answer::different_releases_line(&answer::status_command(root), &answer::restart_command(root));
+                let _ = writeln!(io::stderr(), "ch-shim: {line}");
+            } else if why == crate::attach::STILL_STARTING {
+                let _ = writeln!(io::stderr(), "ch-shim: {why}");
+            } else {
+                let _ = writeln!(io::stderr(), "ch-shim: countinghouse could not reach its shared runtime ({why})");
+            }
         }
         for line in self.held.take() {
             self.answer_unreachable(&line, &why);
@@ -1185,7 +1262,8 @@ impl Relay {
     /// The session can't go on (never looser): stderr says why; whatever is
     /// in flight on a live connection is crash-answered and the connection
     /// closed (a new generation, so its reader's events are ignored); each
-    /// held and later request is answered SESSION_CANT_FALL_BACK; at stdin's
+    /// held and later request is answered with refused_with (the
+    /// cant-fall-back answer, or one a caller set first); at stdin's
     /// end the shim exits 1.
     fn refuse_session(&mut self, why: &str) -> Option<Exit> {
         let _ = writeln!(io::stderr(), "{why}");
@@ -1207,10 +1285,11 @@ impl Relay {
     }
 
     /// One line of a refused session: each request (a batch's each) answered
-    /// SESSION_CANT_FALL_BACK; a notification gets nothing.
+    /// with refused_with; a notification gets nothing.
     fn refuse_line(&mut self, line: &[u8]) {
         if let Some((ids, batch)) = Self::ids_of(&message::classify(line)) {
-            self.answer_each(&ids, batch, answer::cant_fall_back);
+            let refused_with = self.refused_with;
+            self.answer_each(&ids, batch, refused_with);
         }
     }
 
@@ -1311,6 +1390,13 @@ pub fn own_runtime_flags(code: Option<&str>, why: Option<&str>) -> Vec<OsString>
         }
     }
     out
+}
+
+/// A shim that can name no client (no parent process, or one it can't read): its client checks can't run, so the
+/// session runs its own runtime at once -- `ch-local start`'s flags, conditions-failed and why -- and no shared runtime
+/// is attached or started for a session it would hand straight back. None when there is a client.
+pub fn no_client_flags(parent: crate::process::Parent) -> Option<Vec<OsString>> {
+    parent.unnamed_why().map(|why| own_runtime_flags(Some("conditions-failed"), Some(why)))
 }
 
 /// The per-session runtime with the shim's own stdin, unread by the shim:
@@ -1611,8 +1697,11 @@ mod tests {
         let hello: Value = serde_json::from_slice(&hello).unwrap();
         let nc: [u8; 32] = B64.decode(hello["nc"].as_str().unwrap()).unwrap().try_into().unwrap();
         let ns = [9u8; 32];
-        let prove =
-            format!("{{\"ns\":\"{}\",\"ms\":\"{}\"}}", B64.encode(ns), B64.encode(mac::server_proof(&sk, 1, &nc, &ns)));
+        let prove = format!(
+            "{{\"ns\":\"{}\",\"ms\":\"{}\"}}",
+            B64.encode(ns),
+            B64.encode(mac::server_proof(&sk, crate::handshake::PROTOCOL, &nc, &ns))
+        );
         frame::write_frame(s, Kind::Prove, prove.as_bytes(), BIG).unwrap();
         let (_, auth) = frame::read_frame(s, BIG).unwrap();
         let auth: Value = serde_json::from_slice(&auth).unwrap();
@@ -1621,6 +1710,29 @@ mod tests {
         );
         frame::write_frame(s, Kind::Welcome, w.as_bytes(), BIG).unwrap();
         auth.get("resume").and_then(Value::as_str).map(String::from)
+    }
+
+    /// `welcome`, on a connection that may already be gone (one the shim abandoned, still in the listener's backlog):
+    /// None when the handshake could not be completed, else Some(the AUTH's resume)
+    fn try_welcome(s: &mut UnixStream, token: &str) -> Option<Option<String>> {
+        let sk = secret::parse(format!("{}\n", "07".repeat(32)).as_bytes()).unwrap();
+        let (_, hello) = frame::read_frame(s, BIG).ok()?;
+        let hello: Value = serde_json::from_slice(&hello).ok()?;
+        let nc: [u8; 32] = B64.decode(hello["nc"].as_str()?).ok()?.try_into().ok()?;
+        let ns = [9u8; 32];
+        let prove = format!(
+            "{{\"ns\":\"{}\",\"ms\":\"{}\"}}",
+            B64.encode(ns),
+            B64.encode(mac::server_proof(&sk, crate::handshake::PROTOCOL, &nc, &ns))
+        );
+        frame::write_frame(s, Kind::Prove, prove.as_bytes(), BIG).ok()?;
+        let (_, auth) = frame::read_frame(s, BIG).ok()?;
+        let auth: Value = serde_json::from_slice(&auth).ok()?;
+        let w = format!(
+            r#"{{"session":"s","resumeToken":"{token}","runtimeVersion":"8.0.0","maxToRuntime":65536,"maxToShim":65536}}"#
+        );
+        frame::write_frame(s, Kind::Welcome, w.as_bytes(), BIG).ok()?;
+        Some(auth.get("resume").and_then(Value::as_str).map(String::from))
     }
 
     /// Reads frames until a control frame with this op; the M lines seen.
@@ -1660,8 +1772,12 @@ mod tests {
         frame::write_frame(s, Kind::Message, &p, BIG).unwrap();
     }
 
-    fn settled(s: &mut UnixStream) {
+    /// `settled`, and the replay a protocol-2 shim always answers it with (an empty list when it holds none): returned
+    fn settled(s: &mut UnixStream) -> Value {
         frame::write_frame(s, Kind::Control, br#"{"op":"settled"}"#, BIG).unwrap();
+        let replay = control_payload(s);
+        assert_eq!(replay["op"], "replay", "a replay after every settle: {replay}");
+        replay
     }
 
     use std::io::Read;
@@ -1673,7 +1789,13 @@ mod tests {
         let (mut client_in, input) = UnixStream::pair().unwrap();
         let sink = Sink::default();
         let relay = Relay::new(
-            Setup { home, rest: vec![], client_env: vec![], parent: 1, timing: Timing::default() },
+            Setup {
+                home,
+                rest: vec![],
+                client_env: vec![],
+                parent: crate::process::Parent::Pid(1),
+                timing: Timing::default(),
+            },
             Out::new(Box::new(sink.clone())),
         );
         let done = thread::spawn(move || relay.run(input));
@@ -1710,7 +1832,13 @@ mod tests {
         let (mut client_in, input) = UnixStream::pair().unwrap();
         let sink = Sink::default();
         let relay = Relay::new(
-            Setup { home, rest: vec![], client_env: vec![], parent: 1, timing: Timing::default() },
+            Setup {
+                home,
+                rest: vec![],
+                client_env: vec![],
+                parent: crate::process::Parent::Pid(1),
+                timing: Timing::default(),
+            },
             Out::new(Box::new(sink.clone())),
         );
         let done = thread::spawn(move || relay.run(input));
@@ -1751,7 +1879,13 @@ mod tests {
         let (client_in, input) = UnixStream::pair().unwrap();
         let sink = Sink::default();
         let relay = Relay::new(
-            Setup { home, rest: vec![], client_env: vec![], parent: 1, timing: Timing::default() },
+            Setup {
+                home,
+                rest: vec![],
+                client_env: vec![],
+                parent: crate::process::Parent::Pid(1),
+                timing: Timing::default(),
+            },
             Out::new(Box::new(sink.clone())),
         );
         (client_in, sink, thread::spawn(move || relay.run(input)))
@@ -1960,8 +2094,11 @@ mod tests {
         let hello: Value = serde_json::from_slice(&hello).unwrap();
         let nc: [u8; 32] = B64.decode(hello["nc"].as_str().unwrap()).unwrap().try_into().unwrap();
         let ns = [9u8; 32];
-        let prove =
-            format!("{{\"ns\":\"{}\",\"ms\":\"{}\"}}", B64.encode(ns), B64.encode(mac::server_proof(&sk, 1, &nc, &ns)));
+        let prove = format!(
+            "{{\"ns\":\"{}\",\"ms\":\"{}\"}}",
+            B64.encode(ns),
+            B64.encode(mac::server_proof(&sk, crate::handshake::PROTOCOL, &nc, &ns))
+        );
         frame::write_frame(s, Kind::Prove, prove.as_bytes(), BIG).unwrap();
         let (_, auth) = frame::read_frame(s, BIG).unwrap();
         let auth: Value = serde_json::from_slice(&auth).unwrap();
@@ -2051,8 +2188,11 @@ mod tests {
         let hello: Value = serde_json::from_slice(&hello).unwrap();
         let nc: [u8; 32] = B64.decode(hello["nc"].as_str().unwrap()).unwrap().try_into().unwrap();
         let ns = [9u8; 32];
-        let prove =
-            format!("{{\"ns\":\"{}\",\"ms\":\"{}\"}}", B64.encode(ns), B64.encode(mac::server_proof(&sk, 1, &nc, &ns)));
+        let prove = format!(
+            "{{\"ns\":\"{}\",\"ms\":\"{}\"}}",
+            B64.encode(ns),
+            B64.encode(mac::server_proof(&sk, crate::handshake::PROTOCOL, &nc, &ns))
+        );
         frame::write_frame(s, Kind::Prove, prove.as_bytes(), BIG).unwrap();
         let (_, auth) = frame::read_frame(s, BIG).unwrap();
         let auth: Value = serde_json::from_slice(&auth).unwrap();
@@ -2086,9 +2226,7 @@ mod tests {
         assert_eq!(welcome(&mut s3, "rt3"), None, "a new session: no resume");
         assert_eq!(control_payload(&mut s3)["op"], "client", "the client frame first");
         held(&mut client_in, &sink, b"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/list\"}\n");
-        settled(&mut s3);
-        let (kind, replay, _, _) = next_frame(&mut s3);
-        assert_eq!((kind, replay["op"].as_str()), (Kind::Control, Some("replay")), "the replay first: {replay}");
+        let replay = settled(&mut s3);
         assert_eq!(replay["entries"], serde_json::from_str::<Value>(RECORD).unwrap());
         let (kind, _, seq, line) = next_frame(&mut s3);
         assert_eq!(kind, Kind::Message, "then the held line");
@@ -2111,9 +2249,7 @@ mod tests {
         let (mut s3, _) = listener.accept().unwrap();
         welcome(&mut s3, "rt3");
         assert_eq!(control_payload(&mut s3)["op"], "client");
-        settled(&mut s3);
-        let (kind, replay, _, _) = next_frame(&mut s3);
-        assert_eq!((kind, replay["op"].as_str()), (Kind::Control, Some("replay")), "the records first: {replay}");
+        assert_eq!(settled(&mut s3)["entries"], serde_json::from_str::<Value>(RECORD).unwrap(), "the records first");
         let (kind, _, rseq, init) = next_frame(&mut s3);
         let init: Value = serde_json::from_slice(&init).unwrap();
         assert_eq!(
@@ -2152,8 +2288,7 @@ mod tests {
             drop(s);
         };
         assert_eq!(sessions, 1, "one new session");
-        settled(&mut live);
-        assert_eq!(control_payload(&mut live)["op"], "replay");
+        assert_eq!(settled(&mut live)["op"], "replay");
         drop(client_in);
         until_op(&mut live, "bye");
         drop(live);
@@ -2172,20 +2307,13 @@ mod tests {
         let (mut s3, _) = listener.accept().unwrap();
         welcome(&mut s3, "rt3");
         assert_eq!(control_payload(&mut s3)["op"], "client");
-        settled(&mut s3);
-        assert_eq!(control_payload(&mut s3)["op"], "replay");
+        assert_eq!(settled(&mut s3)["op"], "replay");
         drop(s3);
         let (mut s4, _) = listener.accept().unwrap();
         assert_eq!(welcome(&mut s4, "rt4").as_deref(), Some("rt3"), "a resume");
         assert_eq!(control_payload(&mut s4)["op"], "client");
         held(&mut client_in, &sink, b"{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/list\"}\n");
-        settled(&mut s4);
-        let (kind, replay, _, _) = next_frame(&mut s4);
-        assert_eq!(
-            (kind, replay["op"].as_str()),
-            (Kind::Control, Some("replay")),
-            "the records again on the resumed session, first: {replay}"
-        );
+        let replay = settled(&mut s4);
         assert_eq!(replay["entries"], serde_json::from_str::<Value>(RECORD).unwrap());
         let (kind, _, seq, line) = next_frame(&mut s4);
         assert_eq!(kind, Kind::Message, "then the held line");
@@ -2198,7 +2326,7 @@ mod tests {
     }
 
     #[test]
-    fn a_resumed_session_holding_no_records_sends_no_replay() {
+    fn a_resumed_session_holding_no_records_replays_an_empty_list() {
         let (home, sock) = home();
         let listener = UnixListener::bind(&sock).unwrap();
         let (mut client_in, sink, done) = start_with(home, fast());
@@ -2213,9 +2341,10 @@ mod tests {
         assert_eq!(welcome(&mut s2, "rt2").as_deref(), Some("rt1"), "a resume");
         assert_eq!(control_payload(&mut s2)["op"], "client");
         held(&mut client_in, &sink, b"{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/list\"}\n");
-        settled(&mut s2);
+        // (protocol 2: a replay after every settle, an empty list when none are held -- the runtime then may replace)
+        assert_eq!(settled(&mut s2)["entries"], serde_json::json!([]));
         let (kind, op, seq, line) = next_frame(&mut s2);
-        assert_eq!(kind, Kind::Message, "no replay: the held line comes first ({op})");
+        assert_eq!(kind, Kind::Message, "then the held line ({op})");
         assert!(String::from_utf8_lossy(&line).contains("\"id\":9"));
         reply(&mut s2, seq.unwrap(), r#"{"jsonrpc":"2.0","id":9,"result":{}}"#);
         drop(client_in);
@@ -2232,8 +2361,11 @@ mod tests {
     fn a_session_holding_tightenings_is_refused_in_these_words() {
         assert_eq!(
             RECORD_LOST,
-            "ch-shim: the runtime couldn't resume this session, and a setting this session tightened couldn't be kept, so the session stops: restart it"
+            "ch-shim: a setting this session tightened can no longer be kept, so its requests are refused: start a new session"
         );
+        // (and the wire vector's stderr for it, as the vectors are the contract)
+        let v: Value = serde_json::from_str(include_str!("../tests/vectors/contract-2.json")).unwrap();
+        assert_eq!(RECORD_LOST, v["sessionTighteningsLostAnswer"]["stderr"].as_str().unwrap());
         assert_eq!(
             cant_share_with_tightenings("token"),
             "ch-shim: this session can't share the runtime (token), and a runtime of its own wouldn't have the settings this session tightened, so the session stops: restart it"
@@ -2271,7 +2403,47 @@ mod tests {
         drop(client_in);
         assert!(matches!(done.join().unwrap(), Exit::Refused));
         let v: Value = serde_json::from_str(include_str!("../tests/vectors/contract-2.json")).unwrap();
-        let want = v["sessionCantFallBackAnswer"]["json"].as_str().unwrap().replace("\"id\":7", "\"id\":4");
+        // (its own answer: a tightening lost, not the shared runtime failing)
+        let want = v["sessionTighteningsLostAnswer"]["json"].as_str().unwrap().replace("\"id\":7", "\"id\":4");
+        assert_eq!(sink.lines(), [want]);
+    }
+
+    // (a line too long for any connection, in a session refused for a lost
+    // record: its own answer too, with a null id, as the too-long line has)
+    #[test]
+    fn a_too_long_line_in_a_session_refused_for_a_lost_record_gets_the_tightenings_lost_answer() {
+        let (home, sock) = home();
+        let listener = UnixListener::bind(&sock).unwrap();
+        let (mut client_in, sink, done) = start(home);
+        let (mut s, _) = listener.accept().unwrap();
+        welcome(&mut s, "rt1"); // maxToRuntime 65536: lines over 61440 are unread
+        until_op(&mut s, "client");
+        settled(&mut s);
+        // (a line's bound is fixed when its read begins: one line now, so the
+        // next read starts under the welcomed bound)
+        client_in.write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/x\"}\n").unwrap();
+        let _ = read_m(&mut s);
+        let big = format!(r#"{{"op":"record","entry":"{}"}}"#, "x".repeat(crate::records::MAX_BYTES));
+        frame::write_frame(&mut s, Kind::Control, big.as_bytes(), BIG).unwrap();
+        frame::write_frame(&mut s, Kind::Control, br#"{"op":"conditions?","seq":1}"#, BIG).unwrap();
+        until_op(&mut s, "client");
+        drop(s);
+        let (mut s2, _) = listener.accept().unwrap();
+        refuse_resume(&mut s2);
+        drop(s2);
+        let (mut s3, _) = listener.accept().unwrap();
+        welcome(&mut s3, "rt3");
+        while frame::read_frame(&mut s3, BIG).is_ok() {}
+        let long = format!("{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"a\",\"params\":\"{}\"}}\n", "x".repeat(70_000));
+        client_in.write_all(long.as_bytes()).unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        while sink.lines().is_empty() && Instant::now() < until {
+            thread::sleep(Duration::from_millis(10));
+        }
+        drop(client_in);
+        assert!(matches!(done.join().unwrap(), Exit::Refused));
+        let v: Value = serde_json::from_str(include_str!("../tests/vectors/contract-2.json")).unwrap();
+        let want = v["sessionTighteningsLostAnswer"]["json"].as_str().unwrap().replace("\"id\":7", "\"id\":null");
         assert_eq!(sink.lines(), [want]);
     }
 
@@ -2309,8 +2481,105 @@ mod tests {
         drop(client_in);
         assert!(matches!(done.join().unwrap(), Exit::Refused));
         let v: Value = serde_json::from_str(include_str!("../tests/vectors/contract-2.json")).unwrap();
-        let want = v["sessionCantFallBackAnswer"]["json"].as_str().unwrap().replace("\"id\":7", "\"id\":4");
+        // (its own answer: a tightening lost, not the shared runtime failing)
+        let want = v["sessionTighteningsLostAnswer"]["json"].as_str().unwrap().replace("\"id\":7", "\"id\":4");
         assert_eq!(sink.lines(), [want]);
+    }
+
+    /// The vectors' frame for a control entry, as bytes (its `hex`: kind, length, payload).
+    fn vector_frame(name: &str) -> Vec<u8> {
+        let v: Value = serde_json::from_str(include_str!("../tests/vectors/contract-2.json")).unwrap();
+        let h = v["control"][name]["hex"].as_str().unwrap();
+        (0..h.len()).step_by(2).map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap()).collect()
+    }
+
+    /// The next control frame, whole (kind, length, payload), as sent.
+    fn raw_control(s: &mut UnixStream) -> Vec<u8> {
+        loop {
+            let (kind, len) = frame::read_head(s, BIG).unwrap();
+            let mut p = vec![0u8; len as usize];
+            s.read_exact(&mut p).unwrap();
+            if kind == Kind::Control {
+                let mut whole = vec![b'C'];
+                whole.extend_from_slice(&len.to_be_bytes());
+                whole.extend_from_slice(&p);
+                return whole;
+            }
+        }
+    }
+
+    // the relay's own `replace` arm, fed the vectors' frames byte for byte (the Reviewer's M1 on #255): the set replaced
+    // whole is what the next settle replays, and an empty replace leaves an empty replay
+    #[test]
+    fn the_vectors_replace_and_replace_none_are_what_the_next_settle_replays() {
+        let (home, sock) = home();
+        let listener = UnixListener::bind(&sock).unwrap();
+        let (client_in, _sink, done) = start(home);
+        let (mut s, _) = listener.accept().unwrap();
+        welcome(&mut s, "rt1");
+        until_op(&mut s, "client");
+        frame::write_frame(&mut s, Kind::Control, br#"{"op":"settled"}"#, BIG).unwrap();
+        assert_eq!(raw_control(&mut s), vector_frame("replayNone"), "nothing held yet");
+        s.write_all(&vector_frame("replace")).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        drop(s);
+        let (mut s2, _) = listener.accept().unwrap();
+        assert_eq!(welcome(&mut s2, "rt2").as_deref(), Some("rt1"));
+        until_op(&mut s2, "client");
+        frame::write_frame(&mut s2, Kind::Control, br#"{"op":"settled"}"#, BIG).unwrap();
+        assert_eq!(raw_control(&mut s2), vector_frame("replay"));
+        s2.write_all(&vector_frame("replaceNone")).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        drop(s2);
+        let (mut s3, _) = listener.accept().unwrap();
+        welcome(&mut s3, "rt3");
+        until_op(&mut s3, "client");
+        frame::write_frame(&mut s3, Kind::Control, br#"{"op":"settled"}"#, BIG).unwrap();
+        assert_eq!(raw_control(&mut s3), vector_frame("replayNone"));
+        drop(client_in);
+        until_op(&mut s3, "bye");
+        drop(s3);
+        done.join().unwrap();
+    }
+
+    // a replace that can't be read -- no entries, or entries not a list -- keeps what was held, marked lost: replayed as it
+    // was on a resumed session, and a new session is refused rather than given less (the Reviewer's M1 on #255)
+    #[test]
+    fn a_replace_with_no_entries_or_entries_not_a_list_keeps_the_set_and_refuses_a_new_session() {
+        for bad in [&br#"{"op":"replace"}"#[..], &br#"{"op":"replace","entries":7}"#[..]] {
+            let (home, sock) = home();
+            let listener = UnixListener::bind(&sock).unwrap();
+            let (mut client_in, sink, done) = start(home);
+            let (mut s, _) = listener.accept().unwrap();
+            welcome(&mut s, "rt1");
+            until_op(&mut s, "client");
+            settled(&mut s);
+            s.write_all(&vector_frame("replace")).unwrap();
+            frame::write_frame(&mut s, Kind::Control, bad, BIG).unwrap();
+            thread::sleep(Duration::from_millis(100));
+            drop(s);
+            // resumed: the set as it was before the unreadable replace
+            let (mut s2, _) = listener.accept().unwrap();
+            assert_eq!(welcome(&mut s2, "rt2").as_deref(), Some("rt1"));
+            until_op(&mut s2, "client");
+            frame::write_frame(&mut s2, Kind::Control, br#"{"op":"settled"}"#, BIG).unwrap();
+            assert_eq!(raw_control(&mut s2), vector_frame("replay"), "{}", String::from_utf8_lossy(bad));
+            drop(s2);
+            // a new session: refused, its request answered tightenings lost
+            let (mut s3, _) = listener.accept().unwrap();
+            assert_eq!(refuse_resume(&mut s3).as_deref(), Some("rt2"));
+            drop(s3);
+            let (mut s4, _) = listener.accept().unwrap();
+            assert_eq!(welcome(&mut s4, "rt4"), None, "a new session: no resume");
+            while frame::read_frame(&mut s4, BIG).is_ok() {}
+            client_in.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"a\"}\n").unwrap();
+            thread::sleep(Duration::from_millis(100));
+            drop(client_in);
+            assert!(matches!(done.join().unwrap(), Exit::Refused), "{}", String::from_utf8_lossy(bad));
+            let v: Value = serde_json::from_str(include_str!("../tests/vectors/contract-2.json")).unwrap();
+            let want = v["sessionTighteningsLostAnswer"]["json"].as_str().unwrap().replace("\"id\":7", "\"id\":4");
+            assert_eq!(sink.lines(), [want]);
+        }
     }
 
     #[test]
@@ -2320,6 +2589,15 @@ mod tests {
         assert_eq!(first_attach_budget(&mut first, cold), Some(cold));
         assert_eq!(first_attach_budget(&mut first, cold), None, "a re-attach keeps its budget");
         assert_eq!(first_attach_budget(&mut first, cold), None);
+    }
+
+    /// The medium on the cap: the connect limit caps only the first attach's wait on a start still making progress;
+    /// a re-attach mid-session waits up to the ceiling for the calls it holds
+    #[test]
+    fn only_the_first_attach_waits_inside_the_connect_limit() {
+        let cap = Duration::from_secs(28);
+        assert_eq!(starting_wait(true, cap), cap);
+        assert_eq!(starting_wait(false, cap), crate::starting::CEILING, "a re-attach");
     }
 
     #[test]
@@ -2336,7 +2614,7 @@ mod tests {
             ..Timing::default()
         };
         let relay = Relay::new(
-            Setup { home, rest: vec![], client_env: vec![], parent: 1, timing },
+            Setup { home, rest: vec![], client_env: vec![], parent: crate::process::Parent::Pid(1), timing },
             Out::new(Box::new(sink.clone())),
         );
         let mut client_in = client_in;
@@ -2370,11 +2648,97 @@ mod tests {
         done.join().unwrap();
     }
 
+    // a peer that refuses the protocol before proving anything (a runtime of another release, or a squatter): each
+    // request is answered with the different-releases line, and the session is never ended for it -- the shim keeps
+    // retrying, and attaches once a runtime that proves itself answers (the Reviewer's ruling (a), 11-30)
+    #[test]
+    fn an_unproven_protocol_refusal_answers_different_releases_and_keeps_retrying() {
+        let (home, sock) = home();
+        let listener = UnixListener::bind(&sock).unwrap();
+        let timing = Timing {
+            attach: Duration::from_secs(1),
+            cold_attach: Duration::from_secs(1),
+            retry_unit: Duration::from_millis(100),
+            ..Timing::default()
+        };
+        let (mut client_in, sink, done) = start_with(home, timing);
+        client_in.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"a\"}\n").unwrap();
+        // every HELLO refused unproven while `more(answers out, refused so far)` -> how many were refused
+        let refuse_while = |more: &dyn Fn(usize, usize) -> bool| {
+            listener.set_nonblocking(true).unwrap();
+            let mut refused = 0;
+            let until = Instant::now() + Duration::from_secs(20);
+            while more(sink.lines().len(), refused) && Instant::now() < until {
+                match listener.accept() {
+                    Ok((mut s, _)) => {
+                        // (a peer already gone -- an attach the shim abandoned at its budget -- is skipped, never a
+                        // panic: the Reviewer's M2 on #255, a BrokenPipe on macOS)
+                        s.set_nonblocking(false).unwrap();
+                        let Ok((k, _)) = frame::read_frame(&mut s, BIG) else { continue };
+                        assert_eq!(k, Kind::Hello);
+                        if frame::write_frame(&mut s, Kind::Refused, br#"{"code":"PROTOCOL","message":"m"}"#, BIG)
+                            .is_err()
+                        {
+                            continue;
+                        }
+                        refused += 1;
+                    }
+                    Err(_) => thread::sleep(Duration::from_millis(10)),
+                }
+            }
+            listener.set_nonblocking(false).unwrap();
+            refused
+        };
+        assert!(refuse_while(&|answers, _| answers < 1) > 0);
+        let answered: Value = serde_json::from_str(&sink.lines()[0]).unwrap();
+        assert_eq!((answered["id"].as_u64(), answered["error"]["code"].as_i64()), (Some(1), Some(-32603)));
+        let message = answered["error"]["message"].as_str().unwrap();
+        assert!(
+            message.starts_with(
+                "countinghouse's runtime and this session are different releases: restart the shared runtime ("
+            ),
+            "{message}"
+        );
+        assert!(message.contains("says which one is behind"), "{message}");
+        // never ended for it: a background retry comes and is refused again, and the next request gets the same line
+        assert_eq!(refuse_while(&|_, refused| refused < 1), 1, "a retry after the first answer");
+        client_in.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"b\"}\n").unwrap();
+        refuse_while(&|answers, _| answers < 2);
+        let second: Value = serde_json::from_str(&sink.lines()[1]).unwrap();
+        assert_eq!(second["id"].as_u64(), Some(2));
+        assert_eq!(second["error"]["message"].as_str(), Some(message));
+        // a runtime that proves itself answers the next retry: attached, and a request reaches it (accepted until a
+        // handshake completes: one the shim abandoned may still wait in the backlog)
+        let mut s = loop {
+            let (mut s, _) = listener.accept().unwrap();
+            if try_welcome(&mut s, "rt1").is_some() {
+                break s;
+            }
+        };
+        until_op(&mut s, "client");
+        settled(&mut s);
+        client_in.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"c\"}\n").unwrap();
+        let (seq, body) = read_m(&mut s);
+        assert_eq!((seq, body), (Some(1), br#"{"jsonrpc":"2.0","id":3,"method":"c"}"#.to_vec()));
+        drop(client_in);
+        until_op(&mut s, "bye");
+        drop(s);
+        done.join().unwrap();
+    }
+
     fn start_with(home: Home, timing: Timing) -> (UnixStream, Sink, thread::JoinHandle<Exit>) {
+        start_for(home, timing, crate::process::Parent::Pid(1))
+    }
+
+    fn start_for(
+        home: Home,
+        timing: Timing,
+        parent: crate::process::Parent,
+    ) -> (UnixStream, Sink, thread::JoinHandle<Exit>) {
         let (client_in, input) = UnixStream::pair().unwrap();
         let sink = Sink::default();
         let relay = Relay::new(
-            Setup { home, rest: vec![], client_env: vec![], parent: 1, timing },
+            Setup { home, rest: vec![], client_env: vec![], parent, timing },
             Out::new(Box::new(sink.clone())),
         );
         (client_in, sink, thread::spawn(move || relay.run(input)))
@@ -2482,6 +2846,66 @@ mod tests {
         until_op(&mut s, "bye");
         drop(s);
         done.join().unwrap();
+    }
+
+    // a shim with no parent (a container's first process, or started across a namespace boundary) runs no child: its
+    // first client frame fails with why, and a conditions-failed hand-over says it -- never a child run for process 0
+    #[test]
+    fn a_shim_with_no_parent_starts_no_child_and_hands_over_saying_why() {
+        let (home, sock) = home();
+        let (first, gate, answered) =
+            (home.root().join("first"), home.root().join("gate"), home.root().join("answered"));
+        gated_child(&home, &first, &gate, &answered);
+        let listener = UnixListener::bind(&sock).unwrap();
+        let timing = Timing { first_wait: Duration::from_millis(300), ..Timing::default() };
+        let (client_in, _sink, done) = start_for(home, timing, crate::process::Parent::NoneSeen);
+        let (mut s, _) = listener.accept().unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        welcome(&mut s, "rt1");
+        let failed = control_payload(&mut s);
+        assert_eq!(
+            failed["why"].as_str(),
+            Some("the shim has no parent process, as when it is a container's first process"),
+            "{failed}"
+        );
+        frame::write_frame(&mut s, Kind::Control, br#"{"op":"own-runtime","reason":"conditions-failed"}"#, BIG)
+            .unwrap();
+        let Exit::OwnRuntime { code, why, .. } = done.join().unwrap() else { panic!("not handed over") };
+        assert_eq!(
+            (code.as_deref(), why.as_deref()),
+            (
+                Some("conditions-failed"),
+                Some("the shim has no parent process, as when it is a container's first process")
+            )
+        );
+        assert!(!first.exists(), "no conditions child was started");
+        // (a child started anyway -- the fault this pins -- is let go, never left waiting on its gate)
+        fs::write(&gate, "").unwrap();
+        drop(client_in);
+    }
+
+    // a shim that can name no client hands over at once, before any attach: conditions-failed and why, as start takes
+    // them; a client named, none
+    #[test]
+    fn a_shim_with_no_client_runs_its_own_runtime_at_once_with_its_reason() {
+        use crate::process::Parent;
+        let shown = |p: Parent| {
+            no_client_flags(p).map(|f| f.iter().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>())
+        };
+        assert_eq!(
+            shown(Parent::NoneSeen),
+            Some(vec![
+                "--own-runtime-reason".to_string(),
+                "conditions-failed".to_string(),
+                "--own-runtime-why".to_string(),
+                "the shim has no parent process, as when it is a container's first process".to_string()
+            ])
+        );
+        assert_eq!(
+            shown(Parent::Unreadable).map(|f| f[3].clone()),
+            Some("the shim's parent process could not be read".to_string())
+        );
+        assert_eq!(shown(Parent::Pid(1)), None);
     }
 
     // the failed first frame's why reaches the hand-over as the client's reason
@@ -2655,7 +3079,13 @@ printf '{{"status":"ok","conditions":"no","repo":"run-%s","token":null}}\n' "$((
         let (client_in, input) = UnixStream::pair().unwrap();
         drop(client_in);
         let relay = Relay::new(
-            Setup { home, rest: vec![], client_env: vec![], parent: 1, timing: Timing::default() },
+            Setup {
+                home,
+                rest: vec![],
+                client_env: vec![],
+                parent: crate::process::Parent::Pid(1),
+                timing: Timing::default(),
+            },
             Out::new(Box::new(Sink::default())),
         );
         let children = relay.children();
@@ -3084,8 +3514,8 @@ printf '{{"status":"ok","conditions":"no","repo":"run-%s","token":null}}\n' "$((
         let (mut s3, _) = listener.accept().unwrap();
         welcome(&mut s3, "rt3");
         until_op(&mut s3, "client");
-        settled(&mut s3);
-        // (the replay, on settled)
+        // (the replay, on settled: read raw here, not through settled(), which parses it)
+        frame::write_frame(&mut s3, Kind::Control, br#"{"op":"settled"}"#, BIG).unwrap();
         let (kind, len) = frame::read_head(&mut s3, BIG).unwrap();
         let mut p = vec![0u8; len as usize];
         s3.read_exact(&mut p).unwrap();
@@ -3232,7 +3662,7 @@ printf '{{"status":"ok","conditions":"no","repo":"run-%s","token":null}}\n' "$((
         let (home, _sock) = home(); // daemon.json names a socket nothing listens on
         let marker = record_spawns(&home);
         write_failed(&home, "restarts-exhausted");
-        let r = attach::attach_within(&home, None, Instant::now() + Duration::from_secs(2));
+        let r = attach::attach_within(&home, None, Instant::now() + Duration::from_secs(2), attach::COLD_BUDGET);
         assert!(
             matches!(r, Err(AttachError::SharedFailed(crate::failed::Reason::RestartsExhausted))),
             "{:?}",
@@ -3503,7 +3933,7 @@ printf '{{"status":"ok","conditions":"no","repo":"run-%s","token":null}}\n' "$((
             thread::sleep(Duration::from_millis(500));
             private(&back, &good);
         });
-        let r = attach::attach_within(&home, None, Instant::now() + Duration::from_secs(5));
+        let r = attach::attach_within(&home, None, Instant::now() + Duration::from_secs(5), attach::COLD_BUDGET);
         assert!(r.is_ok(), "{:?}", r.err().map(|e| e.to_string()));
         let _ = server.join();
     }

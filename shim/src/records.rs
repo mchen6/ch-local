@@ -1,10 +1,11 @@
 //! What the shim keeps for replay (contract 2, section 1, control `record`,
-//! `forget`, `replay`): the runtime's opaque entries, as it sent them, at
+//! `replace`, `replay`): the runtime's opaque entries, as it sent them, at
 //! most 64 and 16 KiB in all, the oldest going first. In memory only. An
 //! entry too big to keep, or one pushed out by those bounds, is remembered
 //! as lost: the tightening it carried
 //! exists, and no replay can give it back, so the session counts as holding
-//! records (never looser after a restart or a loss) until `forget`.
+//! records (never looser after a restart or a loss) until a `replace` that
+//! fits.
 
 use std::collections::VecDeque;
 
@@ -43,10 +44,19 @@ impl Records {
         true
     }
 
-    pub fn forget(&mut self) {
-        self.entries.clear();
-        self.bytes = 0;
+    /// The runtime's records replaced whole, at once (control `replace`): kept only if every entry and the whole set fit
+    /// the bounds; otherwise nothing changes but the set is marked lost (never looser: what it held stays, and the
+    /// runtime's tightening that couldn't be kept counts as held). -> whether they were kept.
+    pub fn replace(&mut self, entries: Vec<Box<RawValue>>) -> bool {
+        let bytes: usize = entries.iter().map(|e| e.get().len()).sum();
+        if entries.len() > MAX_ENTRIES || bytes > MAX_BYTES || entries.iter().any(|e| e.get().len() > MAX_BYTES) {
+            self.lost = true;
+            return false;
+        }
+        self.entries = entries.into();
+        self.bytes = bytes;
         self.lost = false;
+        true
     }
 
     pub fn is_empty(&self) -> bool {
@@ -64,7 +74,7 @@ impl Records {
         !self.entries.is_empty() || self.lost
     }
 
-    /// An entry too big to keep came since the last `forget`: a replay
+    /// An entry too big to keep came since the last `replace` that fit: a replay
     /// would give back less than the runtime was told.
     pub fn lost(&self) -> bool {
         self.lost
@@ -117,9 +127,9 @@ mod tests {
         assert!(r.bytes <= MAX_BYTES);
         assert_eq!(r.entries.len(), 1, "the second big entry pushed out everything else");
         assert!(!r.record(raw(&format!("\"{}\"", "x".repeat(MAX_BYTES)))), "one entry over 16 KiB alone");
-        r.forget();
+        assert!(r.replace(vec![]));
         assert!(r.is_empty());
-        assert!(!r.lost(), "forget clears the lost mark too");
+        assert!(!r.lost(), "a replace that fits clears the lost mark too");
         assert_eq!(r.replay_frame(), b"{\"op\":\"replay\",\"entries\":[]}");
         for i in 0..64 {
             r.record(raw(&i.to_string()));
@@ -128,7 +138,7 @@ mod tests {
     }
 
     #[test]
-    fn an_entry_too_big_to_keep_still_counts_as_held_until_forget() {
+    fn an_entry_too_big_to_keep_still_counts_as_held_until_a_replace() {
         let mut r = Records::default();
         assert!(!r.holds_any());
         assert!(!r.record(raw(&format!("\"{}\"", "x".repeat(MAX_BYTES)))));
@@ -137,7 +147,43 @@ mod tests {
         assert!(r.lost());
         r.record(raw("1"));
         assert!(r.holds_any() && r.lost(), "a later entry doesn't make up for it");
-        r.forget();
-        assert!(!r.holds_any() && !r.lost(), "forget drops all of them, the lost one too");
+        assert!(r.replace(vec![]));
+        assert!(!r.holds_any() && !r.lost(), "a replace with none drops all of them, the lost one too");
+    }
+
+    #[test]
+    fn a_replace_swaps_the_whole_set_as_the_vectors_have_it() {
+        let v: serde_json::Value = serde_json::from_str(include_str!("../tests/vectors/contract-2.json")).unwrap();
+        let mut r = Records::default();
+        for i in 0..5 {
+            r.record(raw(&i.to_string()));
+        }
+        let frame: serde_json::Value = serde_json::from_str(v["control"]["replace"]["json"].as_str().unwrap()).unwrap();
+        let entries: Vec<Box<RawValue>> =
+            frame["entries"].as_array().unwrap().iter().map(|e| raw(&e.to_string())).collect();
+        assert!(r.replace(entries));
+        let replay: serde_json::Value = serde_json::from_slice(&r.replay_frame()).unwrap();
+        assert_eq!(replay["entries"], frame["entries"], "exactly the new set, nothing of the old");
+    }
+
+    #[test]
+    fn a_replace_over_the_bounds_keeps_what_was_held_and_marks_it_lost() {
+        let mut r = Records::default();
+        r.record(raw("\"kept\""));
+        let too_many: Vec<Box<RawValue>> = (0..(MAX_ENTRIES + 1)).map(|i| raw(&i.to_string())).collect();
+        assert!(!r.replace(too_many));
+        assert_eq!(r.entries.len(), 1, "never less than it held");
+        assert_eq!(r.entries.front().unwrap().get(), "\"kept\"");
+        assert!(r.lost(), "the runtime's set couldn't be kept: counted as held");
+        assert!(!r.replace(vec![raw(&format!("\"{}\"", "x".repeat(MAX_BYTES)))]));
+        assert_eq!(r.entries.len(), 1);
+    }
+
+    // the bounds are the vectors' (the Reviewer's L4 on #634): the runtime and the shim keep records by one rule
+    #[test]
+    fn the_bounds_are_the_vectors() {
+        let v: serde_json::Value = serde_json::from_str(include_str!("../tests/vectors/contract-2.json")).unwrap();
+        assert_eq!(v["recordsBounds"]["maxEntries"].as_u64(), Some(MAX_ENTRIES as u64));
+        assert_eq!(v["recordsBounds"]["maxBytes"].as_u64(), Some(MAX_BYTES as u64));
     }
 }

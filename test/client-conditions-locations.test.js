@@ -109,10 +109,21 @@ test('#22 re-check: what could spell a hook without the plain word is unreadable
   assert.strictEqual(clientConditions(w.args()).mayElicit, true);
 });
 
-test('#22 re-check: a plugin\'s whole tree is read for *.md (its custom command, agent and skill paths)', () => {
-  const w = makeWorld();
-  w.write(path.join(w.home, '.claude', 'plugins', 'cache', 'mkt', 'p', '1.0.0', 'my-commands', 'nested', 'go.md'), '---\nhooks:\n  ElicitationResult: []\n---\n');
+test('#22 re-check: a skill\'s hook is found in a plugin\'s custom paths, plugin.json\'s or any other folder (a catalog can name one); a plain command\'s is not', () => {
+  const dir = (w) => path.join(w.home, '.claude', 'plugins', 'cache', 'mkt', 'p', '1.0.0');
+  const hooked = '---\nhooks:\n  ElicitationResult: []\n---\n';
+  let w = makeWorld();
+  w.write(path.join(dir(w), '.claude-plugin', 'plugin.json'), {name: 'p', commands: ['./my-commands']});
+  w.write(path.join(dir(w), 'my-commands', 'nested', 'skill.md'), hooked);
   assert.deepStrictEqual(clientConditions(w.args()), {mayElicit: false, why: 'plugin hook present'});
+  // (a folder plugin.json doesn't name: read all the same, as a catalog can name it)
+  w = makeWorld();
+  w.write(path.join(dir(w), 'my-commands', 'nested', 'skill.md'), hooked);
+  assert.deepStrictEqual(clientConditions(w.args()), {mayElicit: false, why: 'plugin hook present'});
+  // (a plain command: the client refuses its hooks)
+  w = makeWorld();
+  w.write(path.join(dir(w), 'commands', 'go.md'), hooked);
+  assert.strictEqual(clientConditions(w.args()).mayElicit, true);
 });
 
 test('#22 re-check: --add-dir takes every following non-flag token; a later one with a hook counts', () => {
@@ -179,6 +190,38 @@ test('#22 re-check 2: front matter as broadly as any parser takes it: an opening
     '---\nhooks:\n  "Elicit\\x61tion": [] ---\nbody\n', '﻿\n  ---\nhooks:\n  "Elicit\\x61tion": []\n', '---\nhooks: "\\u0045licitation"']) {
     const w = makeWorld();
     w.write(path.join(w.project, '.claude', 'agents', 'a.md'), text);
+    no(w);
+  }
+});
+
+// A YAML escape in front matter is unreadable only when it can spell a letter
+// (\x, \u, \U: a code point) or join two halves of a word (a backslash before
+// a line break, in a double-quoted scalar): any other decodes to punctuation,
+// white space or a control character, so no event name appears decoded that
+// does not appear raw. An escaped quote, as synced skills hold, is read.
+test('front matter: an escape that spells no letter is read; one that can spell or join a word is unreadable', () => {
+  const at = (w) => path.join(w.project, '.claude', 'skills', 's', 'SKILL.md');
+  for (const text of ['---\nname: s\ndescription: "Use it when the user says \\"open the file\\""\n---\nbody\n',
+    '---\ndescription: "a tab\\there, a slash \\/, a backslash \\\\, a newline\\n, NEL \\N, NBSP \\_, nul \\0"\n---\n',
+    // (pairs taken left to right: an escaped backslash, then a letter, is read)
+    '---\ndescription: "a \\\\d and a \\\\x45"\n---\n']) {
+    const w = makeWorld();
+    w.write(at(w), text);
+    assert.strictEqual(clientConditions(w.args()).mayElicit, true, JSON.stringify(text));
+  }
+  for (const text of ['---\nhooks:\n  "Elicit\\x61tion": []\n---\n', '---\nhooks:\n  "Elicit\\X61tion": []\n---\n',
+    '---\nhooks:\n  "\\u0045licitation": []\n---\n', '---\nhooks:\n  "\\U00000045licitation": []\n---\n',
+    '---\nhooks:\n  "Elic\\\nitation": []\n---\n', '---\nhooks:\n  "Elic\\\r\nitation": []\n---\n', '---\nhooks:\n  "Elic\\\ritation": []\n---\n',
+    // (YAML 1.1's line breaks: NEL, LS, PS)
+    '---\nhooks:\n  "Elic\\\u0085itation": []\n---\n', '---\nhooks:\n  "Elic\\\u2028itation": []\n---\n', '---\nhooks:\n  "Elic\\\u2029itation": []\n---\n',
+    // (known refusals of a backslash that means nothing: read on the raw text, it can only refuse more)
+    '---\ndescription: Files under C:\\Users\\me\n---\n',
+    // (one YAML does not know: whatever a client's parser makes of it, unreadable -- "E\licitation" may read as the event)
+    '---\nhooks:\n  "E\\licitation": []\n---\n', '---\ndescription: "a \\d"\n---\n',
+    // (a backslash at the very end)
+    '---\ndescription: "a\\']) {
+    const w = makeWorld();
+    w.write(at(w), text);
     no(w);
   }
 });

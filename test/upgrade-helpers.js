@@ -260,7 +260,10 @@ function summaryWith(code, env) {
     modules,
     // (a reader that refuses or doubts an older file says so: never the same)
     settings: {values: settings.values, kept: settings.kept, error: homeless(settings.error) || null, warning: homeless(settings.warning) || null, unreadable: settings.unreadable === true},
-    credentials: creds
+    // (the keys as each release reads them; the endpoint records beside them are a later release's own -- an older
+    // home has none, and an older release never reads them -- so they are left out of what must survive: moved on
+    // purpose with them, 2b)
+    credentials: (({records, ...keys}) => keys)(creds)
   });
 }
 
@@ -370,4 +373,4 @@ async function startAndCall(home, work, env = process.env, {alsoCall = null} = {
 // The ch-local a home runs (its launcher's version)
 const launcherVersion = (home) => JSON.parse(fs.readFileSync(path.join(home, 'app', 'node_modules', '@countinghouse', 'ch-local', 'package.json'), 'utf8')).version;
 
-module.exports = {removeTree, OWN, writeOwnModule, hasOwnModules, ownWith, ownFiles, commitHere, session, startAndCall, launcherVersion, ROOT, SCENARIO, STEP, CREDENTIAL, SETTING, run, realIo, setVersion, treeAt, workingTree, releaseFor, installWith, userDataWith, summaryWith, dataFiles, DATA_FILES};
+module.exports = {TAR, removeTree, OWN, writeOwnModule, hasOwnModules, ownWith, ownFiles, commitHere, session, startAndCall, launcherVersion, ROOT, SCENARIO, STEP, CREDENTIAL, SETTING, run, realIo, setVersion, treeAt, workingTree, releaseFor, installWith, userDataWith, summaryWith, dataFiles, DATA_FILES};

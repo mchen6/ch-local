@@ -1,0 +1,23 @@
+{
+  "device": {
+    "friendlyName": "own-caller",
+    "manufacturer": "ch-local-test",
+    "modelDescription": "Test fixture for ch-local's smoke test: an own module that calls another own module, own-callee.",
+    "serviceList": {
+      "urn:ch-local-test:serviceID:callerService": {
+        "actionList": [
+          {
+            "name": "caller_which",
+            "description": "Says which code of own-callee it reached.",
+            "input": {
+              "schema": "/callerService/caller_which/input"
+            },
+            "output": {
+              "schema": "/callerService/caller_which/output"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

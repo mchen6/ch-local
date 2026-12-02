@@ -24,7 +24,8 @@ The checks:
 - the token is in no file under the home;
 - the server exits when its client closes stdin;
 - install to first result takes under 5 minutes;
-- uninstall leaves nothing.
+- a piped `yes` to uninstall is refused, the home kept; at a terminal,
+  uninstall leaves nothing.
 
 The report is JSON, with every check, the timings and, on a failure, the
 runtime's log.

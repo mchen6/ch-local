@@ -89,11 +89,23 @@ test('describeProblem names the part that differs: role, credential, calls, a co
 test('credentialOf: the string form (0.2.0\'s) and the object form name the variable; fallbackEnv is kept apart; more than one is a problem', () => {
   const {credentialOf} = require('../lib/describe-module');
   assert.deepStrictEqual(credentialOf([{name: 'github', url: `${KEY_ORIGIN}/mcp/`, credential: 'GITHUB_TOKEN'}]).credential,
-    {variable: 'GITHUB_TOKEN', origin: KEY_ORIGIN, remote: 'github', fallback: null});
+    {variable: 'GITHUB_TOKEN', origin: KEY_ORIGIN, remote: 'github', fallback: null, endpoint: {url: `${KEY_ORIGIN}/mcp/`, headers: {}, tools: null}});
   assert.deepStrictEqual(credentialOf([{name: 'gh', url: `${KEY_ORIGIN}/mcp/`, credential: {env: 'GH_KEY', fallbackEnv: 'OTHER'}}]).credential,
-    {variable: 'GH_KEY', origin: KEY_ORIGIN, remote: 'gh', fallback: 'OTHER'});
+    {variable: 'GH_KEY', origin: KEY_ORIGIN, remote: 'gh', fallback: 'OTHER', endpoint: {url: `${KEY_ORIGIN}/mcp/`, headers: {}, tools: null}});
+  // (the endpoint the key is given for, as the runtime compares it: the URL as a URL writes it, the declared headers,
+  // the tools or null -- every tool)
+  assert.deepStrictEqual(credentialOf([{name: 'github', url: `${KEY_ORIGIN}/mcp`, headers: {'X-MCP-Readonly': 'true'}, credential: 'GITHUB_TOKEN', tools: ['b', 'a']}]).credential.endpoint,
+    {url: `${KEY_ORIGIN}/mcp`, headers: {'X-MCP-Readonly': 'true'}, tools: ['b', 'a']});
   assert.deepStrictEqual(credentialOf([{name: 'pub', url: `${KEY_ORIGIN}/mcp/`}]), {credential: null});
   assert.deepStrictEqual(credentialOf(undefined), {credential: null});
   assert.match(credentialOf([{url: `${KEY_ORIGIN}/a`, credential: 'A_KEY'}, {url: `${KEY_ORIGIN}/b`, credential: 'B_KEY'}]).problem, /more than one credential/);
   assert.match(credentialOf([{url: 'not a url', credential: 'A_KEY'}]).problem, /not an https origin/);
+});
+
+// The release pins' description of a credential stays exactly {variable, origin}: every 1.0.1 refuses a release whose
+// description holds more (test/fixtures/v1.0.1-release-pins); the endpoint is the store's, never the pins'
+test('describeModule: a credential\'s description stays {variable, origin}, whatever endpoint and tools its remote declares', () => {
+  const {describeModule} = require('../lib/describe-module');
+  const d = describeModule({name: '@countinghouse/ch-access-github', countinghouse: {role: 'part', remotes: [{name: 'github', url: `${KEY_ORIGIN}/mcp/`, headers: {'X-MCP-Readonly': 'true'}, credential: 'GITHUB_TOKEN', tools: ['actions_list']}]}}, new Map());
+  assert.deepStrictEqual(d.credentials, [{variable: 'GITHUB_TOKEN', origin: KEY_ORIGIN}]);
 });
