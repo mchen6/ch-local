@@ -800,10 +800,12 @@ function moduleMessageProblem(m) {
   if (m.credentials !== undefined) {
     if (!isObj(m.credentials)) return 'credentials';
     for (const [n, e] of Object.entries(m.credentials)) {
-      // (a binding: its slot, or {slot, url, headers, tools} naming one)
-      const shaped = (b) => isObj(b) && JSON.stringify(Object.keys(b).sort()) === '["headers","slot","tools","url"]' && typeof b.url === 'string'
-        && isObj(b.headers) && (b.tools === null || (Array.isArray(b.tools) && b.tools.length > 0));
-      const slotOf = (b) => (typeof b === 'string' ? b : (shaped(b) && typeof b.slot === 'string' ? b.slot : ''));
+      // (a binding: exactly {slot, url, headers, tools}, a slot string and a tool list of 1 to 64 distinct names -- never
+      // a bare slot nor no list: step 3)
+      const shaped = (b) => isObj(b) && JSON.stringify(Object.keys(b).sort()) === '["headers","slot","tools","url"]' && typeof b.slot === 'string'
+        && typeof b.url === 'string' && isObj(b.headers) && Array.isArray(b.tools) && b.tools.length > 0 && b.tools.length <= 64
+        && b.tools.every((t) => typeof t === 'string') && new Set(b.tools).size === b.tools.length;
+      const slotOf = (b) => (shaped(b) ? b.slot : '');
       if (!(n in m.dirs) || !isObj(e) || !Object.values(e).every((v) => isObj(v) && Object.values(v).every((b) => new RegExp(MODULE_V.slotPattern).test(slotOf(b))))) return 'credentials';
     }
   }
@@ -827,13 +829,9 @@ const holdsToTheVectors = (requests) => {
     assert.ok(SENT_TYPES.has(m.type), `a message of a type the vectors define: ${JSON.stringify(m)}`);
     if (m.type === 'set') assert.strictEqual(setProblem(m), null, JSON.stringify(m));
     else assert.strictEqual(moduleMessageProblem(m), null, JSON.stringify(m));
-    // (stricter than the vectors, which a runtime from before step 3 still takes: what ch-local itself sends is never a
-    // bare slot, nor a binding with no tool list -- the next runtime refuses either)
-    if (m.credentials !== undefined) {
-      for (const e of Object.values(m.credentials)) for (const v of Object.values(e)) for (const b of Object.values(v)) {
-        assert.ok(b != null && typeof b === 'object' && Array.isArray(b.tools) && b.tools.length > 0, `a binding naming its tools: ${JSON.stringify(m)}`);
-      }
-    }
+    // (stricter than the vectors' rule, which checks credentials only where load and reload carry them: no other
+    // message ch-local sends carries any)
+    if ('credentials' in m) assert.ok(m.type === 'load' || m.type === 'reload', `credentials only on a load or reload: ${JSON.stringify(m)}`);
     if (m.type === 'unload') {
       assert.ok(UNLOAD_SHAPES.has(keysOf(m)), `an unload shaped as a vector: ${JSON.stringify(m)}`);
       if ('reason' in m) assert.ok(m.reason === 'off' || (m.reason === 'calls' && typeof m.because === 'string'), JSON.stringify(m));
@@ -849,6 +847,19 @@ test('the module messages\' vectors: each accepted load, reload, unload, notice 
     assert.strictEqual(moduleMessageProblem(m), null, why);
   }
   for (const {why, reason, message} of MODULE_V.refused.filter((e) => kinds.has(e.message.type))) assert.strictEqual(moduleMessageProblem(message), reason, why);
+});
+
+// (the medium on the step-3 vectors copy: the binding's shape is one predicate, and credentials ride only a load or
+// reload; each refusal below passed the mirror before)
+test('the mirror refuses a binding whose tools are not distinct names, or whose slot is not a string, and credentials on any other message', () => {
+  const ok = MODULE_V.accepted.find((e) => e.message.id === 23).message;
+  const load = (b) => ({...ok, dirs: Object.fromEntries(Object.entries(ok.dirs).map(([n, d]) => [n, path.resolve(d)])),
+    credentials: {'@countinghouse/ch-access-example': {'https://api.example.com': {EXAMPLE_TOKEN: {...ok.credentials['@countinghouse/ch-access-example']['https://api.example.com'].EXAMPLE_TOKEN, ...b}}}}});
+  assert.strictEqual(moduleMessageProblem(load({})), null, 'the accepted binding still passes');
+  for (const b of [{tools: ['search', 'search']}, {tools: [1]}, {tools: Array.from({length: 65}, (_, i) => `t${i}`)}, {slot: 1}]) {
+    assert.strictEqual(moduleMessageProblem(load(b)), 'credentials', JSON.stringify(b));
+  }
+  assert.throws(() => holdsToTheVectors([{type: 'notice', module: null, text: 'x', credentials: load({}).credentials}]), /credentials only on a load or reload/);
 });
 
 // (M6, #455: the pack form is gone; a notice carrying one of its fields is
