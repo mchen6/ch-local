@@ -31,6 +31,7 @@ function validate(value, node, root, at = '$') {
   if (node === false) return [`${at}: not allowed`];
   const out = [];
   for (const k of Object.keys(node)) if (!JUDGING.has(k) && !DESCRIBING.has(k)) out.push(`${at}: the schema uses "${k}", which this check doesn't know`);
+  if (node.format !== undefined && node.format !== 'uri') out.push(`${at}: the schema uses format "${node.format}", which this check doesn't know`);
   if (node.$ref !== undefined) {
     const m = /^#\/definitions\/(.+)$/.exec(node.$ref);
     if (m == null || !Object.prototype.hasOwnProperty.call(root.definitions, m[1])) return out.concat(`${at}: a $ref this check can't follow (${node.$ref})`);
@@ -72,6 +73,7 @@ function unknownKeywords(node, at = '#') {
   if (node === true || node === false || node == null || typeof node !== 'object') return [];
   const out = [];
   for (const k of Object.keys(node)) if (!JUDGING.has(k) && !DESCRIBING.has(k)) out.push(`${at}: "${k}"`);
+  if (node.format !== undefined && node.format !== 'uri') out.push(`${at}: format "${node.format}"`);
   for (const k of ['definitions', 'properties']) for (const [n, v] of Object.entries(node[k] || {})) out.push(...unknownKeywords(v, `${at}/${k}/${n}`));
   for (const k of ['additionalProperties', 'items', 'not']) if (node[k] !== undefined) out.push(...unknownKeywords(node[k], `${at}/${k}`));
   for (const k of ['allOf', 'anyOf']) (node[k] || []).forEach((v, i) => out.push(...unknownKeywords(v, `${at}/${k}/${i}`)));
@@ -82,9 +84,11 @@ test('every keyword anywhere in the vendored schema is one this check reads', ()
   assert.deepStrictEqual(unknownKeywords(schema()), []);
   // (and the walk is real: one unknown keyword anywhere is named)
   assert.deepStrictEqual(unknownKeywords({definitions: {A: {not: {const: 'x', uniqueItems: true}}}}), ['#/definitions/A/not: "uniqueItems"']);
+  // (a format other than uri is one it doesn't judge, so it is named too)
+  assert.deepStrictEqual(unknownKeywords({properties: {at: {type: 'string', format: 'date-time'}}}), ['#/properties/at: format "date-time"']);
 });
 
-test('the vendored schema is the one fetched once, and the registry\'s current version', () => {
+test('the vendored schema is the one fetched once, pinned by its sha256 and $id', () => {
   const bytes = fs.readFileSync(SCHEMA_FILE);
   assert.strictEqual(crypto.createHash('sha256').update(bytes).digest('hex'), SCHEMA_SHA256);
   assert.strictEqual(schema().$id, 'https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json');
@@ -107,6 +111,104 @@ test('the check is real: a server.json without its description, with "latest" fo
   const long = server();
   long.description = 'x'.repeat(101);
   assert.match(validate(long, s, s).join('\n'), /longer than 100/);
+});
+
+// The registry's own checks at publish, which run after the schema's and
+// refuse the publish, each named by the code the registry answers with:
+// modelcontextprotocol/registry at 0a04a16817d437563b0106b6ec978149ec70ee0e,
+// internal/validators/validators.go (ValidateServerJSON's semantic half,
+// collectAvailableVariables, validatePackageTransport) and utils.go
+// (IsValidRepositoryURL, IsValidTemplatedURL). Where this is stricter, it
+// says so. -> [code]
+function registryRefusals(s) {
+  const out = [];
+  const parts = String(s.name || '').split('/');
+  if (parts.length !== 2 || parts[0] === '' || parts[1] === '') out.push('invalid-server-name');
+  if (typeof s.title === 'string' && s.title !== '' && s.title.trim() === '') out.push('title-whitespace-only');
+  if (s.repository !== undefined) {
+    // (stricter: GitLab's form isn't accepted here; neither repository uses it)
+    if (s.repository.source !== 'github' || !/^https?:\/\/(www\.)?github\.com\/[\w.-]+\/[\w.-]+\/?$/.test(String(s.repository.url))) out.push('invalid-repository-url');
+  }
+  if (s.websiteUrl !== undefined && s.websiteUrl !== '') {
+    let u = null;
+    try { u = new URL(s.websiteUrl); } catch { out.push('website-url-must-be-absolute'); }
+    if (u !== null && u.protocol !== 'https:') out.push('website-url-invalid-scheme');
+    if (/["'<> \t\n\r]/.test(s.websiteUrl)) out.push('website-url-invalid-characters');
+  }
+  // (stricter: an exact version, which the registry's range check implies for npm)
+  const version = (v) => (v === 'latest' ? ['reserved-version-string'] : /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(String(v)) ? [] : ['version-looks-like-range']);
+  out.push(...version(s.version));
+  for (const p of s.packages || []) {
+    out.push(...version(p.version));
+    if (/ /.test(String(p.identifier))) out.push('package-name-has-spaces');
+    const args = [...(p.runtimeArguments || []), ...(p.packageArguments || [])];
+    for (const a of args) {
+      if (a.type === 'named') {
+        if (typeof a.name !== 'string' || a.name === '') out.push('named-argument-name-required');
+        else {
+          if (/[<> $]/.test(a.name)) out.push('invalid-named-argument-name');
+          if (typeof a.value === 'string' && a.value !== '' && a.value.startsWith(a.name)) out.push('argument-value-starts-with-name');
+          if (typeof a.default === 'string' && a.default !== '' && a.default.startsWith(a.name)) out.push('argument-default-starts-with-name');
+        }
+      } else if (a.type === 'positional') {
+        if (a.value === undefined && !a.valueHint) out.push('positional-argument-value-or-hint-required');
+      } else out.push('invalid-argument-type');
+    }
+    const t = p.transport || {};
+    if (t.type === 'stdio') {
+      if (t.url) out.push('stdio-transport-url-not-empty');
+    } else if (t.type === 'streamable-http' || t.type === 'sse') {
+      if (!t.url) out.push('streamable-transport-url-required');
+      else {
+        // a {var} resolves to an environment variable's name, an argument's
+        // name exactly as written ("--port"), or an argument's valueHint --
+        // never an argument's own "variables" map
+        const names = new Set([...(p.environmentVariables || []).map((e) => e.name), ...args.flatMap((a) => [a.name, a.valueHint])].filter((n) => typeof n === 'string' && n !== ''));
+        const vars = [...t.url.matchAll(/\{([^}]+)\}/g)].map((m) => m[1]);
+        // (and the URL, its templates filled as the registry fills them, is http(s) with a host)
+        const filled = t.url.replaceAll('{host}', 'example.com').replaceAll('{port}', '8080').replace(/:(\{[^}]+\})(\/|$)/g, ':8080$2').replace(/\{[^}]+\}/g, 'placeholder');
+        let u = null;
+        try { u = new URL(filled); } catch { /* refused below */ }
+        if (!vars.every((v) => names.has(v)) || u === null || !['http:', 'https:'].includes(u.protocol) || u.hostname === '') out.push('invalid-templated-url');
+      }
+    } else out.push('unsupported-transport-type');
+  }
+  return out;
+}
+
+// each refusal, from server.json changed in one place -> [[what, code]]
+const REFUSED = [
+  ['two slashes in the name', (s) => { s.name += '/x'; }, 'invalid-server-name'],
+  ['a title of spaces', (s) => { s.title = '  '; }, 'title-whitespace-only'],
+  ['a repository URL at a branch', (s) => { s.repository.url = 'https://github.com/mchen6/x/tree/main'; }, 'invalid-repository-url'],
+  ['an http website', (s) => { s.websiteUrl = 'http://example.invalid/'; }, 'website-url-invalid-scheme'],
+  ['a website with a space', (s) => { s.websiteUrl = 'https://example.invalid/a b'; }, 'website-url-invalid-characters'],
+  ['a relative website', (s) => { s.websiteUrl = 'example.invalid'; }, 'website-url-must-be-absolute'],
+  ['"latest"', (s) => { s.version = 'latest'; }, 'reserved-version-string'],
+  ['a range', (s) => { s.packages[0].version = '^1.0.0'; }, 'version-looks-like-range'],
+  ['a package name with a space', (s) => { s.packages[0].identifier = 'a b'; }, 'package-name-has-spaces'],
+  ['a stdio URL', (s) => { s.packages[0].transport = {type: 'stdio', url: 'http://127.0.0.1:1/mcp'}; }, 'stdio-transport-url-not-empty'],
+  ['an http transport with no URL', (s) => { s.packages[0].transport = {type: 'streamable-http'}; }, 'streamable-transport-url-required'],
+  ['a URL variable nothing names', (s) => { s.packages[0].transport = {type: 'streamable-http', url: 'http://{nowhere}/mcp'}; }, 'invalid-templated-url'],
+  ['a URL variable only an argument\'s own variables map names', (s) => {
+    s.packages[0].transport = {type: 'streamable-http', url: 'http://127.0.0.1:{p}/mcp'};
+    s.packages[0].runtimeArguments = [{type: 'named', name: '--port', variables: {p: {default: '1'}}}];
+  }, 'invalid-templated-url'],
+  ['a flag name with its value', (s) => { (s.packages[0].runtimeArguments ||= []).push({type: 'named', name: '--debug 1'}); }, 'invalid-named-argument-name'],
+  ['a default that repeats the flag', (s) => { (s.packages[0].runtimeArguments ||= []).push({type: 'named', name: '--debug', default: '--debug=1'}); }, 'argument-default-starts-with-name'],
+  ['a positional with neither value nor valueHint', (s) => { (s.packages[0].packageArguments ||= []).push({type: 'positional'}); }, 'positional-argument-value-or-hint-required'],
+];
+
+test('server.json passes the registry\'s own checks at publish, which run after the schema\'s', () => {
+  assert.deepStrictEqual(registryRefusals(server()), []);
+});
+
+test('those checks are real: server.json changed in one place is refused for that alone', () => {
+  for (const [what, change, code] of REFUSED) {
+    const s = server();
+    change(s);
+    assert.deepStrictEqual(registryRefusals(s), [code], what);
+  }
 });
 
 test('package.json\'s mcpName is server.json\'s name, and both versions are package.json\'s', () => {

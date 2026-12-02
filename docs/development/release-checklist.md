@@ -7,8 +7,9 @@ tagged or published until every line before "Release day" is checked off, and
 be checked holds the release.
 
 The checks are grouped. Within a group, the order doesn't matter, except in
-"Release day", which is in order. Some lines were written for release 1 and
-say so; each release checks them again for what it changes.
+"Release day", which is in the order its lines appear. A line's number is its
+name, kept when lines are added, not its place. Some lines were written for
+release 1 and say so; each release checks them again for what it changes.
 
 ## The code
 
@@ -294,9 +295,12 @@ say so; each release checks them again for what it changes.
     - How: the description, the title and the website link are business's
       current text. The description stays within the registry's 100
       characters. server.json's two versions move with package.json's.
-    - Check: `test/mcp-registry.test.js` passes (the registry's schema, the
+    - Check: `test/mcp-registry.test.js` passes (the registry's schema, its
+      own checks at publish as of the registry commit the test names, the
       name against `mcpName`, the versions), and the description is
-      business's text for this release's packs.
+      business's text for this release's packs. The test can't see a newer
+      schema or newer checks: `mcp-publisher validate` at line 35 is the
+      registry's own word.
     - Evidence: business's text, and the test's run.
 
 ## Reviews, Windows and the notes
@@ -433,13 +437,21 @@ with the pins and floors moved to match.
     - Evidence: the run.
 35. **The MCP Registry listing is published, once npm has the version and
     before `latest` moves.**
+    - Why before `latest`: a listing the registry refuses holds the release
+      while it can still stop. The listing names the exact version, which
+      npm serves under `next` as well, so it works even if `latest` is then
+      held. A publish to the registry is outward and hard to undo, so this
+      line comes after the gates on what npm holds (31, 32).
     - How: the maintainer, with their own GitHub login (the registry checks
-      an `io.github.mchen6/` name against it), in a checkout of ch-local's
-      `v<version>` tag: `mcp-publisher validate`, `mcp-publisher login
-      github`, then `mcp-publisher publish`. It reads that checkout's
-      server.json. The registry checks that npm holds
-      `@countinghouse/ch-local` at server.json's version, and that its
+      an `io.github.mchen6/` name against it), in the package npm holds
+      under `next`, unpacked in a temporary folder (`npm pack
+      @countinghouse/ch-local@<version>`, then its `package/`), so what is
+      listed is what npm has: `mcp-publisher validate`, `mcp-publisher login
+      github`, then `mcp-publisher publish`. The registry checks that npm
+      holds `@countinghouse/ch-local` at server.json's version, and that its
       `mcpName` is server.json's `name`. Development never runs it.
+    - The first listing is 1.1's: the 1.0 versions on npm carry no
+      `mcpName`, so the registry can't list them.
     - Check: `validate` passes, and `publish` reports the listing published
       at the version.
     - Evidence: the three commands' output.
