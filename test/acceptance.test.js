@@ -104,6 +104,8 @@ test('the acceptance own module passes ch-local\'s own folder check, declares it
       error: (code, message) => Object.assign(new Error(message), {code})};
     assert.deepStrictEqual(await handler({repo: 'octo/x'}, ctx), {output: {commits: 2}});
     assert.deepStrictEqual(asked, [['remote:github/list_commits', {owner: 'octo', repo: 'x', perPage: 5}]]);
+    // (every key is given for named tools: the remote declares exactly the tools its handler calls)
+    assert.deepStrictEqual(checked.pkg.countinghouse.remotes[0].tools, [...new Set(asked.map(([a]) => a.replace(/^remote:github\//, '')))]);
     await assert.rejects(handler({repo: 'octo/x'}, {...ctx, call: async () => ({isError: true, content: []})}), {code: 'REMOTE_FAILED'});
   } finally {
     fs.rmSync(base, {recursive: true, force: true});

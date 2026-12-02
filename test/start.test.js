@@ -26,13 +26,18 @@ const GH_ORIGIN = 'https://api.githubcopilot.com';
 const STORED = 'test-stored-value-1';
 const OTHER = '@countinghouse/ch-pack-other';
 const OTHER_ORIGIN = 'https://api.other.example';
-const OTHER_REMOTE = {name: 'other', url: `${OTHER_ORIGIN}/mcp/`, credential: 'OTHER_TOKEN'};
+const OTHER_REMOTE = {name: 'other', url: `${OTHER_ORIGIN}/mcp/`, credential: 'OTHER_TOKEN', tools: ['search']};
 const bindOther = (home, value = 'test-stored-value-2') => credentialStore.bind(home, OTHER, 'OTHER_TOKEN', {origin: OTHER_ORIGIN, source: 'stored', value}, {held: require('./store-helpers').FIXTURE_HELD});
 const bindGh = (home) => credentialStore.bind(home, ACCESS, VAR, {origin: GH_ORIGIN, source: 'gh'}, {held: require('./store-helpers').FIXTURE_HELD});
 
+// (every remote names the tools its key is given for -- step 3)
+const GITHUB_TOOLS = ['actions_list', 'get_job_logs', 'list_commits'];
 const GITHUB = {name: 'github', transport: 'streamable-http', url: 'https://api.githubcopilot.com/mcp/',
-  credential: {env: 'COUNTINGHOUSE_GITHUB_TOKEN', fallbackEnv: 'GITHUB_TOKEN', header: 'Authorization', scheme: 'Bearer'}};
+  credential: {env: 'COUNTINGHOUSE_GITHUB_TOKEN', fallbackEnv: 'GITHUB_TOKEN', header: 'Authorization', scheme: 'Bearer'}, tools: GITHUB_TOOLS};
 const SCENARIO = '@countinghouse/ch-pack-ci-failure-triage';
+// the binding a start's file gives ch-access-github's key: its slot with the endpoint and tools GITHUB declares (never a
+// bare slot -- step 3)
+const GIVEN_1 = {slot: 'COUNTINGHOUSE_CREDENTIAL_1', url: 'https://api.githubcopilot.com/mcp/', headers: {}, tools: GITHUB_TOOLS};
 
 // A home with ci-failure-triage installed: its modules in the module store,
 // modules.json, and the runtime in the app.
@@ -190,7 +195,7 @@ test('start passes through only the option known safe, --moduleSandbox audit|enf
 test('start gives the runtime its version 2 remote credentials: the module, its origin and variable, and the slot holding the stored value', async () => {
   const f = io(installedHome());
   await start({passThrough: []}, f);
-  assert.deepStrictEqual(f.spawned[0].remoteCredentials, {version: 2, modules: {[ACCESS]: {[GH_ORIGIN]: {[VAR]: 'COUNTINGHOUSE_CREDENTIAL_1'}}}});
+  assert.deepStrictEqual(f.spawned[0].remoteCredentials, {version: 2, modules: {[ACCESS]: {[GH_ORIGIN]: {[VAR]: GIVEN_1}}}});
   assert.strictEqual(f.spawned[0].env.COUNTINGHOUSE_CREDENTIAL_1, STORED);
   assert.match(f.err, /sends COUNTINGHOUSE_GITHUB_TOKEN to https:\/\/api\.githubcopilot\.com for ch-access-github/);
   assert.ok(!f.err.includes(STORED), 'never a value');
@@ -604,7 +609,7 @@ test('a binding whose source is gh: start asks gh once, gives its token in the s
   assert.ok(gh[0].opts.timeout > 0);
   const {env, remoteCredentials, config} = f.spawned[0];
   assert.strictEqual(env.COUNTINGHOUSE_CREDENTIAL_1, token);
-  assert.deepStrictEqual(remoteCredentials, {version: 2, modules: {[ACCESS]: {[GH_ORIGIN]: {[VAR]: 'COUNTINGHOUSE_CREDENTIAL_1'}}}});
+  assert.deepStrictEqual(remoteCredentials, {version: 2, modules: {[ACCESS]: {[GH_ORIGIN]: {[VAR]: GIVEN_1}}}});
   assert.match(f.err, /sends COUNTINGHOUSE_GITHUB_TOKEN to https:\/\/api\.githubcopilot\.com for ch-access-github \(your gh login's token, held in memory\)/);
   for (const text of [f.err, f.out, JSON.stringify(config), JSON.stringify(remoteCredentials), ...during, ...filesUnder(home)]) {
     assert.ok(!text.includes(token) && !text.includes(plain), 'no token value is written or said');
@@ -1557,4 +1562,29 @@ test('start sweeps this host\'s dead npm calls\' extra-ca copies and dead starts
   for (const p of [live, other, folder, odd]) assert.ok(fs.existsSync(p), p);
   assert.ok(fs.lstatSync(link).isSymbolicLink(), 'a link kept');
   assert.strictEqual(fs.readFileSync(target, 'utf8'), 'keep');
+});
+
+// (the Fable high on step 3, fail closed) a key whose first record can't be written is kept back this start, and
+// said, in business's words with the cause: given unrecorded, the next start would narrow it afresh to whatever is
+// declared then
+test('start keeps back a key whose first record can\'t be written, and says why and how to add it again', async () => {
+  const tools = ['actions_list', 'list_commits'];
+  const home = installedHome({remotes: [{...GITHUB, tools}]});
+  const real = credentialStore.bindEndpoint;
+  credentialStore.bindEndpoint = () => { const e = new Error('/x/credentials/endpoints.json could not be written (ENOSPC); nothing was stored'); e.code = 'CREDENTIALS_WRITE'; throw e; };
+  const f = io(home);
+  try {
+    assert.strictEqual(await start({passThrough: []}, f), 0, f.err);
+  } finally {
+    credentialStore.bindEndpoint = real;
+  }
+  assert.strictEqual(f.spawned[0].remoteCredentials.modules[ACCESS], undefined, 'no key in the runtime\'s file');
+  assert.ok(!Object.keys(f.spawned[0].env).some((k) => /^COUNTINGHOUSE_CREDENTIAL_/.test(k)), 'no slot in its environment');
+  // (the part is reached through its pack: said where the pack's line names it)
+  assert.match(f.err + f.out, /not loading ch-pack-ci-failure-triage: it calls ch-access-github, which is not loaded, its key kept back \(what it may be used for could not be recorded: no space left\); add it again: `[^`]*credentials add ch-access-github`/);
+  assert.strictEqual(credentialStore.readStore(home).modules.get(ACCESS).get(VAR).endpoint, undefined, 'nothing recorded');
+  // (the next start, the write working again: recorded, and given)
+  const g = io(home);
+  assert.strictEqual(await start({passThrough: []}, g), 0, g.err);
+  assert.deepStrictEqual(g.spawned[0].remoteCredentials.modules[ACCESS][GH_ORIGIN][VAR].tools, tools);
 });
