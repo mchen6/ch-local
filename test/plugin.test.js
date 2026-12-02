@@ -2,6 +2,7 @@
 require('./tmp-dirs');
 // (a Windows path read by its spelling alone: the kernel's real path is lib/home.js identity's own test, test/home-identity)
 const AS_GIVEN = {realpath: (p) => p};
+const {tmp} = require('./fake-io');
 const {readAs} = require('./win-acl-reader');
 // The Claude Code plugin: marketplace at the repo root, the plugin under
 // clients/claude-code, its .mcp.json, the skill, and launch.js.
@@ -229,6 +230,22 @@ test('launch.js and lib/home.js refuse a COUNTINGHOUSE_HOME on a network share a
   const lp = words(() => launcherPath(viaLocal, homedir, 'win32', AS_GIVEN));
   assert.strictEqual(lp && lp[0], 'HOME_ON_SHARE', JSON.stringify(lp));
   assert.deepStrictEqual(words(() => launch.whereIs(viaLocal, 'win32', homedir)), lp);
+});
+
+// (a mapped network drive: a drive letter whose real path is a share -- refused alike, with the kernel asked, by
+// lib/home.js's identity and by launch.js before it runs anything of the home)
+test('launch.js and lib/home.js refuse a mapped network drive alike, by its real path', () => {
+  const homedir = () => 'C:\\Users\\dev';
+  const home = tmp('ch-plugin-mapped-');
+  const launcher = path.join(home, 'bin', 'ch-local.js');
+  fs.mkdirSync(path.dirname(launcher), {recursive: true});
+  fs.writeFileSync(launcher, '');
+  const words = (fn) => { try { fn(); return null; } catch (e) { return e.message; } };
+  const kernel = (p) => { if (p === 'Z:\\ch' || p === home) return '\\\\fs\\users\\ch'; throw Object.assign(new Error('ENOENT'), {code: 'ENOENT'}); };
+  const byHome = words(() => launcherPath({LOCALAPPDATA: 'C:\\x', COUNTINGHOUSE_HOME: 'Z:\\ch'}, homedir, 'win32', {realpath: kernel}));
+  const byLaunch = launch.homeProblem(home, launcher, {platform: 'win32', named: ['COUNTINGHOUSE_HOME', 'Z:\\ch'], realpath: kernel});
+  assert.strictEqual(byLaunch.problem, byHome);
+  assert.strictEqual(byLaunch.share, true);
 });
 
 test('launch.js refuses a relative COUNTINGHOUSE_HOME in one line', () => {

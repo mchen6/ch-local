@@ -18,8 +18,26 @@ const {ownerProblem} = require('../lib/session');
 const {pathsOutside} = require('../lib/start');
 const {daemon} = require('../lib/daemon');
 require('../lib/session-socket');
+// (every module the daemon requires, loaded before any test: the module loader itself uses the JS realpath)
+require('../lib/daemon-requests');
+require('../lib/failed-json');
+require('../lib/home');
+require('../lib/lock');
+require('../lib/pipe-probe');
+require('../lib/private-file');
+require('../lib/private-write');
+require('../lib/runtime-log');
+require('../lib/session-protocol');
+require('../lib/session-socket');
+require('../lib/session-table');
+require('../lib/settings');
+require('../lib/start');
+require('../lib/swap-preload');
+require('../lib/win-acl');
 
 const ROOT = path.join(__dirname, '..');
+// (a directory link: a junction on Windows, which needs no privilege)
+const LINK = process.platform === 'win32' ? 'junction' : 'dir';
 function files(dir) {
   const out = [];
   for (const e of fs.readdirSync(path.join(ROOT, dir), {withFileTypes: true})) {
@@ -46,10 +64,11 @@ test('no plain realpathSync in lib/, bin/ or clients/: the kernel\'s real path e
   assert.deepStrictEqual(found, []);
 });
 
-// the JS realpath throws for the length of fn (nothing is required inside it); the kernel's is left as it is
+// the JS realpath throws for the length of fn, for any path but the repository's own; the kernel's is left as it is
 async function withoutJs(fn) {
   const js = fs.realpathSync;
-  fs.realpathSync = Object.assign(() => { throw new Error('the JS realpath was used'); }, {native: js.native});
+  // (for every path outside this repository: the module loader's own, inside it, still resolve)
+  fs.realpathSync = Object.assign((p, ...rest) => { if (String(p).startsWith(ROOT)) return js(p, ...rest); throw new Error('the JS realpath was used'); }, {native: js.native});
   try { return await fn(); } finally { fs.realpathSync = js; }
 }
 
@@ -97,31 +116,32 @@ test('a file written through a link, where the kernel can\'t answer for its volu
   assert.ok(fs.lstatSync(link).isSymbolicLink(), 'the link kept');
 });
 
-test('the daemon: one folder spelled two ways (through a link) is its working directory', {skip: process.platform === 'win32' && 'directory links'}, async () => {
+test('the daemon: one folder spelled two ways (through a link) is its working directory', async () => {
   const home = fs.realpathSync.native(tmp('ch-native-daemon2-'));
   const link = `${home}-link`;
-  fs.symlinkSync(home, link, 'dir');
+  fs.symlinkSync(home, link, LINK);
   const io = fakeIo({env: {COUNTINGHOUSE_HOME: home}});
   io.cwd = link;
+  let ran = false;
   try {
-    await withoutJs(() => daemon({home}, io, {run: async () => 0})).catch(() => {});
+    await withoutJs(() => daemon({home}, io, {run: async () => { ran = true; return 0; }})).catch(() => {});
   } finally { fs.rmSync(link, {force: true}); }
-  assert.ok(!/is not the working directory|could not be read/.test(io.err), io.err);
+  assert.ok(ran, `the daemon's run was reached: ${io.err}`);
 });
 
-test('a runtime path through a link inside the home that leads nowhere is never under the home', {skip: process.platform === 'win32' && 'directory links'}, () => {
+test('a runtime path through a link inside the home that leads nowhere is never under the home', () => {
   const home = fs.realpathSync.native(tmp('ch-native-dangling-'));
   fs.mkdirSync(path.join(home, 'app'), {recursive: true});
-  fs.symlinkSync(path.join(tmp('ch-native-away-'), 'not-yet'), path.join(home, 'x'), 'dir');
+  fs.symlinkSync(path.join(tmp('ch-native-away-'), 'not-yet'), path.join(home, 'x'), LINK);
   assert.strictEqual(pathsOutside([path.join(home, 'app', 'x.js'), '--storePath', path.join(home, 'x', 'store')], home), `--storePath ${path.join(home, 'x', 'store')}`);
   // (a path not made yet, through folders that are there, is still under it)
   assert.strictEqual(pathsOutside([path.join(home, 'app', 'x.js'), '--storePath', path.join(home, 'new', 'store')], home), null);
 });
 
-test('the daemon works in the home it checked: its real path, never the link it was named by', {skip: process.platform === 'win32' && 'directory links'}, async () => {
+test('the daemon works in the home it checked: its real path, never the link it was named by', async () => {
   const real = fs.realpathSync.native(tmp('ch-native-dhome-'));
   const link = `${real}-named`;
-  fs.symlinkSync(real, link, 'dir');
+  fs.symlinkSync(real, link, LINK);
   const io = fakeIo({env: {COUNTINGHOUSE_HOME: link}});
   io.cwd = real;
   let ran = null;
@@ -144,11 +164,11 @@ test('the daemon\'s home and working directory compared by the kernel\'s real pa
 
 // (a home 1.0 wrote by one spelling, used by 1.1 by its kernel's real path: what a 1.0 shim or daemon still names it
 // by is the same home -- the shared runtime starts on it, nothing refused, its state found in the one run folder)
-test('a home named by another spelling (as a 1.0 shim or daemon still names it): the daemon works in the real home, and start takes its session folder as under it', {skip: process.platform === 'win32' && 'directory links: the junction case is lib/home.js identity\'s'}, async () => {
+test('a home named by another spelling (as a 1.0 shim or daemon still names it): the daemon works in the real home, and start takes its session folder as under it', async () => {
   const real = fs.realpathSync.native(tmp('ch-native-old-'));
   fs.mkdirSync(path.join(real, 'app'), {recursive: true});
   const old = `${real}-old-spelling`;
-  fs.symlinkSync(real, old, 'dir');
+  fs.symlinkSync(real, old, LINK);
   try {
     // (start, on the home by its real path, given the session folder by the old spelling)
     assert.strictEqual(pathsOutside([path.join(real, 'app', 'x.js'), '--sessionDir', path.join(old, 'run', 'daemon')], real), null);
@@ -164,14 +184,41 @@ test('a home named by another spelling (as a 1.0 shim or daemon still names it):
   } finally { fs.rmSync(old, {force: true}); }
 });
 
-test('ch-local loaded through the home\'s other spelling (a launcher 1.0 wrote) runs from the home', {skip: process.platform === 'win32' && 'directory links'}, () => {
+test('ch-local loaded through the home\'s other spelling (a launcher 1.0 wrote) runs from the home', () => {
   const realHome = fs.realpathSync.native(tmp('ch-native-launcher-'));
   const where = layout({COUNTINGHOUSE_HOME: realHome});
   fs.mkdirSync(homeSelfDir(where), {recursive: true});
   const old = `${realHome}-1.0`;
-  fs.symlinkSync(realHome, old, 'dir');
+  fs.symlinkSync(realHome, old, LINK);
   try {
     const selfOld = path.join(old, path.relative(realHome, homeSelfDir(where)));
     assert.strictEqual(runsFromHome(where, selfOld), true);
   } finally { fs.rmSync(old, {force: true}); }
+});
+
+test('session --home is the kernel\'s real path of the folder given', async () => {
+  const {main} = require('../bin/ch-local');
+  const sessionLib = require('../lib/session');
+  const real = fs.realpathSync.native(tmp('ch-native-session-'));
+  const link = `${real}-link`;
+  fs.symlinkSync(real, link, LINK);
+  const was = sessionLib.session;
+  let got = null;
+  sessionLib.session = async ({home}) => { got = home; return 0; };
+  // (the kernel's answer spelled apart from the JS one, which never gives "<dir>/.": what session gets is the kernel's)
+  const realNative = fs.realpathSync.native;
+  fs.realpathSync.native = (p, ...rest) => (p === link ? `${realNative(p, ...rest)}${path.sep}.` : realNative(p, ...rest));
+  try {
+    assert.strictEqual(await main(['session', '--home', link], fakeIo({env: {}})), 0);
+  } finally { fs.realpathSync.native = realNative; sessionLib.session = was; fs.rmSync(link, {force: true}); }
+  assert.strictEqual(got, `${real}${path.sep}.`);
+});
+
+test('the installed shim\'s home is checked at the kernel\'s real path', {skip: process.platform === 'win32' && 'the POSIX owner check'}, async () => {
+  const {installedShim, exeOf} = require('../lib/shim-binary');
+  const home = tmp('ch-native-shim-');
+  fs.mkdirSync(path.join(home, 'shim'), {mode: 0o700});
+  fs.writeFileSync(path.join(home, 'shim', exeOf(process.platform)), '', {mode: 0o700});
+  const got = await withoutJs(() => installedShim(home));
+  assert.ok(got == null || !/could not be read/.test(String(got.problem)), JSON.stringify(got));
 });

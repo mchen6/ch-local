@@ -268,7 +268,9 @@ async function main(argv, io) {
         // home the shared runtime's daemon would refuse runs the session's
         // own runtime, said -- never a session that ends here)
         // (the kernel's real path, as every home path here is taken: the JS one spells some Windows paths otherwise)
-        home = fs.realpathSync.native(v);
+        const r = kernelHome(v);
+        if (r.problem != null) { io.stderr.write(`ch-local session: ${r.problem}\n`); return 2; }
+        home = r.home;
       }
       return await require('../lib/session').session({home}, io);
     }
@@ -478,6 +480,15 @@ function startOptions(rest) {
   }
   return {home, ownRuntime, next: i, problem: null};
 }
+// A --home folder (there, a directory) by the kernel's real path -> {home} | {problem}: a folder this user can't read
+// said so; a drive the kernel can't answer for, in lib/home.js's words
+function kernelHome(v) {
+  try { return {home: require('node:fs').realpathSync.native(v)}; } catch (e) {
+    const code = e.code || e.message;
+    if (e.code === 'EPERM' || e.code === 'EACCES') return {problem: `--home ${v} could not be read (${code})`};
+    return {problem: `the home folder (${v}) can't be resolved on this drive (${code}): install ch-local with its home on a local drive (set COUNTINGHOUSE_HOME to a folder there, then run install)`};
+  }
+}
 // start's --home value: an absolute path to a directory this user owns, as its real path by the kernel (never the JS
 // one, which spells some Windows paths otherwise) -> {home, problem}
 function startHome(v) {
@@ -487,7 +498,9 @@ function startHome(v) {
   let st = null;
   try { st = fs.statSync(v); } catch (err) { st = null; }
   if (st == null || !st.isDirectory()) return {problem: `--home ${v} is not a directory`};
-  const home = fs.realpathSync.native(v);
+  const r = kernelHome(v);
+  if (r.problem != null) return {problem: r.problem};
+  const home = r.home;
   const owned = homeOwnershipProblem(home);
   if (owned != null) return {problem: `--home ${v}: ${owned}`};
   return {home, problem: null};

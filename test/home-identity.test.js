@@ -81,3 +81,44 @@ test('on Windows, for real: a home named through a junction is its target\'s rea
     assert.strictEqual(layout({COUNTINGHOUSE_HOME: junction}).home, fs.realpathSync.native(target));
   } finally { fs.rmSync(junction, {force: true}); }
 });
+
+test('session and start --home on a drive the kernel can\'t answer for: one line, exit 2, never a stack', async () => {
+  const {main} = require('../bin/ch-local');
+  const {fakeIo} = require('./fake-io');
+  const dir = tmp('ch-identity-drive-');
+  const realNative = fs.realpathSync.native;
+  for (const argv of [['session', '--home', dir], ['start', '--stdio', '--home', dir]]) {
+    const io = fakeIo({env: {COUNTINGHOUSE_HOME: dir}});
+    fs.realpathSync.native = (p, ...rest) => (p === dir ? (() => { throw Object.assign(new Error('EISDIR'), {code: 'EISDIR'}); })() : realNative(p, ...rest));
+    let code;
+    try { code = await main(argv, io); } finally { fs.realpathSync.native = realNative; }
+    assert.strictEqual(code, 2, `${argv[0]}: ${io.err}`);
+    assert.match(io.err, new RegExp(`^ch-local ${argv[0]}: the home folder \\(.*\\) can't be resolved on this drive \\(EISDIR\\)`), io.err);
+  }
+});
+
+test('the open-home check: a home whose real path is a share is refused, in the check\'s own form', () => {
+  const {homeOpenProblem, openHomeLine} = require('../lib/home');
+  const home = tmp('ch-identity-open-');
+  const realNative = fs.realpathSync.native;
+  fs.realpathSync.native = (p, ...rest) => (p === home ? '\\\\fs\\users\\ch' : realNative(p, ...rest));
+  try {
+    const got = homeOpenProblem(home, {platform: 'win32', fileAcl: () => ({})});
+    assert.ok(got != null && /^it is on a network share \(\\\\fs\\users\\ch\): countinghouse runs code from its home, so the home must be on this computer$/.test(got.why), JSON.stringify(got));
+    assert.strictEqual(openHomeLine(home, {platform: 'win32', fileAcl: () => ({})}), `${home} is on a network share (\\\\fs\\users\\ch): countinghouse runs code from its home, so the home must be on this computer; point COUNTINGHOUSE_HOME at a local folder`);
+  } finally { fs.realpathSync.native = realNative; }
+});
+
+test('the daemon\'s run folders: a link for either is refused, never followed', {skip: process.platform === 'win32' && 'the Windows branch has its own pin'}, () => {
+  const {ensureRunDir} = require('../lib/daemon');
+  for (const which of ['run', 'run/daemon']) {
+    const home = tmp('ch-identity-run-');
+    const elsewhere = tmp('ch-identity-elsewhere-');
+    if (which === 'run/daemon') fs.mkdirSync(path.join(home, 'run'), {mode: 0o700});
+    fs.chmodSync(elsewhere, 0o755);
+    fs.symlinkSync(elsewhere, path.join(home, ...which.split('/')), 'dir');
+    const got = ensureRunDir(home);
+    assert.match(String(got.problem), /is not a directory \(a link or a junction is refused\)$/, which);
+    assert.strictEqual(fs.statSync(elsewhere).mode & 0o777, 0o755, 'the link\'s target untouched');
+  }
+});
