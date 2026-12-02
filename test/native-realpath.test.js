@@ -17,6 +17,7 @@ const {homeSelfDir, runsFromHome} = require('../lib/packs');
 const {ownerProblem} = require('../lib/session');
 const {pathsOutside} = require('../lib/start');
 const {daemon} = require('../lib/daemon');
+require('../lib/session-socket');
 
 const ROOT = path.join(__dirname, '..');
 function files(dir) {
@@ -33,7 +34,11 @@ test('no plain realpathSync in lib/, bin/ or clients/: the kernel\'s real path e
   const found = [];
   for (const rel of [...files('lib'), ...files('bin'), ...files('clients')]) {
     fs.readFileSync(path.join(ROOT, rel), 'utf8').split('\n').forEach((l, n) => {
-      if (/\brealpath(?:Sync)?\s*\(/.test(l.replace(/realpathSync\.native\s*\(/g, '')) && !/^\s*\/\//.test(l)) found.push(`${rel}:${n + 1}: ${l.trim()}`);
+      // (any use of the JS one -- called, passed or kept -- outside a comment; the one kept fallback named below)
+      const bare = l.replace(/\/\/.*$/, '').replace(/realpathSync\.native\b/g, '');
+      if (/^\s*\*/.test(l) || !/\brealpath(?:Sync)?\b/.test(bare)) return;
+      if (rel === 'lib/atomic.js' && /target = fs\.realpathSync\(file\);/.test(l)) return;
+      found.push(`${rel}:${n + 1}: ${l.trim()}`);
     });
   }
   assert.deepStrictEqual(found, []);
@@ -75,6 +80,53 @@ test('start keeps a runtime path under the home by the kernel\'s real paths', as
   fs.mkdirSync(path.join(home, 'app'), {recursive: true});
   assert.strictEqual(await withoutJs(() => pathsOutside([path.join(home, 'app', 'x.js'), '--storePath', path.join(home, 'store')], home)), null);
   assert.match(await withoutJs(() => pathsOutside([path.join(home, 'app', 'x.js'), '--storePath', path.join(tmp('ch-native-else-'), 'store')], home)), /^--storePath /);
+});
+
+test('a file written through a link, where the kernel can\'t answer for its volume: still written through the link, never the link replaced', {skip: process.platform === 'win32' && 'file links'}, async () => {
+  const dir = tmp('ch-native-atomic2-');
+  const real = path.join(dir, 'real.json');
+  fs.writeFileSync(real, '{}', {mode: 0o600});
+  const link = path.join(dir, 'link.json');
+  fs.symlinkSync(real, link);
+  const native = fs.realpathSync.native;
+  fs.realpathSync.native = () => { throw Object.assign(new Error('EISDIR'), {code: 'EISDIR'}); };
+  try { writeAtomic(link, '{"b":2}'); } finally { fs.realpathSync.native = native; }
+  assert.strictEqual(fs.readFileSync(real, 'utf8'), '{"b":2}');
+  assert.ok(fs.lstatSync(link).isSymbolicLink(), 'the link kept');
+});
+
+test('the daemon: one folder spelled two ways (through a link) is its working directory', {skip: process.platform === 'win32' && 'directory links'}, async () => {
+  const home = fs.realpathSync.native(tmp('ch-native-daemon2-'));
+  const link = `${home}-link`;
+  fs.symlinkSync(home, link, 'dir');
+  const io = fakeIo({env: {COUNTINGHOUSE_HOME: home}});
+  io.cwd = link;
+  try {
+    await withoutJs(() => daemon({home}, io, {run: async () => 0})).catch(() => {});
+  } finally { fs.rmSync(link, {force: true}); }
+  assert.ok(!/is not the working directory|could not be read/.test(io.err), io.err);
+});
+
+test('a runtime path through a link inside the home that leads nowhere is never under the home', {skip: process.platform === 'win32' && 'directory links'}, () => {
+  const home = fs.realpathSync.native(tmp('ch-native-dangling-'));
+  fs.mkdirSync(path.join(home, 'app'), {recursive: true});
+  fs.symlinkSync(path.join(tmp('ch-native-away-'), 'not-yet'), path.join(home, 'x'), 'dir');
+  assert.strictEqual(pathsOutside([path.join(home, 'app', 'x.js'), '--storePath', path.join(home, 'x', 'store')], home), `--storePath ${path.join(home, 'x', 'store')}`);
+  // (a path not made yet, through folders that are there, is still under it)
+  assert.strictEqual(pathsOutside([path.join(home, 'app', 'x.js'), '--storePath', path.join(home, 'new', 'store')], home), null);
+});
+
+test('the daemon works in the home it checked: its real path, never the link it was named by', {skip: process.platform === 'win32' && 'directory links'}, async () => {
+  const real = fs.realpathSync.native(tmp('ch-native-dhome-'));
+  const link = `${real}-named`;
+  fs.symlinkSync(real, link, 'dir');
+  const io = fakeIo({env: {COUNTINGHOUSE_HOME: link}});
+  io.cwd = real;
+  let ran = null;
+  try {
+    await daemon({home: link}, io, {run: async (o) => { ran = o.home; return 0; }}).catch(() => {});
+  } finally { fs.rmSync(link, {force: true}); }
+  assert.strictEqual(ran, real, io.err);
 });
 
 test('the daemon\'s home and working directory compared by the kernel\'s real paths', async () => {
