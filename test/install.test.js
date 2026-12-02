@@ -19,6 +19,8 @@ const {layout} = require('../lib/home');
 // (lib/command-line.js), as a regular expression's source
 const cmd = (h, args) => chLocal(layout({COUNTINGHOUSE_HOME: h}), args).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // (the copy this process is, as a line for a development home or a --from refusal names it: lib/command-line.js chLocalSelf)
+// (npx @latest, as a line for a home an unreleased build made names it: lib/command-line.js npxLatest)
+const latestCmd = (h, args) => require('../lib/command-line').npxLatest(layout({COUNTINGHOUSE_HOME: h}), args).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const selfCmd = (h, args) => require('../lib/command-line').chLocalSelf(layout({COUNTINGHOUSE_HOME: h}), args).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const TRIAGE = ['@countinghouse/ch-pack-ci-failure-triage', '@countinghouse/ch-access-github', '@countinghouse/ch-step-redact'];
@@ -469,6 +471,68 @@ test('no --from over an unreleased home: a release whose provenance does not mat
   }
 });
 
+// The --from refusal names a command the next step takes: over a home an unreleased build made, npx @latest (its own
+// launcher is that build); over a released home on a newer release than this copy, the home's own launcher (never an
+// older copy than the one typed, and never one the no-downgrade check refuses)
+test('a released ch-local given --from over a home an unreleased build made: the command is npx @latest', async () => {
+  const r = release(); const h = home();
+  await unreleasedHome(r, h, '0.9.0');
+  const pins = {...r.allow.pins}; delete pins['@countinghouse/ch-local'];
+  const io = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm()});
+  assert.strictEqual(await install({pack: 'ci-failure-triage', from: r.from}, io, {...r.allow, pins, release: {version: '0.2.0'}}), 1);
+  assert.match(io.err, new RegExp(`run \`${latestCmd(h, 'install --pack ci-failure-triage')}\`(?: \\(with COUNTINGHOUSE_HOME set to "[^"]+"\\))? without --from\\.`));
+});
+
+test('a released ch-local given --from over a released home on a newer release: the home\'s own launcher', async () => {
+  const r = release(); const h = home();
+  const n = await npmRelease(r);
+  try {
+    const io = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm(), fetch: (url, opts) => globalThis.fetch(url, opts)});
+    assert.strictEqual(await install({pack: 'ci-failure-triage'}, io, n.allow, n.fromNpm), 0, io.err);
+  } finally {
+    await n.reg.close();
+  }
+  const file = path.join(h, 'modules.json');
+  const rec = JSON.parse(fs.readFileSync(file, 'utf8'));
+  rec.runtime.versions['@countinghouse/ch-local'] = '0.9.0';
+  fs.writeFileSync(file, JSON.stringify(rec));
+  const pins = {...r.allow.pins}; delete pins['@countinghouse/ch-local'];
+  const older = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm()});
+  assert.strictEqual(await install({pack: 'ci-failure-triage', from: r.from}, older, {...r.allow, pins, release: {version: '0.2.0'}}), 1);
+  assert.match(older.err, new RegExp(`run \`${cmd(h, 'install --pack ci-failure-triage')}\`(?: \\(with COUNTINGHOUSE_HOME set to "[^"]+"\\))? without --from\\.`));
+  // (and on the same release, or a newer one, the copy just run)
+  const same = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm()});
+  assert.strictEqual(await install({pack: 'ci-failure-triage', from: r.from}, same, {...r.allow, pins, release: {version: '0.9.0'}}), 1);
+  assert.match(same.err, new RegExp(`run \`${selfCmd(h, 'install --pack ci-failure-triage')}\`(?: \\(with COUNTINGHOUSE_HOME set to "[^"]+"\\))? without --from\\.`));
+});
+
+// The no-downgrade check is made again on the record read under the lock: a home another install made released and
+// newer while this one fetched is refused, never installed over with an older release
+test('no --from: a home that became a newer release while this install fetched is refused under the lock', async () => {
+  const r = release(); const h = home();
+  await unreleasedHome(r, h, '0.9.0');
+  const n = await npmRelease(r);
+  try {
+    const file = path.join(h, 'modules.json');
+    let moved = false;
+    const io = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm(), fetch: (url, opts) => {
+      if (!moved) {
+        moved = true;
+        const rec = JSON.parse(fs.readFileSync(file, 'utf8'));
+        rec.unreleased = false;
+        fs.writeFileSync(file, JSON.stringify(rec));
+      }
+      return globalThis.fetch(url, opts);
+    }});
+    assert.strictEqual(await install({pack: 'ci-failure-triage'}, io, n.allow, n.fromNpm), 1);
+    assert.ok(moved, 'the record changed during the fetch');
+    assert.match(io.err, /0\.2\.0 is lower than the installed 0\.9\.0: .*rollback is the way back; nothing was installed/);
+    assert.strictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).runtime.versions['@countinghouse/ch-local'], '0.9.0', 'not installed over');
+  } finally {
+    await n.reg.close();
+  }
+});
+
 test('no --from: this platform\'s native shim is installed too, and recorded; with none pinned, said as the per-session mode', async () => {
   const r = release(); const h = home();
   const n = await npmRelease(r, {shim: true});
@@ -855,7 +919,7 @@ test('a released ch-local reinstalling with --from: the same reason, and the com
   const pins = {...r.allow.pins}; delete pins['@countinghouse/ch-local'];
   const io2 = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm()});
   assert.strictEqual(await install({from: r.from}, io2, {...ours(r), pins}), 1);
-  assert.match(io2.err, new RegExp(`^ch-local: nothing was installed\\. A released ch-local installs only from the npm registry, checking each package against its pin and its provenance: run \`${selfCmd(h, 'install')}\`(?: \\(with COUNTINGHOUSE_HOME set to "[^"]+"\\))? without --from\\. \\(--from is only for a prepared development release, with --unreleased-pins under CH_LOCAL_DEV=1\\.\\)$`, 'm'));
+  assert.match(io2.err, new RegExp(`^ch-local: nothing was installed\\. A released ch-local installs only from the npm registry, checking each package against its pin and its provenance: run \`${cmd(h, 'install')}\`(?: \\(with COUNTINGHOUSE_HOME set to "[^"]+"\\))? without --from\\. \\(--from is only for a prepared development release, with --unreleased-pins under CH_LOCAL_DEV=1\\.\\)$`, 'm'));
 });
 
 // (and the development route stays: the same tarballs with their own pins, under CH_LOCAL_DEV=1)
@@ -1568,7 +1632,7 @@ test('install with no --pack on an unreleased home, run by a released ch-local: 
   assert.ok(require('../lib/pins').npmOnlyRelease(released), 'a release\'s shape');
   const io2 = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm()});
   assert.strictEqual(await install({}, io2, released), 2);
-  assert.match(io2.err, new RegExp(`^ch-local: this home was made by an unreleased build \\(development only\\): reinstall it with \`${selfCmd(h, 'install --pack ci-failure-triage')}\`; nothing was installed$`, 'm'));
+  assert.match(io2.err, new RegExp(`^ch-local: this home was made by an unreleased build \\(development only\\): reinstall it with \`${latestCmd(h, 'install --pack ci-failure-triage')}\`; nothing was installed$`, 'm'));
   assert.doesNotMatch(io2.err, /--from|--unreleased-pins/);
   assert.deepStrictEqual([...io2.execs, ...io2.fetches], [], 'nothing run or fetched');
 });
