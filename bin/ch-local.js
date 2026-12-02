@@ -548,12 +548,13 @@ async function sessionFromOutside(home, io) {
   const fs = require('node:fs');
   const path = require('node:path');
   const env = io.env || process.env;
-  // (handed this session by a launcher already -- its own pid, as execve keeps it, or its parent's, as Windows spawns
-  // it; any other value is a client's and is not believed: never handed on again, so no loop)
+  // (handed this session by a launcher already, never handed on again, so no loop -- believed only as each platform
+  // hands over: POSIX by execve, which keeps this pid; Windows by a spawned child, whose parent's pid it is. Any other
+  // value is a client's -- a direct parent naming itself on POSIX included -- and is not believed)
   const launch = require('../clients/claude-code/bin/launch.js');
   const handedBy = env[launch.HANDED];
   delete env[launch.HANDED];
-  if (handedBy === String(process.pid) || handedBy === String(process.ppid)) return null;
+  if (handedBy === String(process.platform === 'win32' ? process.ppid : process.pid)) return null;
   let where;
   try { where = require('../lib/home').layout(home != null ? {...env, COUNTINGHOUSE_HOME: home} : env); } catch (err) { return null; }
   if (require('../lib/packs').runsFromHome(where)) return null;
@@ -561,7 +562,8 @@ async function sessionFromOutside(home, io) {
   const launcher = path.join(where.home, 'bin', 'ch-local.js');
   // (a home with no launcher: never this copy run as if it were the home's -- the plugin entry's words)
   if (!fs.existsSync(launcher)) {
-    io.stderr.write(`ch-local session: the launcher is not installed at ${launcher}; install it with: npx @countinghouse/ch-local@latest install --pack ci-failure-triage\n`);
+    // (the install's command for this home, its COUNTINGHOUSE_HOME included, as `ch-local clients` says it)
+    io.stderr.write(`ch-local session: the launcher is not installed at ${launcher}; install it with: ${require('../lib/command-line').hintCommand(where, 'install --pack ci-failure-triage', io.platform || process.platform)}\n`);
     return 1;
   }
   const set = typeof env.COUNTINGHOUSE_HOME === 'string' && env.COUNTINGHOUSE_HOME !== '';

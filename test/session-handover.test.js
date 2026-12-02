@@ -155,3 +155,35 @@ test('a hand-over marker the client set (not this process\'s own pid, nor its pa
     assert.deepStrictEqual(h.seen().argv, ['session', '--home', realOf(h.home)]);
   } finally { cleanup(h); }
 });
+
+test('a home whose launcher runs this same code takes the session once: never handed on again, no loop', async() => {
+  const h = homeWith({launcher: false});
+  try {
+    // (the home's launcher re-enters bin/ch-local.js: the guard -- as each platform hands over -- stops a second hand-over)
+    fs.writeFileSync(path.join(h.home, 'bin', 'ch-local.js'), `require(${JSON.stringify(BIN)}).run();\n`, {mode: 0o600});
+    const r = await bounded(run(BIN, ['session'], {COUNTINGHOUSE_HOME: h.home}, '').done);
+    // (today's session in the home: no pack is installed there, said; never a "launcher" line, never a loop)
+    assert.doesNotMatch(r.err, /the launcher is not installed/);
+    assert.match(r.err, /no pack is installed|install/, r.err);
+  } finally { cleanup(h); }
+});
+
+test('POSIX: a direct parent naming itself as the hand-over is not believed (a hand-over there is an execve)', {skip: !POSIX && 'POSIX hands over by execve'}, async() => {
+  const h = homeWith();
+  try {
+    const {child, done} = run(BIN, ['session'], {COUNTINGHOUSE_HOME: h.home, CH_LOCAL_HANDED_TO_HOME: String(process.pid)});
+    child.stdin.write('exit\n');
+    const r = await bounded(done);
+    assert.strictEqual(r.code, 7, r.err);
+    assert.ok(h.seen() != null, 'handed over all the same');
+  } finally { cleanup(h); }
+});
+
+test('a home without its launcher is told the install command for that home, its COUNTINGHOUSE_HOME included', async() => {
+  const bare = homeWith({launcher: false});
+  try {
+    const r = await bounded(run(BIN, ['session'], {COUNTINGHOUSE_HOME: bare.home}, '').done);
+    assert.strictEqual(r.code, 1, r.err);
+    assert.match(r.err, /the launcher is not installed at .*; install it with: .*COUNTINGHOUSE_HOME.*install --pack ci-failure-triage/);
+  } finally { cleanup(bare); }
+});
