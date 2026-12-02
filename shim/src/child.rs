@@ -444,7 +444,7 @@ mod tests {
         // (the child's environment as a real launch gives it: the client's, filtered)
         let env = child_env(std::env::vars_os());
         let handle = std::thread::spawn(move || {
-            run(&shim, std::path::Path::new("C:\\h"), 1, env, Duration::from_secs(60), &theirs)
+            run(&shim, std::path::Path::new("C:\\h"), Parent::Pid(1), env, Duration::from_secs(60), &theirs)
         });
         while !pid.exists() && started.elapsed() < Duration::from_secs(20) {
             std::thread::sleep(Duration::from_millis(50));
