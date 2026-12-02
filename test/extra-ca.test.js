@@ -187,6 +187,34 @@ test('the setting\'s file: in-process from the default store plus its certificat
   assert.ok(!fs.existsSync(copy));
 });
 
+// The run folder a child's copy goes in is made, and checked, the way start makes it (lib/private-write.js
+// ensurePrivateDirs): owner-only, and never a link -- the copy is never written through one to where it points
+test('a child\'s copy: its run folder owner-only, and one that is a link refused, nothing written through it', {skip: !POSIX}, () => {
+  const {where, home} = setup();
+  setTo(where, pemFile(home));
+  const tls = fakeTls();
+  const copy = path.join(where.run, 'extra-ca.pem');
+  fs.chmodSync(where.run, 0o755);
+  assert.deepStrictEqual(ca().childEnv(where, {copy, platform: process.platform, tls}), {NODE_EXTRA_CA_CERTS: copy});
+  assert.strictEqual(fs.statSync(where.run).mode & 0o777, 0o700);
+  fs.rmSync(where.run, {recursive: true, force: true});
+  const elsewhere = fs.realpathSync.native(tmp('ch-extraca-elsewhere-'));
+  fs.symlinkSync(elsewhere, where.run, 'dir');
+  assert.throws(() => ca().childEnv(where, {copy, platform: process.platform, tls}), (e) => e.code === 'EXTRA_CA_COPY' && e.message === `extra certificate authorities (the setting extraCaCerts) can't be given to the runtime or npm: their private copy ${copy} can't be written (ELOOP)`);
+  assert.deepStrictEqual(fs.readdirSync(elsewhere), [], 'nothing written through the link');
+  // (nor removed through it: a file of the copy's name where the link points is left)
+  fs.writeFileSync(path.join(elsewhere, 'extra-ca.pem'), 'theirs');
+  assert.throws(() => ca().childEnv(where, {copy, platform: process.platform, tls}), (e) => e.code === 'EXTRA_CA_COPY');
+  assert.deepStrictEqual([fs.readdirSync(elsewhere), fs.readFileSync(path.join(elsewhere, 'extra-ca.pem'), 'utf8')], [['extra-ca.pem'], 'theirs']);
+  // (one pointing nowhere: refused too, nothing made where it points)
+  fs.rmSync(where.run);
+  const nowhere = path.join(elsewhere, 'gone');
+  fs.symlinkSync(nowhere, where.run, 'dir');
+  assert.throws(() => ca().childEnv(where, {copy, platform: process.platform, tls}), (e) => e.code === 'EXTRA_CA_COPY' && e.message.endsWith(' (ELOOP)'));
+  assert.ok(!fs.existsSync(nowhere));
+  fs.rmSync(where.run);
+});
+
 test('a file another user could change, one that is not certificates, or one swapped while read: not used', {skip: !POSIX}, () => {
   const {where, home} = setup();
   const file = pemFile(home);
@@ -518,12 +546,30 @@ test('the restart\'s marker is believed for this process only, and a told name n
 // that can't be written now refuses every start; and npm is not run at all when the copy can't be given to it
 test('Windows, for real: childEnv writes the private copy, the run folder made private first', {skip: process.platform !== 'win32' && 'Windows only'}, () => {
   const {where} = setup();
-  fs.rmSync(where.run, {recursive: true, force: true});
   const file = pemFile(fs.realpathSync.native(tmp('ch-extraca-win-copy-')));
   setTo(where, file);
+  // (an ordinary run folder already there, made as any folder in the home: left as it is, the copy given)
+  const there = ca().childEnv(where, {copy: path.join(where.run, 'extra-ca.pem'), tls: fakeTls(), ceiling: null});
+  assert.deepStrictEqual(there, {NODE_EXTRA_CA_CERTS: path.join(where.run, 'extra-ca.pem')});
+  // (none there: made private, its DACL checked, the copy given)
+  fs.rmSync(where.run, {recursive: true, force: true});
   const got = ca().childEnv(where, {copy: path.join(where.run, 'extra-ca.pem'), tls: fakeTls(), ceiling: null});
   assert.deepStrictEqual(got, {NODE_EXTRA_CA_CERTS: path.join(where.run, 'extra-ca.pem')});
   assert.strictEqual(fs.readFileSync(got.NODE_EXTRA_CA_CERTS, 'utf8'), PEM.trim() + '\n');
+  // (and that folder, there now, at the next spawn)
+  assert.deepStrictEqual(ca().childEnv(where, {copy: path.join(where.run, 'extra-ca-2.pem'), tls: fakeTls(), ceiling: null}), {NODE_EXTRA_CA_CERTS: path.join(where.run, 'extra-ca-2.pem')});
+});
+
+test('Windows, for real: a run folder that is a junction is refused, nothing written through it', {skip: process.platform !== 'win32' && 'Windows only'}, () => {
+  const {where} = setup();
+  fs.rmSync(where.run, {recursive: true, force: true});
+  const elsewhere = fs.realpathSync.native(tmp('ch-extraca-win-junction-'));
+  fs.symlinkSync(elsewhere, where.run, 'junction');
+  setTo(where, pemFile(fs.realpathSync.native(tmp('ch-extraca-win-file-'))));
+  const copy = path.join(where.run, 'extra-ca.pem');
+  assert.throws(() => ca().childEnv(where, {copy, tls: fakeTls(), ceiling: null}), (e) => e.code === 'EXTRA_CA_COPY' && e.message.endsWith(' (ELOOP)'));
+  assert.deepStrictEqual(fs.readdirSync(elsewhere), []);
+  fs.rmSync(where.run);
 });
 
 test('npm is not run when the setting\'s copy can\'t be given to it: its line is the answer', {skip: !POSIX}, async () => {
