@@ -119,7 +119,19 @@ test('remove: a key stored under COUNTINGHOUSE_GITHUB_TOKEN, read as GITHUB_TOKE
 
 // (its y/N is read hidden, as the key is: a key pasted there is never
 // echoed -- the reviewer's targeted high, 11-21)
-const GH_Q = /^Use your gh login's token for ch-access-github\? \[y\/N\] \(input hidden\): $/;
+// (the question states the token's rights, read from its kind: R1 below for a gh login's own token, the usual case)
+const GH_Q = /^Use your gh login's token for ch-access-github\? .+ \[y\/N\] \(input hidden\): $/;
+// The token's rights, said from its kind, read in memory from its first characters only (nothing of it shown or kept): a gh
+// login's own token (gho_) or a classic one (ghp_) carries the repo scope gh requires of every token; a fine-grained one's
+// rights (github_pat_) can't be read; any other kind is never guessed. (Each built at run time: no token-shaped literal.)
+const ghMade = (kind) => `${kind}${crypto.randomBytes(18).toString('hex')}`;
+const RIGHTS = {
+  write: "It can write to every repository you can; a read-only token is narrower (answer N to paste one).",
+  fineGrained: 'It is a fine-grained token: its rights are the ones chosen when it was made.',
+  unknown: 'Its rights could not be read.'
+};
+const RIGHTS_SHORT = {write: 'It can write to every repository you can.', fineGrained: RIGHTS.fineGrained, unknown: RIGHTS.unknown};
+const KINDS = [['gh' + 'o_', 'write'], ['gh' + 'p_', 'write'], ['github' + '_pat_', 'fineGrained'], ['gh' + 'u_', 'unknown'], ['gh' + 's_', 'unknown'], ['t', 'unknown']];
 test('the gh offer: only at a terminal, with a gh login, for exactly https://api.githubcopilot.com; yes stores no value, no asks for one', POSIX, async () => {
   const h = home();
   const yes = io(h, {typed: ['y'], gh: made()});
@@ -143,6 +155,32 @@ test('the gh offer: only at a terminal, with a gh login, for exactly https://api
     const f = io(home({url}), {typed: made(), gh: made()});
     assert.strictEqual(await credentials({action: 'add', name: 'ch-access-github'}, f), 0, f.err);
     assert.ok(!f.prompts.some((p) => GH_Q.test(p)), url);
+  }
+});
+
+test('the gh offer says the token\'s rights by its kind, and says back every yes with the runnable remove command; nothing of the token is shown', POSIX, async () => {
+  for (const [kind, rights] of KINDS) {
+    const h = home();
+    const token = ghMade(kind);
+    // a no: the question alone
+    const no = io(h, {typed: ['', made()], gh: token});
+    assert.strictEqual(await credentials({action: 'add', name: 'ch-access-github'}, no), 0, no.err);
+    assert.strictEqual(no.prompts[0], `Use your gh login's token for ch-access-github? ${RIGHTS[rights]} [y/N] (input hidden): `, kind);
+    assert.ok(!/fetched from gh/.test(no.err + no.out), 'a no says nothing back');
+    // a hidden y: said back, with the rights and the command that undoes it, runnable as printed
+    const yes = io(h, {typed: ['y'], gh: token});
+    assert.strictEqual(await credentials({action: 'add', name: 'ch-access-github'}, yes), 0, yes.err);
+    assert.deepStrictEqual(yes.asked, [], 'never asked with echo');
+    assert.deepStrictEqual(bound(h), {origin: ORIGIN, source: 'gh'});
+    const remove = require('../lib/command-line').chLocal(require('../lib/home').layout({COUNTINGHOUSE_HOME: h}, '/nowhere'), 'credentials remove ch-access-github');
+    assert.ok(yes.err.includes(`Your gh login's token will be used for ch-access-github, fetched from gh at each start and sent to ${ORIGIN}.`), yes.err);
+    assert.ok(yes.err.includes(` ${RIGHTS_SHORT[rights]} To stop: \`${remove}\``), yes.err);
+    assert.ok(!/stored for ch-access-github: your gh login's token/.test(yes.err), 'the say-back replaces the stored line');
+    // (nothing of the token, its kind's characters included, in any output, prompt or record)
+    for (const f of [no, yes]) {
+      const all = everything(h, f);
+      assert.ok(!all.includes(token) && !all.includes(token.slice(0, Math.max(kind.length, 1) + 4)) && (kind.length < 2 || !all.includes(kind)), kind);
+    }
   }
 });
 
