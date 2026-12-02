@@ -403,7 +403,9 @@ function writeOwnModule(dir) {
   const svc = 'urn:ch-local-acceptance:serviceID:ownService';
   fs.mkdirSync(path.join(dir, 'handlers', 'ownService'), {recursive: true});
   fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({name: OWN_NAME, version: '1.0.0', private: true, countinghouse: {role: 'scenario',
-    remotes: [{name: 'github', transport: 'streamable-http', url: `${GITHUB}/mcp/`, headers: {[OWN_HEADER]: OWN_NAME}, credential: {env: 'OWN_GITHUB_TOKEN', header: 'Authorization', scheme: 'Bearer'}}]}}, null, 2));
+    remotes: [{name: 'github', transport: 'streamable-http', url: `${GITHUB}/mcp/`, headers: {[OWN_HEADER]: OWN_NAME}, credential: {env: 'OWN_GITHUB_TOKEN', header: 'Authorization', scheme: 'Bearer'},
+      // (the remote tools its one tool calls: every key is given for named tools)
+      tools: ['list_commits']}]}}, null, 2));
   fs.writeFileSync(path.join(dir, 'api.json'), JSON.stringify({device: {friendlyName: OWN_NAME, manufacturer: 'ch-local-acceptance', modelDescription: 'The acceptance run\'s own module: counts a repository\'s recent commits through GitHub\'s origin.',
     serviceList: {[svc]: {actionList: [{name: OWN_TOOL, description: 'Counts the recent commits of a repository (owner/name).', input: {schema: `/ownService/${OWN_TOOL}/input`}, output: {schema: `/ownService/${OWN_TOOL}/output`}}]}}}}, null, 2));
   fs.writeFileSync(path.join(dir, 'schema.json'), JSON.stringify({$schema: 'https://json-schema.org/draft/2020-12/schema', $id: '#/', type: 'object',

@@ -191,7 +191,8 @@ function addCredential(tree, {variable = 'SMOKE_EXTRA_TOKEN', url = 'https://api
   const f = path.join(tree, 'test', 'fixtures', 'smoke', 'ch-step-smoke', 'package.json');
   const pkg = JSON.parse(fs.readFileSync(f, 'utf8'));
   pkg.version = version;
-  pkg.countinghouse = Object.assign({}, pkg.countinghouse, {remotes: [{name: 'extra', url, credential: variable}]});
+  // (with the tools its key is given for: every remote names them -- step 3)
+  pkg.countinghouse = Object.assign({}, pkg.countinghouse, {remotes: [{name: 'extra', url, credential: variable, tools: ['search']}]});
   fs.writeFileSync(f, JSON.stringify(pkg, null, 2) + '\n');
   return tree;
 }
