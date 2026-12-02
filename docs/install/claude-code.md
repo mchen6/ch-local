@@ -175,6 +175,16 @@ start asks `gh auth token` and holds it in memory. A token from
 `gh auth login` carries gh's scopes, which can write to your repositories; a
 fine-grained, read-only token (Actions read, Contents read) is narrower.
 
+If a start says your gh login gave no token (on the shared runtime, "gh gave no
+token") while `gh auth status --hostname github.com` works in your terminal,
+the reason in brackets gives the detail; usually the start's `gh` runs in a
+different environment from your terminal's. A client not started from that
+terminal has its own, and the shared runtime keeps only a few variables saved
+at install (`PATH` among them, never `GH_CONFIG_DIR` or `XDG_CONFIG_HOME`). A
+token in a variable such as `GH_TOKEN` is never passed on, so only a login
+stored by `gh auth login` counts. The sure fix is to store a key: run `ch-local
+credentials add ch-access-github` again and answer No to the `gh` offer.
+
 The key is kept in `credentials/` in the ch-local home, readable by your user
 only. Another program running as your user can read that file, as it can read
 `gh`'s own token; ch-local doesn't use the system keychain yet.
