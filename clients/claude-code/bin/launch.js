@@ -59,6 +59,8 @@ function shareProblem(set, platform) {
 function whereIs(env, platform = process.platform, homedir = os.homedir) {
   const set = env.COUNTINGHOUSE_HOME;
   const p = platform === 'win32' ? path.win32 : path;
+  // (the path as given: this only finds the launcher's file to run, and ch-local takes the home's identity itself --
+  // lib/home.js identity, the kernel's real path on Windows -- refusing a mapped drive there)
   if (typeof set !== 'string' || set === '') return p.join(defaultHome(env, platform, homedir), 'bin', 'ch-local.js');
   const share = shareProblem(set, platform);
   if (share != null) throw share;
@@ -133,7 +135,8 @@ function aboveProblem(home) {
 // home, launcher: as found by the home rule -> {problem} (the line, with the
 // fix) | {launcher} (the launcher's real path, the one checked and the one to
 // run: the medium on A-home-check, 3). fileAcls: a test's.
-function homeProblem(home, launcher, {platform = process.platform, fileAcls = null} = {}) {
+// named: [the variable the home comes from, its value as set], for a share's words; realpath: the kernel's, a test's own
+function homeProblem(home, launcher, {platform = process.platform, fileAcls = null, named = null, realpath = fs.realpathSync.native} = {}) {
   const items = [[home, true], [path.dirname(launcher), true], [launcher, false]];
   const reals = [];
   // (a launcher that is a link: its real folder is not the one checked, and
@@ -144,7 +147,15 @@ function homeProblem(home, launcher, {platform = process.platform, fileAcls = nu
   for (let i = 0; i < items.length; i++) {
     const [p, directory] = items[i];
     let real;
-    try { real = fs.realpathSync.native(p); } catch (err) { return {problem: `${p} could not be read (${err.code || err.message})`}; }
+    try { real = realpath(p); } catch (err) { return {problem: `${p} could not be read (${err.code || err.message})`}; }
+    // (the home on a network share by its real path -- a mapped drive's too -- is refused before anything of it runs, in
+    // lib/home.js's words: the launcher run from there is another computer's to change)
+    if (i === 0 && platform === 'win32' && isShare(real)) {
+      const [name, value] = named || ['COUNTINGHOUSE_HOME', home];
+      return {share: true, problem: name === 'LOCALAPPDATA'
+        ? `LOCALAPPDATA is on a network share ("${value}"): countinghouse runs code from its home, so the home must be on this computer. Set COUNTINGHOUSE_HOME to a local folder.`
+        : `COUNTINGHOUSE_HOME is on a network share ("${value}"): countinghouse runs code from its home, so the home must be on this computer. Point COUNTINGHOUSE_HOME at a local folder, or unset it.`};
+    }
     let st;
     try { st = fs.statSync(real); } catch (err) { return {problem: `${real} could not be read (${err.code || err.message})`}; }
     // (a wrong type is a broken install, not another user's: L8)
@@ -226,8 +237,8 @@ function main() {
   const named = shown != null ? ` (with COUNTINGHOUSE_HOME set to ${shown})` : '';
   if (!fs.existsSync(launcher)) fail(`the launcher is not installed at ${launcher}; install it with: npx @countinghouse/ch-local@latest install --pack ci-failure-triage${named}`);
   // (nothing runs from a home another user could change: exit 2)
-  const checked = homeProblem(path.dirname(path.dirname(launcher)), launcher);
-  if (checked.problem != null) fail(`${checked.problem}; nothing was started`, 2);
+  const checked = homeProblem(path.dirname(path.dirname(launcher)), launcher, {named: set != null ? ['COUNTINGHOUSE_HOME', process.env.COUNTINGHOUSE_HOME] : ['LOCALAPPDATA', process.env.LOCALAPPDATA]});
+  if (checked.problem != null) fail(checked.share === true ? checked.problem : `${checked.problem}; nothing was started`, 2);
   // (the path checked is the one run)
   const run = checked.launcher;
   // (a client's NODE_EXTRA_CA_CERTS never reaches ch-local: extra certificate authorities come from its own setting

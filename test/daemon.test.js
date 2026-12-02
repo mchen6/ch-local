@@ -352,7 +352,7 @@ test('a home too long for a socket path: the runtime listens in $TMPDIR/ch-<uid>
   const home = path.join(base, 'h'.repeat(120));
   fs.mkdirSync(home, {mode: 0o700});
   fs.chmodSync(home, 0o700);
-  const tmpdir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-t-')));
+  const tmpdir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-t-')));
   let runtime = null;
   try {
     const io = daemonIo(home);
@@ -387,7 +387,7 @@ test('a fallback directory that is not the user\'s own directory refuses the sta
   const home = path.join(base, 'h'.repeat(120));
   fs.mkdirSync(home, {mode: 0o700});
   fs.chmodSync(home, 0o700);
-  const tmpdir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-t-')));
+  const tmpdir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-t-')));
   try {
     fs.symlinkSync(base, path.join(tmpdir, `ch-${process.geteuid()}`));
     const io = daemonIo(home);

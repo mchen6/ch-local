@@ -1,5 +1,8 @@
 'use strict';
 require('./tmp-dirs');
+// (a Windows path read by its spelling alone: the kernel's real path is lib/home.js identity's own test, test/home-identity)
+const AS_GIVEN = {realpath: (p) => p};
+const {tmp} = require('./fake-io');
 const {readAs} = require('./win-acl-reader');
 // The Claude Code plugin: marketplace at the repo root, the plugin under
 // clients/claude-code, its .mcp.json, the skill, and launch.js.
@@ -186,7 +189,8 @@ const launch = require(LAUNCH);
 test('launch.js and lib/home.js find the launcher at the same path', () => {
   const base = {...process.env};
   delete base.COUNTINGHOUSE_HOME;
-  const abs = path.join(os.tmpdir(), 'ch-home-agree');
+  // (under the temp folder's real path: lib/home.js takes a home by it on Windows, and launch.js only finds the launcher)
+  const abs = path.join(fs.realpathSync.native(os.tmpdir()), 'ch-home-agree');
   for (const env of [base, {...base, COUNTINGHOUSE_HOME: abs}, {...base, COUNTINGHOUSE_HOME: ''}]) {
     assert.strictEqual(launch.whereIs(env), launcherPath(env), JSON.stringify(env.COUNTINGHOUSE_HOME));
   }
@@ -195,11 +199,11 @@ test('launch.js and lib/home.js find the launcher at the same path', () => {
 test('launch.js and lib/home.js agree on Windows too: the default under %LOCALAPPDATA%, and a missing LOCALAPPDATA refused alike', () => {
   const homedir = () => 'C:\\Users\\dev';
   for (const env of [{LOCALAPPDATA: 'C:\\Users\\dev\\AppData\\Local'}, {LOCALAPPDATA: 'C:\\x', COUNTINGHOUSE_HOME: 'E:\\ch'}]) {
-    assert.strictEqual(launch.whereIs(env, 'win32', homedir), launcherPath(env, homedir, 'win32'), JSON.stringify(env));
+    assert.strictEqual(launch.whereIs(env, 'win32', homedir), launcherPath(env, homedir, 'win32', AS_GIVEN), JSON.stringify(env));
   }
   assert.strictEqual(launch.whereIs({LOCALAPPDATA: 'C:\\Users\\dev\\AppData\\Local'}, 'win32', homedir), 'C:\\Users\\dev\\AppData\\Local\\countinghouse\\bin\\ch-local.js');
   const words = (fn) => { try { fn(); return null; } catch (e) { return [e.code, e.message]; } };
-  assert.deepStrictEqual(words(() => launch.whereIs({}, 'win32', homedir)), words(() => launcherPath({}, homedir, 'win32')));
+  assert.deepStrictEqual(words(() => launch.whereIs({}, 'win32', homedir)), words(() => launcherPath({}, homedir, 'win32', AS_GIVEN)));
   assert.strictEqual(words(() => launch.whereIs({}, 'win32', homedir))[0], 'HOME_NO_LOCALAPPDATA');
 });
 
@@ -210,7 +214,7 @@ test('launch.js and lib/home.js refuse a COUNTINGHOUSE_HOME on a network share a
   const words = (fn) => { try { fn(); return null; } catch (e) { return [e.code, e.message]; } };
   for (const share of ['\\\\server\\share\\ch', '//server/share/ch', '\\\\?\\UNC\\server\\share\\ch']) {
     const env = {LOCALAPPDATA: 'C:\\x', COUNTINGHOUSE_HOME: share};
-    const got = words(() => launcherPath(env, homedir, 'win32'));
+    const got = words(() => launcherPath(env, homedir, 'win32', AS_GIVEN));
     assert.deepStrictEqual(got, [`HOME_ON_SHARE`, `COUNTINGHOUSE_HOME is on a network share ("${share}"): countinghouse runs code from its home, so the home must be on this computer. Point COUNTINGHOUSE_HOME at a local folder, or unset it.`], share);
     assert.deepStrictEqual(words(() => launch.whereIs(env, 'win32', homedir)), got, share);
   }
@@ -218,14 +222,30 @@ test('launch.js and lib/home.js refuse a COUNTINGHOUSE_HOME on a network share a
   assert.strictEqual(launch.whereIs({COUNTINGHOUSE_HOME: 'E:\\ch'}, 'win32', homedir), 'E:\\ch\\bin\\ch-local.js');
   for (const local of ['\\\\?\\C:\\ch', '\\\\.\\C:\\ch']) {
     const env = {LOCALAPPDATA: 'C:\\x', COUNTINGHOUSE_HOME: local};
-    assert.strictEqual(words(() => launcherPath(env, homedir, 'win32')), null, local);
+    assert.strictEqual(words(() => launcherPath(env, homedir, 'win32', AS_GIVEN)), null, local);
     assert.strictEqual(words(() => launch.whereIs(env, 'win32', homedir)), null, local);
   }
   // (the default home from LOCALAPPDATA: on a share too, refused alike -- the code review of #260, I5)
   const viaLocal = {LOCALAPPDATA: '\\\\server\\share\\AppData\\Local'};
-  const lp = words(() => launcherPath(viaLocal, homedir, 'win32'));
+  const lp = words(() => launcherPath(viaLocal, homedir, 'win32', AS_GIVEN));
   assert.strictEqual(lp && lp[0], 'HOME_ON_SHARE', JSON.stringify(lp));
   assert.deepStrictEqual(words(() => launch.whereIs(viaLocal, 'win32', homedir)), lp);
+});
+
+// (a mapped network drive: a drive letter whose real path is a share -- refused alike, with the kernel asked, by
+// lib/home.js's identity and by launch.js before it runs anything of the home)
+test('launch.js and lib/home.js refuse a mapped network drive alike, by its real path', () => {
+  const homedir = () => 'C:\\Users\\dev';
+  const home = tmp('ch-plugin-mapped-');
+  const launcher = path.join(home, 'bin', 'ch-local.js');
+  fs.mkdirSync(path.dirname(launcher), {recursive: true});
+  fs.writeFileSync(launcher, '');
+  const words = (fn) => { try { fn(); return null; } catch (e) { return e.message; } };
+  const kernel = (p) => { if (p === 'Z:\\ch' || p === home) return '\\\\fs\\users\\ch'; throw Object.assign(new Error('ENOENT'), {code: 'ENOENT'}); };
+  const byHome = words(() => launcherPath({LOCALAPPDATA: 'C:\\x', COUNTINGHOUSE_HOME: 'Z:\\ch'}, homedir, 'win32', {realpath: kernel}));
+  const byLaunch = launch.homeProblem(home, launcher, {platform: 'win32', named: ['COUNTINGHOUSE_HOME', 'Z:\\ch'], realpath: kernel});
+  assert.strictEqual(byLaunch.problem, byHome);
+  assert.strictEqual(byLaunch.share, true);
 });
 
 test('launch.js refuses a relative COUNTINGHOUSE_HOME in one line', () => {
@@ -365,7 +385,7 @@ test('launch.js canExec: POSIX with execve and a runnable Node only', () => {
 // Windows: a private DACL, by the plugin's own copy of lib/win-acl.js) --
 // exit 2, naming the fix
 const homeWithLauncher = () => {
-  const h = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-launch-')));
+  const h = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-launch-')));
   fs.mkdirSync(path.join(h, 'bin'), {mode: 0o700});
   fs.writeFileSync(path.join(h, 'bin', 'ch-local.js'), "process.stdout.write('RAN\\n');\n", {mode: 0o600});
   return h;
@@ -446,7 +466,7 @@ test('the plugin carries lib/win-acl.js unchanged (launch.js checks a Windows ho
 
 // the reviewer on #126 (a): launch.js checks the folders above the home too
 test('launch.js runs nothing from a home under a folder another user could write in (POSIX)', {skip: process.platform === 'win32' && 'POSIX modes'}, () => {
-  const parent = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-launch-above-')));
+  const parent = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-launch-above-')));
   const h = path.join(parent, 'home');
   fs.mkdirSync(path.join(h, 'bin'), {recursive: true, mode: 0o700});
   fs.chmodSync(h, 0o700); fs.chmodSync(path.join(h, 'bin'), 0o700);
@@ -464,7 +484,7 @@ test('launch.js and lib/home.js judge the folders above a home the same', {skip:
   const {aboveProblem: fromLaunch} = require(LAUNCH);
   const {aboveProblem: fromLib} = require('../lib/home');
   for (const mode of [0o700, 0o755, 0o775, 0o777, 0o1777, 0o757]) {
-    const parent = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-above-agree-')));
+    const parent = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-above-agree-')));
     const h = path.join(parent, 'home');
     fs.mkdirSync(h, {mode: 0o700});
     fs.chmodSync(parent, mode);
@@ -487,7 +507,7 @@ test('launch.js: a home open to group or others (0755) is refused, chmod 700 (M2
   // a launcher that is a link: its real folder is never the one checked
   const g = homeWithLauncher();
   fs.chmodSync(g, 0o700); fs.chmodSync(path.join(g, 'bin'), 0o700);
-  const elsewhere = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-launch-else-')));
+  const elsewhere = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-launch-else-')));
   fs.writeFileSync(path.join(elsewhere, 'x.js'), "process.stdout.write('RAN\\n');\n", {mode: 0o600});
   fs.chmodSync(elsewhere, 0o777);
   fs.rmSync(path.join(g, 'bin', 'ch-local.js'));
