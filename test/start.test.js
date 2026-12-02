@@ -1089,8 +1089,8 @@ test('start --home names the home, over COUNTINGHOUSE_HOME; --own-runtime is tak
   const f = io(other);   // COUNTINGHOUSE_HOME names another home
   assert.strictEqual(await main(['start', '--stdio', '--own-runtime', '--home', home, '--moduleSandbox', 'audit'], f), 0, f.err);
   const {args} = f.spawned[0];
-  // --home is taken by its real path (macOS: /var is a link to /private/var)
-  assert.strictEqual(valueOf(args, '--storePath'), path.join(fs.realpathSync(home), 'store'), 'the --home given, not COUNTINGHOUSE_HOME');
+  // --home is taken by the kernel's real path (macOS: /var is a link to /private/var; Windows: a short name spelled long)
+  assert.strictEqual(valueOf(args, '--storePath'), path.join(fs.realpathSync.native(home), 'store'), 'the --home given, not COUNTINGHOUSE_HOME');
   assert.ok(!args.includes('--own-runtime') && !args.includes('--home'), 'neither reaches the runtime');
   assert.strictEqual(valueOf(args, '--moduleSandbox'), 'audit', 'the pass-through still does');
 });
@@ -1263,11 +1263,16 @@ test('start in session mode sends the daemon\'s restore first, passes the table\
   };
   const told = [];
   let request = null;
+  const progress = [];
   const table = {type: 'restore', sessions: [], declines: []};
-  start({passThrough: [], session: {socket: path.join(home, 'run', 'daemon', 'sessions.sock'), home, restore: () => table, onTold: (m) => told.push(m), onControl: (fn) => { request = fn; }}}, f);
+  start({passThrough: [], session: {socket: path.join(home, 'run', 'daemon', 'sessions.sock'), home, restore: () => table, onTold: (m) => told.push(m), onControl: (fn) => { request = fn; }, onProgress: (w) => progress.push(w)}}, f);
   for (let i = 0; i < 100 && deliver == null; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.deepStrictEqual(progress, [], 'nothing before the runtime says it is ready');
   deliver({type: 'ready'});
   for (let i = 0; i < 100 && sent.length === 0; i++) await new Promise((r) => setTimeout(r, 10));
+  // (its progress, for the daemon's wait past its plain bound: its control channel up, then its table taken -- Matt, 12-01)
+  for (let i = 0; i < 100 && progress.length < 2; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.deepStrictEqual(progress, ['control', 'table']);
   assert.strictEqual(sent[0].type, 'restore', 'the restore is the first request');
   assert.deepStrictEqual(Object.assign({}, sent[0], {id: undefined}), Object.assign({}, table, {id: undefined}));
   for (const m of [{type: 'session-resume', session: 'a'.repeat(32), hash: 'f'.repeat(64)}, {type: 'session-state', session: 'a'.repeat(32), state: {}}, {type: 'session-gone', session: 'a'.repeat(32)}, {type: 'decline', kind: 'pack', at: 1}, {type: 'idle'}, {type: 'busy'}]) deliver(m);

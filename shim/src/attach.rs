@@ -69,6 +69,31 @@ pub struct Attached {
     pub new_session: bool,
 }
 
+/// How long the first attach -- the one holding the client's initialize -- waits, from its own start, on a shared
+/// runtime's start still making progress (a fresh starting.json) past its deadline: inside the client's own connect
+/// limit, so the client is answered (STILL_STARTING) before it gives up. (Only that extension: the attach's own
+/// deadlines, BUDGET and COLD_BUDGET, are as they were. A re-attach mid-session waits up to starting::CEILING:
+/// relay::starting_wait.) The client's MCP_TIMEOUT -- a positive whole number of milliseconds; Claude Code passes its environment to the
+/// servers it starts -- less CLIENT_MARGIN, never past starting::CEILING; with none, or one that isn't that,
+/// COLD_BUDGET, inside the default 30 s. A shorter MCP_TIMEOUT shortens it too: waiting longer grants nothing.
+pub fn starting_cap(mcp_timeout: Option<&std::ffi::OsStr>) -> Duration {
+    let ms = mcp_timeout
+        .and_then(|v| v.to_str())
+        .filter(|v| !v.is_empty() && v.len() <= 12 && v.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|&ms| ms > 0);
+    match ms {
+        Some(ms) => Duration::from_millis(ms).saturating_sub(CLIENT_MARGIN).min(crate::starting::CEILING),
+        None => COLD_BUDGET,
+    }
+}
+/// What the starting wait leaves of the client's limit, for the answer to reach it.
+const CLIENT_MARGIN: Duration = Duration::from_millis(2000);
+/// After a wait on a start still making progress ends: how long more for the daemon's own end (failed.json, written
+/// after lib/daemon.js GRACE_MS, 0.5 s), once.
+const SETTLE: Duration = Duration::from_millis(2000);
+/// The waiting session's ceiling, while the shared runtime's start is still making progress (business's words)
+pub const STILL_STARTING: &str = "the shared runtime is still starting (the machine may be busy); try again";
 /// The reason an unproven PROTOCOL refusal is retried for (and the attach's last reason when the budget runs out on it).
 pub const UNPROVEN_PROTOCOL: &str = "a peer that has not proven this home's secret refused the protocol";
 
@@ -81,6 +106,9 @@ pub enum AttachError {
     SharedFailed(crate::failed::Reason),
     /// The budget ran out; the last reason.
     GaveUp(String),
+    /// The shared runtime's start was still making progress (a fresh starting.json) when the attach's wait on it ended
+    /// (its cap: starting_cap, or the ceiling): never a runtime of the session's own beside it; tried again
+    StillStarting,
     /// A peer that hasn't proven this home's secret refused the protocol, until the budget ran out: a runtime of another
     /// release, most likely (or something squatting on the socket, so the session is never ended for it: still retried,
     /// its requests answered with the different-releases line meanwhile)
@@ -93,6 +121,7 @@ impl fmt::Display for AttachError {
             AttachError::Stop(why) => write!(f, "{why}"),
             AttachError::SharedFailed(r) => write!(f, "the shared runtime failed ({r})"),
             AttachError::GaveUp(why) => write!(f, "no answer within {why}"),
+            AttachError::StillStarting => write!(f, "{STILL_STARTING}"),
             AttachError::DifferentReleases => write!(f, "{UNPROVEN_PROTOCOL}"),
         }
     }
@@ -153,7 +182,7 @@ fn bounded<T: Send + 'static>(limit: Duration, f: impl FnOnce() -> T + Send + 's
 
 /// Attaches within BUDGET, resuming `resume` if given.
 pub fn attach(home: &Home, resume: Option<&str>) -> Result<Attached, AttachError> {
-    attach_within(home, resume, Instant::now() + BUDGET)
+    attach_within(home, resume, Instant::now() + BUDGET, COLD_BUDGET)
 }
 
 /// The startup fallback's check (#236 section 6): with no live daemon,
@@ -168,8 +197,14 @@ pub fn startup_fallback(home: &Home) -> Option<crate::failed::Reason> {
     crate::failed::read(home)
 }
 
-pub fn attach_within(home: &Home, resume: Option<&str>, deadline: Instant) -> Result<Attached, AttachError> {
-    attach_until(home, resume, deadline, None)
+/// cap: how long, from this attach's start, a start still making progress is waited for (starting_cap).
+pub fn attach_within(
+    home: &Home,
+    resume: Option<&str>,
+    deadline: Instant,
+    cap: Duration,
+) -> Result<Attached, AttachError> {
+    attach_until(home, resume, deadline, None, cap)
 }
 
 /// A shim's first attach: `deadline`, or `cold` while the daemon this attach
@@ -183,8 +218,9 @@ pub fn attach_first(
     resume: Option<&str>,
     deadline: Instant,
     cold: Instant,
+    cap: Duration,
 ) -> Result<Attached, AttachError> {
-    attach_until(home, resume, deadline, Some(cold))
+    attach_until(home, resume, deadline, Some(cold), cap)
 }
 
 // The time attach_until reads its deadlines by (crate::clock: one clock for the attach, its handshake limit, the
@@ -196,6 +232,7 @@ fn attach_until(
     resume: Option<&str>,
     deadline: Instant,
     cold: Option<Instant>,
+    cap: Duration,
 ) -> Result<Attached, AttachError> {
     let began = now();
     let plain = deadline;
@@ -209,8 +246,38 @@ fn attach_until(
     // (an unproven protocol refusal met in this budget: its end is said as different releases, whatever a later try met --
     // a runtime restarting, the socket gone -- never the generic "no answer")
     let mut unproven = false;
-    while now() < deadline {
-        let tried = try_once(home, resume.as_deref(), deadline, &mut spawned);
+    // (a shared runtime's start still making progress -- a fresh starting.json -- is waited for past this attach's
+    // deadline, never past `cap` from its own start: inside the client's connect limit, starting_cap)
+    let mut starting_until: Option<Instant> = None;
+    // (whether a fresh starting.json was met at the end of a wait: the attach then ends as "still starting")
+    let mut saw_starting = false;
+    // (once such a wait ends before the cap: SETTLE more, once, inside the cap, for what the daemon does at its own end
+    // -- failed.json comes after its grace to stop the runtime -- so a session in that gap falls back, never "still
+    // starting")
+    let mut settled = false;
+    loop {
+        let effective = starting_until.map_or(deadline, |s| s.max(deadline));
+        if now() >= effective {
+            if let Some(rem) = crate::starting::remaining(home) {
+                saw_starting = true;
+                let to = (now() + rem).min(began + cap);
+                if to > now() {
+                    starting_until = Some(to);
+                    continue;
+                }
+            }
+            if saw_starting && !settled {
+                settled = true;
+                let to = (now() + SETTLE).min(began + cap);
+                if to > now() {
+                    starting_until = Some(to);
+                    continue;
+                }
+            }
+            break;
+        }
+        let deadline_now = effective;
+        let tried = try_once(home, resume.as_deref(), deadline_now, &mut spawned);
         if let (Some(child), Some(c)) = (spawned.as_ref(), cold) {
             let in_time = child.spawned_at.saturating_duration_since(began) <= SPAWN_WINDOW;
             let holds = in_time && !child.ended() && crate::lock::held_by(&home.start_lock(), child.pid);
@@ -226,7 +293,7 @@ fn attach_until(
                 (plain, BUDGET)
             };
         }
-        let until = deadline;
+        let until = starting_until.map_or(deadline, |s| s.max(deadline));
         let pause = |d: Duration| thread::sleep(d.min(until.saturating_duration_since(now())));
         match tried {
             Ok((conn, welcome)) => return Ok(Attached { conn, welcome, new_session: resume.is_none() }),
@@ -259,16 +326,21 @@ fn attach_until(
     if let Some(r) = failed_at_the_end(home, spawned.is_some()) {
         return Err(AttachError::SharedFailed(r));
     }
+    // (an unproven protocol refusal met meanwhile is the real reason, said first)
+    if unproven {
+        return Err(AttachError::DifferentReleases);
+    }
+    // (waited on a start still making progress, to the cap: said so, and tried again -- never a runtime of this
+    // session's own beside it)
+    if saw_starting {
+        return Err(AttachError::StillStarting);
+    }
     // (past a release the wait ended before the cold budget: the time it took)
     let waited = if released.is_some() && budget == COLD_BUDGET {
         (now().saturating_duration_since(began).as_millis() as u64 + 500) / 1000
     } else {
         budget.as_secs()
     };
-    // (said as different releases, still retried by the relay)
-    if unproven {
-        return Err(AttachError::DifferentReleases);
-    }
     Err(AttachError::GaveUp(format!("{waited} s ({last})")))
 }
 
@@ -440,6 +512,8 @@ mod tests {
         /// PROVE made with this other secret; the runtime then writes it to
         /// the secret file, as a restarted runtime would
         RestartedWith([u8; 32]),
+        /// A right PROVE, after which the peer closes: a shim's check that a daemon is running (daemon::running)
+        Probe,
     }
 
     /// A runtime written from the contract: serves one connection per reply
@@ -478,6 +552,12 @@ mod tests {
                 let ms = mac::server_proof(&sk, crate::handshake::PROTOCOL, &nc, &ns);
                 let prove = format!("{{\"ns\":\"{}\",\"ms\":\"{}\"}}", B64.encode(ns), B64.encode(ms));
                 frame::write_frame(&mut s, Kind::Prove, prove.as_bytes(), CAPS).unwrap();
+                if let Reply::Probe = reply {
+                    // (a running-check: it closes once the PROVE checks)
+                    let mut rest = Vec::new();
+                    let _ = s.read_to_end(&mut rest);
+                    continue;
+                }
                 if let Reply::RestartedWith(other) = reply {
                     // the shim must close, sending nothing more
                     let mut rest = Vec::new();
@@ -498,7 +578,7 @@ mod tests {
                 let answer = match reply {
                     Reply::Welcome => (Kind::Welcome, r#"{"session":"s1","resumeToken":"rt_next","runtimeVersion":"8.0.0","maxToRuntime":8392704,"maxToShim":537919488}"#.to_string()),
                     Reply::Refuse(code) => (Kind::Refused, format!(r#"{{"code":"{code}","message":"m"}}"#)),
-                    Reply::RestartedWith(_) | Reply::RefuseUnproven(_) => unreachable!(),
+                    Reply::RestartedWith(_) | Reply::RefuseUnproven(_) | Reply::Probe => unreachable!(),
                 };
                 frame::write_frame(&mut s, answer.0, answer.1.as_bytes(), CAPS).unwrap();
                 let _ = s.flush();
@@ -555,7 +635,7 @@ mod tests {
     #[test]
     fn an_unproven_protocol_refusal_in_the_budget_is_different_releases_whatever_the_last_try_met() {
         let (t, _rx) = ready(vec![Reply::RefuseUnproven("PROTOCOL")]);
-        let got = attach_until(&t.home, None, Instant::now() + Duration::from_secs(6), None);
+        let got = attach_until(&t.home, None, Instant::now() + Duration::from_secs(6), None, COLD_BUDGET);
         let said = got.as_ref().err().map(|e| e.to_string());
         // (a budget long enough for tries after the refusal: the jitter is at most 2 s)
         assert!(matches!(got, Err(AttachError::DifferentReleases)), "{said:?}");
@@ -607,7 +687,7 @@ mod tests {
             );
         });
         let started = Instant::now();
-        let r = attach_within(&t.home, None, Instant::now() + Duration::from_secs(15));
+        let r = attach_within(&t.home, None, Instant::now() + Duration::from_secs(15), COLD_BUDGET);
         writer.join().unwrap();
         assert!(matches!(r, Err(AttachError::SharedFailed(_))), "{:?}", r.as_ref().err());
         assert!(
@@ -706,7 +786,13 @@ mod tests {
         let t = home();
         let spawned = stand_in(&t, "1", "sleep 4");
         let now = Instant::now();
-        let r = attach_first(&t.home, None, now + Duration::from_millis(500), now + Duration::from_millis(3000));
+        let r = attach_first(
+            &t.home,
+            None,
+            now + Duration::from_millis(500),
+            now + Duration::from_millis(3000),
+            COLD_BUDGET,
+        );
         assert!(matches!(r, Err(AttachError::GaveUp(_))), "{:?}", r.as_ref().err());
         assert!(now.elapsed() < Duration::from_millis(2500), "the plain deadline: {:?}", now.elapsed());
         assert!(appears(&spawned), "it did spawn one");
@@ -720,7 +806,13 @@ mod tests {
         let t = home();
         let spawned = stand_in_on(&t, "$$", "another-host#pid:[1]", "sleep 4");
         let now = Instant::now();
-        let r = attach_first(&t.home, None, now + Duration::from_millis(500), now + Duration::from_millis(3000));
+        let r = attach_first(
+            &t.home,
+            None,
+            now + Duration::from_millis(500),
+            now + Duration::from_millis(3000),
+            COLD_BUDGET,
+        );
         assert!(matches!(r, Err(AttachError::GaveUp(_))), "{:?}", r.as_ref().err());
         assert!(now.elapsed() < Duration::from_millis(2500), "the plain deadline: {:?}", now.elapsed());
         assert!(appears(&spawned));
@@ -743,7 +835,7 @@ mod tests {
             private(&file, body.to_string().as_bytes());
         });
         let now = Instant::now();
-        let r = attach_first(&t.home, None, now + Duration::from_secs(10), now + Duration::from_secs(12));
+        let r = attach_first(&t.home, None, now + Duration::from_secs(10), now + Duration::from_secs(12), COLD_BUDGET);
         write.join().unwrap();
         assert!(
             matches!(r, Err(AttachError::SharedFailed(crate::failed::Reason::NeverListened))),
@@ -790,7 +882,13 @@ mod tests {
             drop(held);
         });
         let now = Instant::now();
-        let r = attach_first(&t.home, None, now + Duration::from_millis(2600), now + Duration::from_millis(6000));
+        let r = attach_first(
+            &t.home,
+            None,
+            now + Duration::from_millis(2600),
+            now + Duration::from_millis(6000),
+            COLD_BUDGET,
+        );
         release.join().unwrap();
         assert!(matches!(r, Err(AttachError::GaveUp(_))), "{:?}", r.as_ref().err());
         assert!(appears(&spawned), "it spawned once the lock was free");
@@ -806,7 +904,7 @@ mod tests {
         let lock = t.home.start_lock();
         let spawned = stand_in(&t, "$$", &format!("sleep 3.2; rm -f '{}'; sleep 12", lock.display()));
         let now = Instant::now();
-        let r = attach_first(&t.home, None, now + PLAIN, now + Duration::from_secs(14));
+        let r = attach_first(&t.home, None, now + PLAIN, now + Duration::from_secs(14), COLD_BUDGET);
         let waited = now.elapsed();
         assert!(matches!(r, Err(AttachError::GaveUp(_))), "{:?}", r.as_ref().err());
         assert!(waited >= PLAIN + RELEASE_GRACE, "it saw the lock held, then released: {waited:?}");
@@ -834,7 +932,7 @@ mod tests {
         );
         stand_in(&t, "$$", &after);
         let now = Instant::now();
-        let r = attach_first(&t.home, None, now + PLAIN, now + Duration::from_secs(10));
+        let r = attach_first(&t.home, None, now + PLAIN, now + Duration::from_secs(10), COLD_BUDGET);
         assert!(matches!(r, Err(AttachError::SharedFailed(_))), "{:?}", r.as_ref().err());
     }
 
@@ -845,7 +943,13 @@ mod tests {
         let t = home();
         let spawned = stand_in(&t, "$$", "sleep 0.3; exit 2");
         let now = Instant::now();
-        let r = attach_first(&t.home, None, now + Duration::from_millis(900), now + Duration::from_millis(4000));
+        let r = attach_first(
+            &t.home,
+            None,
+            now + Duration::from_millis(900),
+            now + Duration::from_millis(4000),
+            COLD_BUDGET,
+        );
         assert!(matches!(r, Err(AttachError::GaveUp(_))), "{:?}", r.as_ref().err());
         assert!(now.elapsed() < Duration::from_millis(3000), "not to the cold deadline: {:?}", now.elapsed());
         assert!(appears(&spawned));
@@ -856,7 +960,7 @@ mod tests {
         let t = home();
         let spawned = stand_in(&t, "$$", "sleep 12");
         let now = Instant::now();
-        let r = attach_first(&t.home, None, now + PLAIN, now + PLAIN + Duration::from_secs(1));
+        let r = attach_first(&t.home, None, now + PLAIN, now + PLAIN + Duration::from_secs(1), COLD_BUDGET);
         assert!(matches!(r, Err(AttachError::GaveUp(_))), "{:?}", r.as_ref().err());
         assert!(
             now.elapsed() >= PLAIN + Duration::from_millis(900),
@@ -897,7 +1001,7 @@ mod tests {
             fake_runtime(&root, key, vec![Reply::Welcome])
         });
         let real = Instant::now();
-        let r = attach_first(&t.home, None, at + PLAIN, at + Duration::from_secs(30));
+        let r = attach_first(&t.home, None, at + PLAIN, at + Duration::from_secs(30), COLD_BUDGET);
         let _rx = late.join().unwrap();
         assert!(r.is_ok(), "{:?}", r.as_ref().err());
         let took = clock().saturating_duration_since(at);
@@ -925,7 +1029,13 @@ mod tests {
         let replies = (0..60).map(|_| Reply::Refuse("BUSY")).collect();
         let (t, _rx) = ready(replies);
         let now = Instant::now();
-        let r = attach_first(&t.home, None, now + Duration::from_millis(400), now + Duration::from_millis(3000));
+        let r = attach_first(
+            &t.home,
+            None,
+            now + Duration::from_millis(400),
+            now + Duration::from_millis(3000),
+            COLD_BUDGET,
+        );
         assert!(matches!(r, Err(AttachError::GaveUp(_))), "{:?}", r.as_ref().err());
         assert!(now.elapsed() < Duration::from_millis(2500), "the plain deadline: {:?}", now.elapsed());
         assert!(r.err().unwrap().to_string().starts_with(&format!("no answer within {} s", BUDGET.as_secs())));
@@ -940,11 +1050,229 @@ mod tests {
         // (the first session's daemon holds start.lock while it starts)
         let held = crate::lock::acquire(&t.home.start_lock(), Instant::now() + Duration::from_secs(2)).unwrap();
         let now = Instant::now();
-        let r = attach_first(&t.home, None, now + Duration::from_millis(400), now + Duration::from_millis(3000));
+        let r = attach_first(
+            &t.home,
+            None,
+            now + Duration::from_millis(400),
+            now + Duration::from_millis(3000),
+            COLD_BUDGET,
+        );
         drop(held);
         assert!(matches!(r, Err(AttachError::GaveUp(_))), "{:?}", r.as_ref().err());
         assert!(now.elapsed() < Duration::from_millis(2500), "the plain deadline: {:?}", now.elapsed());
         assert!(!spawned.exists(), "it started nothing");
+    }
+
+    /// starting.json, as a daemon whose start is making progress writes it: its pid, until `in_ms` from now
+    fn write_starting(t: &TestHome, pid: i64, in_ms: i64) {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+        let body = serde_json::json!({"v": 1, "pid": pid, "at": now, "until": now + in_ms});
+        private(&t.home.run_dir().join(crate::starting::NAME), body.to_string().as_bytes());
+    }
+    fn starting_home() -> (TestHome, std::path::PathBuf, crate::lock::Held) {
+        let t = home();
+        let spawned = stand_in_daemon(&t);
+        fs::create_dir_all(t.home.run_dir()).unwrap();
+        fs::set_permissions(t.home.run_dir(), fs::Permissions::from_mode(0o700)).unwrap();
+        // (the starting daemon holds start.lock)
+        let held = crate::lock::acquire(&t.home.start_lock(), Instant::now() + Duration::from_secs(2)).unwrap();
+        (t, spawned, held)
+    }
+
+    /// The start-timeout fix's (a): a session waits for a start still making progress (a fresh
+    /// starting.json) past its own deadline, rather than give up on it, never past the file's `until`; then it says so
+    /// in business's words and is tried again -- never a runtime of its own
+    #[test]
+    fn a_start_still_making_progress_is_waited_for_then_said_so() {
+        let (t, spawned, held) = starting_home();
+        write_starting(&t, std::process::id() as i64, 1500);
+        let now = Instant::now();
+        let r = attach_first(
+            &t.home,
+            None,
+            now + Duration::from_millis(400),
+            now + Duration::from_millis(3000),
+            COLD_BUDGET,
+        );
+        drop(held);
+        assert!(matches!(r, Err(AttachError::StillStarting)), "{:?}", r.as_ref().err());
+        let took = now.elapsed();
+        assert!(
+            took >= Duration::from_millis(1200) && took < Duration::from_millis(1500 + 2000 + 1300),
+            "the file's until, and SETTLE: {took:?}"
+        );
+        assert!(!spawned.exists(), "it started nothing");
+        assert_eq!(r.err().unwrap().to_string(), STILL_STARTING);
+    }
+
+    /// The daemon's wait ends without a listener: starting.json goes at its `until`, and failed.json follows a moment
+    /// later (its grace to end). A session whose wait ends in that gap falls back to its own runtime, never "still
+    /// starting"
+    #[test]
+    fn a_start_that_gives_up_after_its_wait_is_fallen_back_from() {
+        let (t, spawned, held) = starting_home();
+        write_starting(&t, std::process::id() as i64, 1200);
+        let starting = t.home.run_dir().join(crate::starting::NAME);
+        let file = t.home.run_dir().join("failed.json");
+        let gave_up = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1200));
+            fs::remove_file(&starting).unwrap();
+            std::thread::sleep(Duration::from_millis(600));
+            let body = serde_json::json!({"v": 1, "at": crate::failed::now_ms() as i64, "exit": null, "signal": null, "reason": "never-listened"});
+            private(&file, body.to_string().as_bytes());
+            held
+        });
+        let now = Instant::now();
+        let r = attach_first(
+            &t.home,
+            None,
+            now + Duration::from_millis(400),
+            now + Duration::from_millis(3000),
+            COLD_BUDGET,
+        );
+        drop(gave_up.join().unwrap());
+        assert!(
+            matches!(r, Err(AttachError::SharedFailed(crate::failed::Reason::NeverListened))),
+            "{:?}",
+            r.as_ref().err()
+        );
+        assert!(!spawned.exists(), "it started nothing");
+    }
+
+    /// The starting wait inside the client's own connect limit: its MCP_TIMEOUT less the margin, never past the
+    /// ceiling; with none, or one that is not a positive whole number of milliseconds, the cold budget (inside the
+    /// default 30 s). A shorter one shortens it too.
+    #[test]
+    fn the_starting_wait_is_capped_by_the_clients_mcp_timeout() {
+        use std::ffi::OsStr;
+        let cap = |v: Option<&str>| starting_cap(v.map(OsStr::new));
+        assert_eq!(cap(None), COLD_BUDGET);
+        assert_eq!(cap(Some("90000")), crate::starting::CEILING, "never past the ceiling");
+        assert_eq!(cap(Some("45000")), Duration::from_secs(43));
+        assert_eq!(cap(Some("10000")), Duration::from_secs(8), "a shorter limit shortens it");
+        assert_eq!(cap(Some("1500")), Duration::ZERO);
+        for bad in ["", "0", "-5", "abc", "1e5", " 9000", "9000 ", "90000ms", "+9000", "99999999999999999999"] {
+            assert_eq!(cap(Some(bad)), COLD_BUDGET, "{bad:?}");
+        }
+        // (the client's default 30 s: answered inside it)
+        assert!(COLD_BUDGET + Duration::from_millis(500) < Duration::from_secs(30));
+    }
+
+    /// A start still making progress past the cap: the session is answered "still starting" at the cap, never at the
+    /// file's later `until` -- the client would have given up by then
+    #[test]
+    fn a_start_still_making_progress_is_waited_for_only_up_to_the_cap() {
+        let (t, spawned, held) = starting_home();
+        write_starting(&t, std::process::id() as i64, 6000);
+        let now = Instant::now();
+        let r = attach_first(
+            &t.home,
+            None,
+            now + Duration::from_millis(400),
+            now + Duration::from_millis(3000),
+            Duration::from_millis(1500),
+        );
+        drop(held);
+        let took = now.elapsed();
+        assert!(matches!(r, Err(AttachError::StillStarting)), "{:?}", r.as_ref().err());
+        assert!(
+            took >= Duration::from_millis(1400) && took < Duration::from_millis(3500),
+            "the cap, not the file's until: {took:?}"
+        );
+        assert!(!spawned.exists(), "it started nothing");
+    }
+
+    /// The settle after a wait that ends early fits inside the cap too: starting.json gone at 1.0 s and the cap at
+    /// 1.5 s -- answered at the cap, before a failed.json that would come at 3 s
+    #[test]
+    fn the_settle_after_a_wait_fits_inside_the_cap() {
+        let (t, _spawned, held) = starting_home();
+        write_starting(&t, std::process::id() as i64, 1000);
+        let starting = t.home.run_dir().join(crate::starting::NAME);
+        let gone = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1000));
+            fs::remove_file(&starting).unwrap();
+        });
+        let now = Instant::now();
+        let r = attach_first(
+            &t.home,
+            None,
+            now + Duration::from_millis(400),
+            now + Duration::from_millis(3000),
+            Duration::from_millis(1500),
+        );
+        gone.join().unwrap();
+        drop(held);
+        let took = now.elapsed();
+        assert!(matches!(r, Err(AttachError::StillStarting)), "{:?}", r.as_ref().err());
+        assert!(took < Duration::from_millis(2900), "inside the cap: {took:?}");
+    }
+
+    /// A fresh starting.json met at the deadline with the cap already reached: "still starting", never the plain
+    /// "no answer"
+    #[test]
+    fn a_start_met_at_the_cap_is_said_as_still_starting() {
+        let (t, _spawned, held) = starting_home();
+        write_starting(&t, std::process::id() as i64, 6000);
+        let now = Instant::now();
+        let r = attach_first(
+            &t.home,
+            None,
+            now + Duration::from_millis(400),
+            now + Duration::from_millis(3000),
+            Duration::from_millis(300),
+        );
+        drop(held);
+        assert!(matches!(r, Err(AttachError::StillStarting)), "{:?}", r.as_ref().err());
+        assert!(now.elapsed() < Duration::from_millis(2500), "{:?}", now.elapsed());
+    }
+
+    #[test]
+    fn a_start_still_making_progress_that_comes_up_is_attached_to() {
+        let (t, _spawned, held) = starting_home();
+        write_starting(&t, std::process::id() as i64, 3000);
+        let key = [7u8; 32];
+        let root = t.home.clone();
+        let late = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1000));
+            write_secret(&root, &key);
+            write_daemon_json(&root);
+            // (the waiting session's lock wait ends with a running-check -- a PROVE, then a close -- before its attach)
+            let rx = fake_runtime(&root, key, vec![Reply::Probe, Reply::Welcome]);
+            drop(held);
+            rx
+        });
+        let now = Instant::now();
+        let r = attach_first(
+            &t.home,
+            None,
+            now + Duration::from_millis(400),
+            now + Duration::from_millis(3000),
+            COLD_BUDGET,
+        );
+        let _rx = late.join().unwrap();
+        assert!(r.is_ok(), "{:?}", r.as_ref().err());
+        assert!(now.elapsed() > Duration::from_millis(400), "past its own deadline: {:?}", now.elapsed());
+    }
+
+    #[test]
+    fn a_starting_json_whose_daemon_is_gone_is_no_reason_to_wait() {
+        let (t, _spawned, held) = starting_home();
+        let mut gone = std::process::Command::new("true").spawn().unwrap();
+        let pid = gone.id() as i64;
+        gone.wait().unwrap();
+        write_starting(&t, pid, 3000);
+        let now = Instant::now();
+        let r = attach_first(
+            &t.home,
+            None,
+            now + Duration::from_millis(400),
+            now + Duration::from_millis(3000),
+            COLD_BUDGET,
+        );
+        drop(held);
+        assert!(matches!(r, Err(AttachError::GaveUp(_))), "{:?}", r.as_ref().err());
+        assert!(now.elapsed() < Duration::from_millis(2500), "the plain deadline: {:?}", now.elapsed());
     }
 
     #[test]
@@ -952,7 +1280,7 @@ mod tests {
         let t = home();
         let spawned = stand_in_daemon(&t);
         let now = Instant::now();
-        let r = attach_within(&t.home, None, now + Duration::from_millis(500));
+        let r = attach_within(&t.home, None, now + Duration::from_millis(500), COLD_BUDGET);
         assert!(matches!(r, Err(AttachError::GaveUp(_))), "{:?}", r.as_ref().err());
         assert!(now.elapsed() < Duration::from_millis(1400), "its own deadline: {:?}", now.elapsed());
         assert!(appears(&spawned), "it did start one");
@@ -975,7 +1303,7 @@ mod tests {
         // no daemon.json: the attach starts the daemon, then gives up (the
         // stand-in never listens)
         assert!(matches!(
-            attach_within(&t.home, None, Instant::now() + Duration::from_millis(1500)),
+            attach_within(&t.home, None, Instant::now() + Duration::from_millis(1500), COLD_BUDGET),
             Err(AttachError::GaveUp(_))
         ));
         for _ in 0..50 {
@@ -1023,7 +1351,7 @@ mod tests {
         });
         let started = Instant::now();
         assert!(matches!(
-            attach_within(&t.home, None, Instant::now() + Duration::from_secs(2)),
+            attach_within(&t.home, None, Instant::now() + Duration::from_secs(2), COLD_BUDGET),
             Err(AttachError::GaveUp(_))
         ));
         assert!(started.elapsed() < Duration::from_millis(2600), "took {:?}", started.elapsed());
@@ -1038,7 +1366,7 @@ mod tests {
         let runs = t.home.root().join("starts");
         script_home(&t, &runs);
         assert!(matches!(
-            attach_within(&t.home, None, Instant::now() + Duration::from_millis(1500)),
+            attach_within(&t.home, None, Instant::now() + Duration::from_millis(1500), COLD_BUDGET),
             Err(AttachError::GaveUp(_))
         ));
         thread::sleep(Duration::from_millis(200));
@@ -1051,7 +1379,7 @@ mod tests {
         let runs = t.home.root().join("starts");
         script_home(&t, &runs);
         assert!(matches!(
-            attach_within(&t.home, None, Instant::now() + Duration::from_millis(1500)),
+            attach_within(&t.home, None, Instant::now() + Duration::from_millis(1500), COLD_BUDGET),
             Err(AttachError::GaveUp(_))
         ));
         thread::sleep(Duration::from_millis(200));
@@ -1063,7 +1391,7 @@ mod tests {
         let (t, _rx) = ready(vec![Reply::Refuse("RESUME_REFUSED"); 40]);
         let started = Instant::now();
         assert!(matches!(
-            attach_within(&t.home, None, Instant::now() + Duration::from_millis(1500)),
+            attach_within(&t.home, None, Instant::now() + Duration::from_millis(1500), COLD_BUDGET),
             Err(AttachError::GaveUp(_))
         ));
         assert!(started.elapsed() < Duration::from_millis(2100));
