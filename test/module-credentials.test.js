@@ -553,3 +553,64 @@ test('slotMatches (step 3): a version installed in place that names no tools, or
     assert.deepStrictEqual(mc.slotMatches(where, record(), ACCESS, id), {ok: false, why: 'changed'}, JSON.stringify(tools));
   }
 });
+
+// (the medium on record-once) a version 1 file migrated by another key's change -- an add moving that key to another
+// name (its keys file written first, alone), or a remove -- keeps each renamed key's record wherever the change stops:
+// the renamed key is held to its record, or refused, never narrowed afresh to a wider declaration
+test('record-once (step 3): a version 1 migration stopped at any point never leaves a renamed key unrecorded', async () => {
+  const {fakeIo} = require('./fake-io');
+  const opts = {env: {PATH: '/bin'}, ghToken: async () => assert.fail('no gh binding')};
+  const setup = async () => {
+    const {h, where, record} = homeOn020();
+    storeModule(h, OTHER, '1.0.0', {countinghouse: {role: 'part', remotes: [remote(`${OTHER_ORIGIN}/mcp/`, 'OTHER_TOKEN')]}});
+    writeHome(h, {p: {[ACCESS]: '0.2.0', [OTHER]: '1.0.0'}});
+    const {dir, file} = store.paths(h);
+    fs.mkdirSync(dir, {recursive: true, mode: 0o700});
+    fs.writeFileSync(file, JSON.stringify({v: 1, values: {[VAR]: {value: 'test_v1_value_6', module: ACCESS}, OTHER_OLD: {value: 'test_v1_value_7', module: OTHER}}}), {mode: 0o600});
+    const first = await mc.forStart(where, record(), opts);
+    const access = first.narrowed.find((n) => n.module === ACCESS);
+    assert.strictEqual(await mc.recordNarrowed(where, fakeIo({env: {COUNTINGHOUSE_HOME: h}}), access), true);
+    // (then a version declaring more: the recorded key must meet tools-changed, never be given these)
+    storeModule(h, ACCESS, '0.3.0', {countinghouse: {role: 'part', remotes: [remote(`${GH}/mcp/`, 'GITHUB_TOKEN', [...TOOLS, 'delete_repo'])]}});
+    writeHome(h, {p: {[ACCESS]: '0.3.0', [OTHER]: '1.0.0'}});
+    const migrate = (read) => { const names = new Map(); const out = mc.migrateV1(read, mc.declarations(where, record()), names); read.renamed = names; return out; };
+    return {h, where, record, migrate};
+  };
+  const neverWider = async ({where, record}, what) => {
+    const s = await mc.forStart(where, record(), opts);
+    const given = s.file.modules[ACCESS];
+    assert.ok(given === undefined || !given[GH].GITHUB_TOKEN.tools.includes('delete_repo'), `${what}: given ${JSON.stringify(given)}`);
+    assert.ok(!s.narrowed.some((n) => n.module === ACCESS), `${what}: never narrowed afresh`);
+  };
+  const changes = {
+    // (OTHER's key added under the name it declares now: the binding to another variable goes first, alone)
+    add: (w, held) => store.bind(w.h, OTHER, 'OTHER_TOKEN', {origin: OTHER_ORIGIN, source: 'stored', value: 'test-other-value-2', endpoint: {url: `${OTHER_ORIGIN}/mcp/`, headers: {}, tools: TOOLS}}, {held, migrate: w.migrate}),
+    remove: (w, held) => store.unbind(w.h, OTHER, {held, migrate: w.migrate})
+  };
+  for (const [name, change] of Object.entries(changes)) {
+    for (let n = 1; n <= 12; n++) {
+      const w = await setup();
+      let calls = 0;
+      const held = store.testOnlyHeld(() => { calls += 1; if (calls === n) throw new Error('stopped'); });
+      let done = false;
+      try { change(w, held); done = true; } catch (e) { if (e.message !== 'stopped' && !/stopped/.test(String(e.message))) throw e; }
+      await neverWider(w, `${name}, stopped at check ${n}${done ? ' (done)' : ''}`);
+      if (done) break;
+    }
+  }
+});
+
+// (the medium on record-once) a version 1 key's record that can't be used refuses it, as any key's does: before
+// record-once a version 1 key ignored the record files
+test('record-once (step 3): a version 1 key whose record files can\'t be used is refused and never narrowed', async () => {
+  const opts = {env: {PATH: '/bin'}, ghToken: async () => assert.fail('no gh binding')};
+  const {h, where, record} = homeOn020();
+  const {dir, file} = store.paths(h);
+  fs.mkdirSync(dir, {recursive: true, mode: 0o700});
+  fs.writeFileSync(file, JSON.stringify({v: 1, values: {[VAR]: {value: 'test_v1_value_8', module: ACCESS}}}), {mode: 0o600});
+  fs.writeFileSync(path.join(dir, 'endpoints.json'), '{', {mode: 0o600});
+  const s = await mc.forStart(where, record(), opts);
+  assert.strictEqual(s.file.modules[ACCESS], undefined, 'no key');
+  assert.notStrictEqual(s.states.get(ACCESS).state, 'ok');
+  assert.deepStrictEqual(s.narrowed, [], 'never narrowed afresh');
+});
