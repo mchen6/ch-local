@@ -1627,13 +1627,13 @@ test('the run folders on Windows: a link or junction refused before any DACL is 
   assert.deepStrictEqual(ensurePrivateDirs([a], {platform: 'win32', winAcl: acl}), {});
   assert.deepStrictEqual(calls, [[a]]);
   const open = {...acl, makePrivateDirs: (d, r) => r.map(() => ({ok: false}))};
-  assert.deepStrictEqual(ensurePrivateDirs([a], {platform: 'win32', winAcl: open}), {problem: `its run directory ${a} is open`});
+  assert.deepStrictEqual(ensurePrivateDirs([a], {platform: 'win32', winAcl: open}), {problem: `its run directory ${a} is open`, code: 'EACCES'});
   const failing = {...acl, makePrivateDirs: () => { const e = new Error('x'); e.code = 'EPERM'; throw e; }};
-  assert.deepStrictEqual(ensurePrivateDirs([a], {platform: 'win32', winAcl: failing}), {problem: 'its run directory could not be made private (EPERM)'});
+  assert.deepStrictEqual(ensurePrivateDirs([a], {platform: 'win32', winAcl: failing}), {problem: 'its run directory could not be made private (EPERM)', code: 'EPERM'});
   fs.rmSync(a, {recursive: true});
   fs.symlinkSync(tmp('ch-run-win-target-'), a, process.platform === 'win32' ? 'junction' : 'dir');
   calls.length = 0;
-  assert.deepStrictEqual(ensurePrivateDirs([a], {platform: 'win32', winAcl: acl}), {problem: `its run directory ${a} is not a directory (a link or a junction is refused)`});
+  assert.deepStrictEqual(ensurePrivateDirs([a], {platform: 'win32', winAcl: acl}), {problem: `its run directory ${a} is not a directory (a link or a junction is refused)`, code: 'ELOOP'});
   assert.deepStrictEqual(calls, [], 'no DACL set through it');
 });
 
@@ -1658,12 +1658,12 @@ test('a run/ this user can\'t make private: refused in one line, never a throw',
   const was = fs.fchmodSync;
   fs.fchmodSync = () => { const e = new Error('no'); e.code = 'EPERM'; throw e; };
   try {
-    assert.deepStrictEqual(ensurePrivateDirs([d]), {problem: `its run directory ${d} could not be made private (EPERM)`});
+    assert.deepStrictEqual(ensurePrivateDirs([d]), {problem: `its run directory ${d} could not be made private (EPERM)`, code: 'EPERM'});
     // (another user's folder: the likely cause said, only when its owner was read as another's)
     const lstat = fs.lstatSync;
     fs.lstatSync = (p, ...rest) => { const s = lstat(p, ...rest); if (p === d) s.uid = process.geteuid() + 1; return s; };
     try {
-      assert.deepStrictEqual(ensurePrivateDirs([d]), {problem: `its run directory ${d} could not be made private (EPERM: it belongs to another user, as after a \`sudo\` run)`});
+      assert.deepStrictEqual(ensurePrivateDirs([d]), {problem: `its run directory ${d} could not be made private (EPERM: it belongs to another user, as after a \`sudo\` run)`, code: 'EPERM'});
     } finally { fs.lstatSync = lstat; }
   } finally { fs.fchmodSync = was; }
 });
