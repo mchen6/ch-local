@@ -1084,8 +1084,8 @@ test('start --home names the home, over COUNTINGHOUSE_HOME; --own-runtime is tak
   const f = io(other);   // COUNTINGHOUSE_HOME names another home
   assert.strictEqual(await main(['start', '--stdio', '--own-runtime', '--home', home, '--moduleSandbox', 'audit'], f), 0, f.err);
   const {args} = f.spawned[0];
-  // --home is taken by its real path (macOS: /var is a link to /private/var)
-  assert.strictEqual(valueOf(args, '--storePath'), path.join(fs.realpathSync(home), 'store'), 'the --home given, not COUNTINGHOUSE_HOME');
+  // --home is taken by the kernel's real path (macOS: /var is a link to /private/var; Windows: a short name spelled long)
+  assert.strictEqual(valueOf(args, '--storePath'), path.join(fs.realpathSync.native(home), 'store'), 'the --home given, not COUNTINGHOUSE_HOME');
   assert.ok(!args.includes('--own-runtime') && !args.includes('--home'), 'neither reaches the runtime');
   assert.strictEqual(valueOf(args, '--moduleSandbox'), 'audit', 'the pass-through still does');
 });

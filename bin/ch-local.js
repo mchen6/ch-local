@@ -273,46 +273,9 @@ async function main(argv, io) {
     }
     if (command === 'start') {
       const rest = p.rest;
-      // ch-local's own options, before any pass-through runtime flag: the
-      // native shim's hand-over is `start --stdio --own-runtime --home <abs>`
-      // (#236 section 5), so a client's COUNTINGHOUSE_HOME can't pick the home
-      let i = 1;
-      let home = null;
-      // the shim's hand-over says why the session can't share
-      // (--own-runtime-reason, a short token: token, credential,
-      // conditions-failed; --own-runtime-why: the conditions check's own
-      // words), told to the client in its first result's notice (#236
-      // section 5). An older shim sends neither: then only that it runs its own.
-      let ownRuntime = null;
-      for (;;) {
-        if (rest[i] === '--own-runtime') { i += 1; ownRuntime = ownRuntime || {}; continue; }
-        if (rest[i] === '--own-runtime-reason' || rest[i] === '--own-runtime-why') {
-          const v = rest[i + 1];
-          // only on the shim's hand-over, after --own-runtime, and never an option as its value
-          if (ownRuntime == null || typeof v !== 'string' || v.startsWith('--')) { io.stderr.write(`ch-local start: ${rest[i]} needs --own-runtime before it and a value\n`); return 2; }
-          if (rest[i] === '--own-runtime-reason') ownRuntime.reason = /^[a-z][a-z-]{0,31}$/.test(v) ? v : 'unknown';
-          // cut and cleaned at the source (lib/clean-text.js)
-          else ownRuntime.why = require('../lib/clean-text').cleanText(v, 200);
-          i += 2;
-          continue;
-        }
-        if (rest[i] === '--home') {
-          const v = rest[i + 1];
-          const {isFullPath} = require('../lib/home');
-          if (typeof v !== 'string' || !isFullPath(v)) { io.stderr.write('ch-local start: --home must be an absolute path\n'); return 2; }
-          let st = null;
-          const fs = require('node:fs');
-          try { st = fs.statSync(v); } catch (err) { st = null; }
-          if (st == null || !st.isDirectory()) { io.stderr.write(`ch-local start: --home ${v} is not a directory\n`); return 2; }
-          home = fs.realpathSync(v);
-          const owned = require('../lib/home').homeOwnershipProblem(home);
-          if (owned != null) { io.stderr.write(`ch-local start: --home ${v}: ${owned}\n`); return 2; }
-          i += 2;
-          continue;
-        }
-        break;
-      }
-      return await require('../lib/start').start({passThrough: rest.slice(i), home, ownRuntime}, io);
+      const o = startOptions(rest);
+      if (o.problem != null) { io.stderr.write(`ch-local start: ${o.problem}\n`); return 2; }
+      return await require('../lib/start').start({passThrough: rest.slice(o.next), home: o.home !== undefined ? o.home : null, ownRuntime: o.ownRuntime}, io);
     }
     if (command === 'settings') return await require('../lib/settings-command').settings({action: p.action, name: p.name, value: p.value}, io);
     if (command === 'upgrade') {
@@ -478,15 +441,68 @@ function realIo() {
   };
 }
 
+// start's own options, before any pass-through runtime flag: the native shim's hand-over is `start --stdio --own-runtime
+// --home <abs>` (#236 section 5), so a client's COUNTINGHOUSE_HOME can't pick the home. The shim's hand-over says why the
+// session can't share (--own-runtime-reason, a short token: token, credential, conditions-failed; --own-runtime-why: the
+// conditions check's own words), told to the client in its first result's notice (#236 section 5); an older shim sends
+// neither: then only that it runs its own. The one reading of them, for start and for the trust it runs under
+// (trustWhere): rest is what follows `start` (`--stdio`, then these). Each --home is checked as it is read
+// (startHome), the last one taken. -> {home (its real path; undefined when not given), ownRuntime, next: where the
+// pass-through begins, problem (the words a refusal says, or null)}
+function startOptions(rest) {
+  let i = 1;
+  let home;
+  let ownRuntime = null;
+  for (;;) {
+    if (rest[i] === '--own-runtime') { i += 1; ownRuntime = ownRuntime || {}; continue; }
+    if (rest[i] === '--own-runtime-reason' || rest[i] === '--own-runtime-why') {
+      const v = rest[i + 1];
+      // only on the shim's hand-over, after --own-runtime, and never an option as its value
+      if (ownRuntime == null || typeof v !== 'string' || v.startsWith('--')) return {problem: `${rest[i]} needs --own-runtime before it and a value`};
+      if (rest[i] === '--own-runtime-reason') ownRuntime.reason = /^[a-z][a-z-]{0,31}$/.test(v) ? v : 'unknown';
+      // cut and cleaned at the source (lib/clean-text.js)
+      else ownRuntime.why = require('../lib/clean-text').cleanText(v, 200);
+      i += 2;
+      continue;
+    }
+    if (rest[i] === '--home') {
+      const h = startHome(rest[i + 1]);
+      if (h.problem != null) return {problem: h.problem};
+      home = h.home;
+      i += 2;
+      continue;
+    }
+    break;
+  }
+  return {home, ownRuntime, next: i, problem: null};
+}
+// start's --home value: an absolute path to a directory this user owns, as its real path by the kernel (never the JS
+// one, which spells some Windows paths otherwise) -> {home, problem}
+function startHome(v) {
+  const {isFullPath, homeOwnershipProblem} = require('../lib/home');
+  if (typeof v !== 'string' || !isFullPath(v)) return {problem: '--home must be an absolute path'};
+  const fs = require('node:fs');
+  let st = null;
+  try { st = fs.statSync(v); } catch (err) { st = null; }
+  if (st == null || !st.isDirectory()) return {problem: `--home ${v} is not a directory`};
+  const home = fs.realpathSync.native(v);
+  const owned = homeOwnershipProblem(home);
+  if (owned != null) return {problem: `--home ${v}: ${owned}`};
+  return {home, problem: null};
+}
+
 // The home whose setting decides this process's own TLS trust: the command's own --home (daemon, session, conditions,
 // start), else the environment's home rule; null when that is no home (no trust added; the command itself then refuses
 // it) -- the Reviewer's ruling on #260's round: trust follows the home the command acts on
+
 function trustWhere(argv, env) {
   const {layout, isFullPath} = require('../lib/home');
   let home;
   if (argv[0] === 'start') {
-    const i = argv.indexOf('--home');
-    home = i >= 0 ? (argv[i + 1] == null ? null : argv[i + 1]) : undefined;
+    // (start's own reading of its options: a --home among the runtime's pass-through flags is the runtime's, never this)
+    // (no start at all without --stdio, as parseCommand reads it: no trust added)
+    const o = argv[1] === '--stdio' ? startOptions(argv.slice(1)) : {problem: 'not a start'};
+    home = o.problem != null ? null : o.home;
   } else {
     const c = parseCommand(argv);
     if (c != null && Object.prototype.hasOwnProperty.call(c, 'home') && c.home !== undefined) home = c.home;
@@ -526,4 +542,4 @@ function run() {
 
 if (require.main === module) run();
 
-module.exports = {main, run, parseCommand, realIo, trustWhere};
+module.exports = {main, run, parseCommand, realIo, trustWhere, startOptions};
