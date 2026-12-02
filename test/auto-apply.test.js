@@ -691,3 +691,47 @@ test('a notice\'s outside text is cleaned where it is made: no backtick or $ fro
     await w.close();
   }
 });
+
+// (the Reviewer's record-once ruling, the automatic route) a version 1 key narrowed at its first start; an automatic
+// upgrade then installs a ch-access-github that declares one more tool -- which nothing in the upgrade's own rule
+// compares -- and the next start gives it no key for the wider list, and says so
+test('record-once: a version 1 key narrowed at its first start; an automatic upgrade to a version declaring more tools gets no key, said', async() => {
+  const mc = require('../lib/module-credentials');
+  const store = require('../lib/credential-store');
+  const {readModulesRecord} = require('../lib/module-record');
+  const ACCESS = '@countinghouse/ch-access-github';
+  const GH = 'https://api.githubcopilot.com';
+  const remote = require('./install-helpers').PACKAGES[ACCESS][1].remotes[0];
+  const more = [...remote.tools, 'delete_repo'];
+  const now = Date.now();
+  const w = await npmWorld(release({versions: {[ACCESS]: '0.2.0'}, extra: {[ACCESS]: {countinghouse: {role: 'part', remotes: [{...remote, tools: more}]}}}}),
+    {version: TO, at: new Date(now - 100 * H)});
+  try {
+    const h = home();
+    const where = layout({COUNTINGHOUSE_HOME: h});
+    const {dir, file} = store.paths(h);
+    fs.mkdirSync(dir, {recursive: true, mode: 0o700});
+    fs.writeFileSync(file, JSON.stringify({v: 1, values: {COUNTINGHOUSE_GITHUB_TOKEN: {value: 'test_v1_value_5', module: ACCESS}}}), {mode: 0o600});
+    const opts = {env: {PATH: '/bin'}, ghToken: async () => assert.fail('no gh binding')};
+    // (the first start under this release: narrowed to the tools declared then)
+    const first = await mc.forStart(where, readModulesRecord(where), opts);
+    assert.strictEqual(first.narrowed.length, 1);
+    assert.strictEqual(await mc.recordNarrowed(where, fakeIo({env: {COUNTINGHOUSE_HOME: h}}), first.narrowed[0]), true);
+    // (the automatic upgrade, after its wait; the running release is the one installed: ch-access-github at its 0.1.0)
+    const pins = {...w.pinsDoc.pins, [ACCESS]: {...w.pinsDoc.pins[ACCESS], version: '0.1.0', integrity: release().pins[ACCESS].integrity}};
+    const r0 = await run(h, w, {now, pins});
+    assert.strictEqual(r0.outcome, 'waiting', r0.line);
+    const r = await run(h, w, {now: now + 73 * H, pins});
+    assert.strictEqual(r.outcome, 'installed', r.line);
+    assert.strictEqual(readModulesRecord(where).modules[ACCESS].version, '0.2.0');
+    // (the next start: no key for the wider list, and the reason names the tool it asks for)
+    const after = await mc.forStart(where, readModulesRecord(where), opts);
+    assert.strictEqual(after.file.modules[ACCESS], undefined, JSON.stringify(after.file.modules));
+    const st = after.states.get(ACCESS);
+    assert.strictEqual(st.state, 'tools-changed');
+    assert.match(st.reason, /delete_repo/);
+    assert.deepStrictEqual(after.narrowed, [], 'never narrowed afresh to the wider list');
+  } finally {
+    await w.close();
+  }
+});

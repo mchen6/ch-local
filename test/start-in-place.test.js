@@ -28,8 +28,12 @@ const ACCESS = '@countinghouse/ch-access-github';
 const GH_ORIGIN = 'https://api.githubcopilot.com';
 // a test home's stored value (no real token's shape)
 const STORED = 'test-stored-value-1';
+// (bound as an add binds it: with the endpoint and tools the test release's ch-access-github declares, so no start
+// narrows it -- every remote names its tools, step 3)
+const ACCESS_REMOTE = require('./install-helpers').PACKAGES[ACCESS][1].remotes[0];
+const ACCESS_ENDPOINT = {url: ACCESS_REMOTE.url, headers: {}, tools: ACCESS_REMOTE.tools};
 const bindAccess = (home, source = 'stored') => require('../lib/credential-store').bind(home, ACCESS, 'GITHUB_TOKEN',
-  source === 'gh' ? {origin: GH_ORIGIN, source: 'gh'} : {origin: GH_ORIGIN, source: 'stored', value: STORED}, {held: require('./store-helpers').FIXTURE_HELD});
+  source === 'gh' ? {origin: GH_ORIGIN, source: 'gh', endpoint: ACCESS_ENDPOINT} : {origin: GH_ORIGIN, source: 'stored', value: STORED, endpoint: ACCESS_ENDPOINT}, {held: require('./store-helpers').FIXTURE_HELD});
 const TRIAGE_LOADED = {'@countinghouse/ch-pack-ci-failure-triage': '0.1.0', '@countinghouse/ch-access-github': '0.1.0', '@countinghouse/ch-step-redact': '0.1.0'};
 const until = async (cond, ms = 10000) => {
   for (const t = Date.now(); Date.now() - t < ms; await new Promise((r) => setTimeout(r, 20))) if (cond()) return;
@@ -733,6 +737,13 @@ const holdsToTheVectors = (requests) => {
     assert.ok(SENT_TYPES.has(m.type), `a message of a type the vectors define: ${JSON.stringify(m)}`);
     if (m.type === 'set') assert.strictEqual(setProblem(m), null, JSON.stringify(m));
     else assert.strictEqual(moduleMessageProblem(m), null, JSON.stringify(m));
+    // (stricter than the vectors, which a runtime from before step 3 still takes: what ch-local itself sends is never a
+    // bare slot, nor a binding with no tool list -- the next runtime refuses either)
+    if (m.credentials !== undefined) {
+      for (const e of Object.values(m.credentials)) for (const v of Object.values(e)) for (const b of Object.values(v)) {
+        assert.ok(b != null && typeof b === 'object' && Array.isArray(b.tools) && b.tools.length > 0, `a binding naming its tools: ${JSON.stringify(m)}`);
+      }
+    }
     if (m.type === 'unload') {
       assert.ok(UNLOAD_SHAPES.has(keysOf(m)), `an unload shaped as a vector: ${JSON.stringify(m)}`);
       if ('reason' in m) assert.ok(m.reason === 'off' || (m.reason === 'calls' && typeof m.because === 'string'), JSON.stringify(m));
@@ -1902,7 +1913,8 @@ test('a credential unload the runtime refuses is retried, then told: restart you
 // declaring a credential of its own, and both modules' keys stored.
 const OTHER_STEP = '@countinghouse/ch-step-other';
 const OTHER_ORIGIN = 'https://api.other.example';
-async function twoCredentialed({otherOff = false, otherTools = undefined} = {}) {
+// otherTools: the tools ch-step-other's remote names (every remote names its tools -- step 3)
+async function twoCredentialed({otherOff = false, otherTools = ['search']} = {}) {
   const home = tmp('ch-home-');
   const r = release();
   const cmd = () => fakeIo({env: {COUNTINGHOUSE_HOME: home}, exec: npm()});
@@ -1912,7 +1924,7 @@ async function twoCredentialed({otherOff = false, otherTools = undefined} = {}) 
   const record = require('../lib/module-record').readModulesRecord(where);
   const manifestOf = (m) => path.join(require('../lib/store-paths').versionDir(where, m, record.modules[m].version), 'package.json');
   const edit = (m, fn) => { const f = manifestOf(m); const p = JSON.parse(fs.readFileSync(f, 'utf8')); fn(p); fs.writeFileSync(f, JSON.stringify(p)); };
-  edit(OTHER_STEP, (p) => { p.countinghouse.remotes = [{name: 'o', url: `${OTHER_ORIGIN}/mcp/`, credential: 'OTHER_TOKEN', ...(otherTools !== undefined ? {tools: otherTools} : {})}]; });
+  edit(OTHER_STEP, (p) => { p.countinghouse.remotes = [{name: 'o', url: `${OTHER_ORIGIN}/mcp/`, credential: 'OTHER_TOKEN', tools: otherTools}]; });
   bindAccess(home);
   require('../lib/credential-store').bind(home, OTHER_STEP, 'OTHER_TOKEN', {origin: OTHER_ORIGIN, source: 'stored', value: 'test-stored-value-2'}, {held: require('./store-helpers').FIXTURE_HELD});
   if (otherOff) fs.writeFileSync(path.join(home, 'settings.json'), JSON.stringify({version: 1, values: {'pack.other': false}}));
@@ -1978,7 +1990,8 @@ test('a module turned on while running says where its key goes, once, when it lo
     fs.writeFileSync(path.join(t.home, 'settings.json'), JSON.stringify({version: 1, values: {'pack.other': true}}));
     await until(() => s.requests.some((m) => m.type === 'load' && named(m) === '@countinghouse/ch-pack-other'));
     const load = s.requests.find((m) => m.type === 'load' && named(m) === '@countinghouse/ch-pack-other');
-    assert.deepStrictEqual(load.credentials, {[OTHER_STEP]: {[OTHER_ORIGIN]: {OTHER_TOKEN: 'COUNTINGHOUSE_CREDENTIAL_2'}}});
+    // (the binding as the start's file gives it: the slot with its endpoint and tools, never a bare slot -- step 3)
+    assert.deepStrictEqual(load.credentials, {[OTHER_STEP]: {[OTHER_ORIGIN]: {OTHER_TOKEN: {slot: 'COUNTINGHOUSE_CREDENTIAL_2', url: `${OTHER_ORIGIN}/mcp/`, headers: {}, tools: ['search']}}}});
     await until(() => s.f.err.includes(line));
     // a later change says it no more
     fs.writeFileSync(path.join(t.home, 'settings.json'), JSON.stringify({version: 1, values: {'pack.other': true, requestTimeout: 20000}}));
@@ -2380,13 +2393,13 @@ test('ownSeen: a module whose stored key this runtime was not started with is lo
   const s = await running();
   try {
     const run = () => JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8'));
-    const a = placeOwn(s.home, 'my-tool', {remotes: [{name: 'mine', transport: 'streamable-http', url: 'https://api.mine.example/mcp/', credential: {env: 'MY_TOKEN', header: 'Authorization', scheme: 'Bearer'}}]});
+    const a = placeOwn(s.home, 'my-tool', {remotes: [{name: 'mine', transport: 'streamable-http', url: 'https://api.mine.example/mcp/', credential: {env: 'MY_TOKEN', header: 'Authorization', scheme: 'Bearer'}, tools: ['search']}]});
     require('../lib/credential-store').bind(s.home, 'my-tool', 'MY_TOKEN', {origin: 'https://api.mine.example', source: 'stored', value: STORED}, {held: require('./store-helpers').FIXTURE_HELD});
     writeOwnRecord(a.where, {v: 1, modules: {'my-tool': a.entry}});
     await until(() => run().ownSeen != null && run().ownSeen['my-tool'] != null);
     assert.deepStrictEqual(run().ownSeen['my-tool'], {addedAt: a.entry.addedAt, state: 'restart'});
     // and one with none stored at all is kept out: status says so
-    const b = placeOwn(s.home, 'my-other', {remotes: [{name: 'mine', transport: 'streamable-http', url: 'https://api.other.example/mcp/', credential: {env: 'OTHER_TOKEN', header: 'Authorization', scheme: 'Bearer'}}]});
+    const b = placeOwn(s.home, 'my-other', {remotes: [{name: 'mine', transport: 'streamable-http', url: 'https://api.other.example/mcp/', credential: {env: 'OTHER_TOKEN', header: 'Authorization', scheme: 'Bearer'}, tools: ['search']}]});
     writeOwnRecord(a.where, {v: 1, modules: {'my-tool': a.entry, 'my-other': b.entry}});
     await until(() => run().ownSeen['my-other'] != null);
     assert.deepStrictEqual(run().ownSeen['my-other'], {addedAt: b.entry.addedAt, state: 'kept', kind: 'credential'});
@@ -2398,7 +2411,7 @@ test('ownSeen: a module whose stored key this runtime was not started with is lo
 
 // (said to load on a restart only where the restart would load it)
 test('ownSeen: a changed key is a restart only where the next start is given one; a caller only where nothing else keeps it out', {skip: OWN_SKIP}, async () => {
-  const remote = (origin) => [{name: 'mine', transport: 'streamable-http', url: `${origin}/mcp/`, credential: {env: 'MY_TOKEN', header: 'Authorization', scheme: 'Bearer'}}];
+  const remote = (origin) => [{name: 'mine', transport: 'streamable-http', url: `${origin}/mcp/`, credential: {env: 'MY_TOKEN', header: 'Authorization', scheme: 'Bearer'}, tools: ['search']}];
   const held = {held: require('./store-helpers').FIXTURE_HELD};
   const store = require('../lib/credential-store');
   let a = null;
@@ -2439,7 +2452,7 @@ test('ownSeen: a new key is not a restart where the settings turn the next start
     const run = () => JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8'));
     await until(() => run().ownSeen != null);
     fs.writeFileSync(path.join(s.home, 'settings.json'), JSON.stringify({version: 1, values: {moduleSandbox: 'audit'}}));
-    const a = placeOwn(s.home, 'my-tool', {remotes: [{name: 'mine', transport: 'streamable-http', url: 'https://api.mine.example/mcp/', credential: {env: 'MY_TOKEN', header: 'Authorization', scheme: 'Bearer'}}]});
+    const a = placeOwn(s.home, 'my-tool', {remotes: [{name: 'mine', transport: 'streamable-http', url: 'https://api.mine.example/mcp/', credential: {env: 'MY_TOKEN', header: 'Authorization', scheme: 'Bearer'}, tools: ['search']}]});
     require('../lib/credential-store').bind(s.home, 'my-tool', 'MY_TOKEN', {origin: 'https://api.mine.example', source: 'stored', value: STORED}, {held: require('./store-helpers').FIXTURE_HELD});
     writeOwnRecord(a.where, {v: 1, modules: {'my-tool': a.entry}});
     await until(() => run().ownSeen['my-tool'] != null);
@@ -2454,7 +2467,7 @@ test('ownSeen: a new key is not a restart where the settings turn the next start
     const run = () => JSON.parse(fs.readFileSync(path.join(p.runDir(), 'run.json'), 'utf8'));
     await until(() => run().ownSeen != null);
     fs.writeFileSync(path.join(p.home, 'settings.json'), JSON.stringify({version: 1, values: {moduleSandbox: 'audit'}}));
-    const a = placeOwn(p.home, 'my-tool', {remotes: [{name: 'mine', transport: 'streamable-http', url: 'https://api.mine.example/mcp/', credential: {env: 'MY_TOKEN', header: 'Authorization', scheme: 'Bearer'}}]});
+    const a = placeOwn(p.home, 'my-tool', {remotes: [{name: 'mine', transport: 'streamable-http', url: 'https://api.mine.example/mcp/', credential: {env: 'MY_TOKEN', header: 'Authorization', scheme: 'Bearer'}, tools: ['search']}]});
     require('../lib/credential-store').bind(p.home, 'my-tool', 'MY_TOKEN', {origin: 'https://api.mine.example', source: 'stored', value: STORED}, {held: require('./store-helpers').FIXTURE_HELD});
     writeOwnRecord(a.where, {v: 1, modules: {'my-tool': a.entry}});
     await until(() => run().ownSeen['my-tool'] != null);
