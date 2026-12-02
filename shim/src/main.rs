@@ -30,8 +30,9 @@ fn main() -> ExitCode {
             );
         }
     }
-    // read once, before any wait (pid reuse)
-    let parent = ch_shim::process::parent_pid().unwrap_or(0);
+    // read once, before any wait (pid reuse); a shim with no parent, or one it can't read, names no client: its
+    // client checks fail, saying why, never run for process 0
+    let parent = ch_shim::process::Parent::read();
     let (home, rest) = match Home::from_args(std::env::args_os().skip(1)) {
         Ok(x) => x,
         Err(e) => {
@@ -50,6 +51,15 @@ fn main() -> ExitCode {
     if let Some(r) = ch_shim::attach::startup_fallback(&home) {
         eprintln!("{}", ch_shim::failed::startup_line(r));
         return exit_of(relay::own_runtime_inherited(&home, &[]));
+    }
+    // a shim that can name no client: its own runtime at once, saying why (never a shared runtime attached, or started,
+    // for a session it would hand straight back)
+    if let Some(flags) = relay::no_client_flags(parent) {
+        eprintln!(
+            "ch-shim: the client checks can't run ({}): this session runs its own runtime",
+            parent.unnamed_why().unwrap_or("")
+        );
+        return exit_of(relay::own_runtime_inherited(&home, &flags));
     }
     // Windows: CreateProcessW is called with handle inheritance on, and the conditions child is now the relay's first
     // spawn: the client's pipes (the shim's stdio) must not reach it, or what it starts, which would keep the client from

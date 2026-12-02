@@ -19,7 +19,7 @@ const wait = async(file, ms = 10000) => {
 };
 
 test('spawnDaemon hands the bytes over fd 3, never argv or env, from the home, with only the allowlist', {skip: process.platform === 'win32'}, async () => {
-  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-ho-')));
+  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-ho-')));
   try {
     fs.mkdirSync(path.join(home, 'bin'));
     const out = path.join(home, 'out.json');
@@ -53,7 +53,7 @@ test('readHandoff: nothing on fd 3 (no pipe) is null; more than the bound is nul
 // the review of #39: readHandoff resolves once its stream, and the fd, has
 // closed, not before the asynchronous close
 test('readHandoff: by the time it resolves, its fd is closed', async () => {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-ho-')));
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-ho-')));
   try {
     const file = path.join(dir, 'handoff');
     fs.writeFileSync(file, 'abc');

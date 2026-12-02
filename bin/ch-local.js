@@ -159,17 +159,17 @@ function parseCommand(argv) {
 
 function snippetCommand(client, io) {
   const {snippet, CLIENTS} = require('../lib/snippets');
-  const {launcherPath} = require('../lib/home');
   if (!CLIENTS.includes(client)) {
     if (client !== undefined) io.stderr.write(`ch-local: unknown client "${client}"\n`);
     io.stderr.write(USAGE);
     return 2;
   }
-  const {home} = require('../lib/home');
-  const h = home(io.env, io.homedir);
+  // (the home taken once: its launcher under the same spelling)
+  const where = require('../lib/home').layout(io.env, io.homedir);
+  const h = where.home;
   const found = require('../lib/shim-binary').shimFor({home: h, locate: io.locateShim ?? undefined});
   if (found.note != null) io.stderr.write(found.note);
-  const {text, note} = snippet(client, {node: io.node, launcher: launcherPath(io.env, io.homedir), home: h});
+  const {text, note} = snippet(client, {node: io.node, launcher: where.launcher, home: h});
   io.stdout.write(text);
   if (note != null) {
     io.stderr.write(note);
@@ -280,8 +280,15 @@ async function main(argv, io) {
         // (whose it is, and how open, is the session's choice to judge: a
         // home the shared runtime's daemon would refuse runs the session's
         // own runtime, said -- never a session that ends here)
-        home = fs.realpathSync(v);
+        // (the kernel's real path, as every home path here is taken: the JS one spells some Windows paths otherwise)
+        const r = kernelHome(v);
+        if (r.problem != null) { io.stderr.write(`ch-local session: ${r.problem}\n`); return 2; }
+        home = r.home;
       }
+      // (run from outside the home -- npx, as the MCP Registry's listing starts it, or a checkout: the home's own launcher
+      // takes the session, as the plugin's entry hands it over; the home decides from there)
+      const handed = await sessionFromOutside(home, io);
+      if (handed !== null) return handed;
       return await require('../lib/session').session({home}, io);
     }
     if (command === 'start') {
@@ -306,8 +313,9 @@ async function main(argv, io) {
       return await require('../lib/upgrade').upgrade({auto: p.auto, check: p.check, yes: p.yes}, io);
     }
   } catch (err) {
-    // (a home that can't be placed: COUNTINGHOUSE_HOME relative, or on Windows no absolute LOCALAPPDATA: one line, exit 2)
-    if (err.code === 'HOME_RELATIVE' || err.code === 'HOME_NO_LOCALAPPDATA' || err.code === 'HOME_ON_SHARE') { io.stderr.write(`ch-local: ${err.message}\n`); return 2; }
+    // (a home that can't be placed: COUNTINGHOUSE_HOME relative; on Windows no absolute LOCALAPPDATA, a home on a network
+    // share (a mapped drive's too), or on a drive the kernel can't answer for: one line, exit 2)
+    if (err.code === 'HOME_RELATIVE' || err.code === 'HOME_NO_LOCALAPPDATA' || err.code === 'HOME_ON_SHARE' || err.code === 'HOME_UNRESOLVED') { io.stderr.write(`ch-local: ${err.message}\n`); return 2; }
     throw err;
   }
   return usage();
@@ -489,6 +497,15 @@ function startOptions(rest) {
   }
   return {home, ownRuntime, next: i, problem: null};
 }
+// A --home folder (there, a directory) by the kernel's real path -> {home} | {problem}: a folder this user can't read
+// said so; a drive the kernel can't answer for, in lib/home.js's words
+function kernelHome(v) {
+  try { return {home: require('node:fs').realpathSync.native(v)}; } catch (e) {
+    const code = e.code || e.message;
+    if (e.code === 'EPERM' || e.code === 'EACCES') return {problem: `--home ${v} could not be read (${code})`};
+    return {problem: `the home folder (${v}) can't be resolved on this drive (${code}): install ch-local with its home on a local drive (set COUNTINGHOUSE_HOME to a folder there, then run install)`};
+  }
+}
 // start's --home value: an absolute path to a directory this user owns, as its real path by the kernel (never the JS
 // one, which spells some Windows paths otherwise) -> {home, problem}
 function startHome(v) {
@@ -498,7 +515,9 @@ function startHome(v) {
   let st = null;
   try { st = fs.statSync(v); } catch (err) { st = null; }
   if (st == null || !st.isDirectory()) return {problem: `--home ${v} is not a directory`};
-  const home = fs.realpathSync.native(v);
+  const r = kernelHome(v);
+  if (r.problem != null) return {problem: r.problem};
+  const home = r.home;
   const owned = homeOwnershipProblem(home);
   if (owned != null) return {problem: `--home ${v}: ${owned}`};
   return {home, problem: null};
@@ -515,6 +534,57 @@ function trustWhere(argv, env) {
   else if (argv.includes('--home')) home = null;
   if (home === null || (home !== undefined && (typeof home !== 'string' || !isFullPath(home)))) return null;
   try { return layout(home !== undefined ? {...env, COUNTINGHOUSE_HOME: home} : env); } catch (err) { return null; }
+}
+
+// `session` from outside the home (npx, as the MCP Registry's listing starts it, or a checkout) -> null when this copy is
+// the home's own launcher or there is no home (today's path: the session says what to do), or an exit code: the home's
+// launcher refused in the plugin entry's words, or not there. Otherwise the home's launcher takes over this process
+// (clients/claude-code/bin/launch.js runHome: one rule for every way into a home from outside it -- the home, its bin/
+// and its launcher this user's and private, the launcher a file and no link), with `session --home <the home>`, stdio
+// as given, its exit code and a stop passed through: the home is the truth, even an older release than this copy.
+// home: --home's kernel path, or null for the environment's home rule (lib/home.js layout: its identity and its refusal
+// of a share, said by today's path).
+async function sessionFromOutside(home, io) {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const env = io.env || process.env;
+  // (handed this session by a launcher already, never handed on again, so no loop: "exec:<this pid>", as execve keeps
+  // it, or "spawn:<the parent's pid>", as a spawned child has it -- runHome's own two ways. A client can name either
+  // too, about itself; what that gets it is only this copy's own session, as before the hand-over existed: no check is
+  // skipped by it, and the home's code is never what it runs)
+  const launch = require('../clients/claude-code/bin/launch.js');
+  const handedBy = env[launch.HANDED];
+  delete env[launch.HANDED];
+  if (handedBy === `exec:${process.pid}` || handedBy === `spawn:${process.ppid}`) return null;
+  let where;
+  try { where = require('../lib/home').layout(home != null ? {...env, COUNTINGHOUSE_HOME: home} : env); } catch (err) { return null; }
+  if (require('../lib/packs').runsFromHome(where)) return null;
+  if (!fs.existsSync(where.home)) return null;
+  // (another user's home goes the way it went before: the session refuses it -- "owned by …; nothing was started",
+  // exit 2 -- before anything of it runs; never "not installed" from a launcher this user can't read)
+  if (require('../lib/session').ownerProblem(where.home, io.platform || process.platform) != null) return null;
+  const launcher = path.join(where.home, 'bin', 'ch-local.js');
+  let found = null;
+  try { found = fs.lstatSync(launcher); } catch (err) {
+    if (err.code !== 'ENOENT') { io.stderr.write(`ch-local session: ${launcher} could not be read (${err.code || err.message}); nothing was started\n`); return 2; }
+  }
+  // (a home with no launcher: never this copy run as if it were the home's; a link -- dangling or not -- goes to the
+  // checks, which refuse it)
+  if (found == null) {
+    // (the install's command for this home, its COUNTINGHOUSE_HOME included, as `ch-local clients` says it)
+    io.stderr.write(`ch-local session: the launcher is not installed at ${launcher}; install it with: ${require('../lib/command-line').hintCommand(where, 'install --pack ci-failure-triage', io.platform || process.platform)}\n`);
+    return 1;
+  }
+  const set = typeof env.COUNTINGHOUSE_HOME === 'string' && env.COUNTINGHOUSE_HOME !== '';
+  const named = home != null ? ['COUNTINGHOUSE_HOME', home] : set ? ['COUNTINGHOUSE_HOME', env.COUNTINGHOUSE_HOME] : ['LOCALAPPDATA', env.LOCALAPPDATA];
+  const failWith = (line) => { io.stderr.write(`ch-local session: ${line}\n`); process.exit(1); };
+  const dropped = io.extraCa != null && Array.isArray(io.extraCa.dropped) ? io.extraCa.dropped : [];
+  const r = launch.runHome(launcher, ['session', '--home', where.home], {named, dropped, failWith});
+  if (r != null && r.problem != null) {
+    io.stderr.write(`ch-local session: ${r.share === true ? r.problem : `${r.problem}; nothing was started`}\n`);
+    return 2;
+  }
+  return await r;
 }
 
 function run() {

@@ -175,7 +175,7 @@ test('on Windows the installed shim is used only when its directory and file pas
     const open = {owner: me, user: me, otherAces: false, rules: [{sid: me, type: 'Allow', rights: 2032127}, {sid: 'S-1-5-32-545', type: 'Allow', rights: 1179817}]};
     // the home itself is checked too (lib/home.js homeOwnershipProblem, by
     // its real path): its own ACL, private unless a case says otherwise
-    const realHome = fs.realpathSync(home);
+    const realHome = fs.realpathSync.native(home);
     const run = (acls) => shimFor({home, platform: 'win32', locate: () => ({status: 'found', path: 'C:\\x\\ch-shim.exe'}), acl: {privateProblem, fileAcl: (p) => {
       const a = p === realHome ? (acls.home !== undefined ? acls.home : mine) : acls[p === bin ? 'file' : 'dir'];
       if (a instanceof Error) throw a;
@@ -319,7 +319,7 @@ test('conditions: the why holds to the shared vectors: the vectors\' own cases, 
 // sent with "/" between its segments, never the platform's separator, and
 // with no empty segment (countinghouse's tightened conditionsWhy rule)
 test('conditions: whyOf sends a nested place as ~/a/b/c on every OS: "/" between segments, no backslash, no empty segment', () => {
-  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-why-nest-')));
+  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-why-nest-')));
   try {
     const deep = path.join(home, '.claude', 'plugins', 'cache', 'm', 'settings.json');
     fs.mkdirSync(path.dirname(deep), {recursive: true});
@@ -336,7 +336,7 @@ test('conditions: whyOf sends a nested place as ~/a/b/c on every OS: "/" between
 });
 
 test('conditions: whyOf sends no place whose name holds a backslash (a separator on Windows)', {skip: process.platform === 'win32'}, () => {
-  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-why-bs-')));
+  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-why-bs-')));
   try {
     const odd = path.join(home, '..\\..\\Users\\example', 'settings.json');
     fs.mkdirSync(path.dirname(odd), {recursive: true});

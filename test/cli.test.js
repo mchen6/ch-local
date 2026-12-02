@@ -1,5 +1,7 @@
 'use strict';
 require('./tmp-dirs');
+// (a home as lib/home.js takes it: on Windows the kernel's real path, as its temp folder may be spelled short)
+const asTaken = (d) => (process.platform === 'win32' ? require('node:fs').realpathSync.native(d) : d);
 // bin/ch-local.js snippet: stdout is the entry alone (pipe it), stderr says
 // which node was pinned and how to reprint.
 const test = require('node:test');
@@ -14,7 +16,7 @@ const BIN = path.join(__dirname, '..', 'bin', 'ch-local.js');
 const run = (args, env) => spawnSync(process.execPath, [BIN, ...args], {encoding: 'utf8', env: {...process.env, ...env}});
 
 test('a command run from a directory that no longer exists still answers as ch-local, not with a stack', {skip: process.platform === 'win32' && 'Windows cannot remove a working directory'}, () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-local-'));
+  const home = asTaken(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-local-')));
   const gone = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-local-gone-'));
   try {
     const r = spawnSync('sh', ['-c', 'cd "$1" && rmdir "$1" && exec "$2" "$3" snippet cursor', 'sh', gone, process.execPath, BIN], {encoding: 'utf8', env: {...process.env, COUNTINGHOUSE_HOME: home}});
@@ -27,7 +29,7 @@ test('a command run from a directory that no longer exists still answers as ch-l
 });
 
 test('snippet prints the entry for this machine: the running node and the home\'s launcher', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-local-'));
+  const home = asTaken(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-local-')));
   try {
     const r = run(['snippet', 'cursor'], {COUNTINGHOUSE_HOME: home, GITHUB_TOKEN: 'secret-value-123'});
     assert.strictEqual(r.status, 0, r.stderr);
@@ -192,7 +194,7 @@ test('only bin/ch-local.js builds an io that claims a terminal, and only from th
 });
 
 test('add-module run with no terminal (pipes both ways) is refused, naming the command, and asks nothing', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-local-'));
+  const home = asTaken(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-local-')));
   try {
     const r = spawnSync(process.execPath, [BIN, 'add-module', path.join(home, 'mine')], {encoding: 'utf8', input: 'y\n', env: {...process.env, COUNTINGHOUSE_HOME: home}});
     assert.strictEqual(r.status, 2, `${r.stdout}\n${r.stderr}`);

@@ -12,7 +12,7 @@ const path = require('node:path');
 const {requestUpgrade, requestRestart, readRequests} = require('../lib/daemon-requests');
 
 const home = () => {
-  const h = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-rq-')));
+  const h = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-rq-')));
   fs.mkdirSync(path.join(h, 'run', 'daemon'), {recursive: true, mode: 0o700});
   fs.chmodSync(path.join(h, 'run'), 0o700);
   fs.chmodSync(path.join(h, 'run', 'daemon'), 0o700);

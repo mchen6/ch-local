@@ -72,7 +72,7 @@ test('privateProblem: the reader that ran must be the one the caller judges by; 
 });
 
 test('on Windows: the reader says which ran, and a folder judged as a file (or a file as a folder) is refused', {skip: process.platform !== 'win32' && 'Windows only'}, () => {
-  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-wa-')));
+  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-wa-')));
   try {
     const dir = path.join(home, 'd');
     const file = path.join(home, 'f');
@@ -154,7 +154,7 @@ test('makePrivateDirs and fileAcls take one or more paths, none with a line brea
 });
 
 test('on Windows: the run directories are made, or put right, private; the files made in them inherit only this user and SYSTEM', {skip: process.platform !== 'win32' && 'Windows only'}, () => {
-  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-wa-')));
+  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-wa-')));
   try {
     const run = path.join(home, 'run');
     const daemon = path.join(run, 'daemon');

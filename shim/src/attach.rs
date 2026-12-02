@@ -1586,7 +1586,7 @@ net.createServer((s) => {
                 home,
                 rest: vec![],
                 client_env: vec![],
-                parent: std::process::id(),
+                parent: crate::process::Parent::Pid(std::process::id()),
                 timing: Default::default(),
             },
             crate::out::Out::new(Box::new(sink.clone())),
@@ -1653,7 +1653,7 @@ net.createServer((s) => {
                 rest: vec![],
                 // (the client's environment, as a real launch gives the shim: the child needs one to start)
                 client_env: std::env::vars_os().collect(),
-                parent: std::process::id(),
+                parent: crate::process::Parent::Pid(std::process::id()),
                 timing: Default::default(),
             },
             crate::out::Out::new(Box::new(sink.clone())),

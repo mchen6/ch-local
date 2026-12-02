@@ -28,8 +28,12 @@ const ACCESS = '@countinghouse/ch-access-github';
 const GH_ORIGIN = 'https://api.githubcopilot.com';
 // a test home's stored value (no real token's shape)
 const STORED = 'test-stored-value-1';
+// (bound as an add binds it: with the endpoint and tools the test release's ch-access-github declares, so no start
+// narrows it -- every remote names its tools, step 3)
+const ACCESS_REMOTE = require('./install-helpers').PACKAGES[ACCESS][1].remotes[0];
+const ACCESS_ENDPOINT = {url: ACCESS_REMOTE.url, headers: {}, tools: ACCESS_REMOTE.tools};
 const bindAccess = (home, source = 'stored') => require('../lib/credential-store').bind(home, ACCESS, 'GITHUB_TOKEN',
-  source === 'gh' ? {origin: GH_ORIGIN, source: 'gh'} : {origin: GH_ORIGIN, source: 'stored', value: STORED}, {held: require('./store-helpers').FIXTURE_HELD});
+  source === 'gh' ? {origin: GH_ORIGIN, source: 'gh', endpoint: ACCESS_ENDPOINT} : {origin: GH_ORIGIN, source: 'stored', value: STORED, endpoint: ACCESS_ENDPOINT}, {held: require('./store-helpers').FIXTURE_HELD});
 const TRIAGE_LOADED = {'@countinghouse/ch-pack-ci-failure-triage': '0.1.0', '@countinghouse/ch-access-github': '0.1.0', '@countinghouse/ch-step-redact': '0.1.0'};
 const until = async (cond, ms = 10000) => {
   for (const t = Date.now(); Date.now() - t < ms; await new Promise((r) => setTimeout(r, 20))) if (cond()) return;
@@ -108,8 +112,10 @@ async function running({answer = () => ({ok: true}), timeoutMs, passThrough = []
   let end = null;
   let listener = null;
   let spawnedArgs = null;
-  f.spawn = (c, args) => {
+  let spawnedEnv = null;
+  f.spawn = (c, args, o = {}) => {
     spawnedArgs = args;
+    spawnedEnv = o.env;
     if (duringSpawn != null) duringSpawn(home);
     return {
       kill: () => {},
@@ -133,7 +139,7 @@ async function running({answer = () => ({ok: true}), timeoutMs, passThrough = []
   await until(() => end != null);
   const runDir = () => path.join(home, 'run', fs.readdirSync(path.join(home, 'run'))[0]);
   runs.push(requests);
-  return {home, r, f, requests, cmd, done, args: () => spawnedArgs, end: () => end(0), runDir, ask: (m) => listener(m),
+  return {home, r, f, requests, cmd, done, args: () => spawnedArgs, env: () => spawnedEnv, end: () => end(0), runDir, ask: (m) => listener(m),
     history: () => (fs.existsSync(path.join(home, 'history.jsonl')) ? fs.readFileSync(path.join(home, 'history.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [])};
 }
 
@@ -492,6 +498,94 @@ test('A5: in shared mode a setting the runtime could not take in place is told, 
   }
 });
 
+// (extra certificate authorities: the runtime's TLS trust is given at its start, so a change while it runs is said, as
+// the sandbox's and automatic upgrades' are: a loosening told, applying at the next start; back to none, said)
+test('extraCaCerts changed while start runs: told as a loosening applying at the next start; back to none, said', {skip: process.platform === 'win32' && 'the file\'s POSIX owner and mode'}, async () => {
+  const {setSetting} = require('../lib/settings');
+  const {layout} = require('../lib/home');
+  const s = await running();
+  try {
+    const where = layout({COUNTINGHOUSE_HOME: s.home});
+    const pem = path.join(fs.realpathSync.native(tmp('ch-inplace-ca-')), 'corp-ca.pem');
+    fs.writeFileSync(pem, require('node:tls').rootCertificates[0] + '\n', {mode: 0o600});
+    setSetting(where, 'extraCaCerts', pem, {by: 'cli', mayLoosen: true});
+    await until(() => notices(s).some(([, t]) => /^extraCaCerts loosened/.test(t)));
+    assert.ok(notices(s).some(([, t]) => t === `extraCaCerts loosened from none to ${pem}, at the next start`), notices(s).map(([, t]) => t).join(' | '));
+    setSetting(where, 'extraCaCerts', 'none', {by: 'cli'});
+    await until(() => s.f.err.includes('extraCaCerts set to none: applies at the next start'));
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
+test('extraCaCerts flipped twice while start runs: each change back to none is said; a long path keeps "at the next start" within the cut', {skip: process.platform === 'win32' && 'the file\'s POSIX owner and mode'}, async () => {
+  const {setSetting} = require('../lib/settings');
+  const {layout} = require('../lib/home');
+  const s = await running();
+  try {
+    const where = layout({COUNTINGHOUSE_HOME: s.home});
+    let dir = fs.realpathSync.native(tmp('ch-inplace-ca2-'));
+    for (let i = 0; i < 4; i++) { dir = path.join(dir, 'a-folder-name-as-long-as-a-corporate-one-is-'.repeat(1) + i); fs.mkdirSync(dir, {mode: 0o700}); }
+    const pem = path.join(dir, 'corp-ca.pem');
+    fs.writeFileSync(pem, require('node:tls').rootCertificates[0] + '\n', {mode: 0o600});
+    const saidNone = () => s.f.err.split('extraCaCerts set to none: applies at the next start').length - 1;
+    for (const round of [1, 2]) {
+      setSetting(where, 'extraCaCerts', pem, {by: 'cli', mayLoosen: true});
+      await until(() => notices(s).filter(([, t]) => /^extraCaCerts loosened/.test(t)).length === round);
+      setSetting(where, 'extraCaCerts', 'none', {by: 'cli'});
+      await until(() => saidNone() === round);
+    }
+    const told = notices(s).map(([, t]) => t).filter((t) => /^extraCaCerts loosened/.test(t));
+    assert.ok(pem.length > 200, String(pem.length));
+    for (const t of told) {
+      assert.ok([...t].length <= 200, `${[...t].length}: ${t}`);
+      assert.ok(t.endsWith(', at the next start'), t);
+    }
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
+// The runtime's trust is a copy of its own, in its start's run folder: an npm call while it runs (a packs add) gets
+// another, so a change of the setting meanwhile never reaches the runtime, nor a child it spawns later (Node reads
+// NODE_EXTRA_CA_CERTS at its first TLS use), until it starts again
+test('extraCaCerts changed while start runs: the runtime\'s copy is unchanged across a packs add, kept when set to none or system, and a child spawned after still has its trust', {skip: process.platform === 'win32' && 'the file\'s POSIX owner and mode'}, async () => {
+  const {setSetting} = require('../lib/settings');
+  const {layout} = require('../lib/home');
+  const tlsReal = require('node:tls');
+  const dir = fs.realpathSync.native(tmp('ch-inplace-ca3-'));
+  const first = path.join(dir, 'first.pem');
+  const second = path.join(dir, 'second.pem');
+  fs.writeFileSync(first, tlsReal.rootCertificates[0] + '\n', {mode: 0o600});
+  fs.writeFileSync(second, tlsReal.rootCertificates[1] + '\n', {mode: 0o600});
+  const s = await running({beforeStart: (home) => setSetting(layout({COUNTINGHOUSE_HOME: home}), 'extraCaCerts', first, {by: 'cli', mayLoosen: true})});
+  try {
+    const where = layout({COUNTINGHOUSE_HOME: s.home});
+    const copy = s.env().NODE_EXTRA_CA_CERTS;
+    assert.strictEqual(path.dirname(copy), s.runDir(), 'in this start\'s own run folder');
+    const bytes = fs.readFileSync(copy);
+    setSetting(where, 'extraCaCerts', second, {by: 'cli', mayLoosen: true});
+    assert.strictEqual(await addPack({pack: 'other', from: s.r.from}, s.cmd(), s.r.allow), 0);
+    assert.deepStrictEqual(fs.readFileSync(copy), bytes, 'unchanged across a packs add');
+    for (const v of ['none', 'system']) {
+      setSetting(where, 'extraCaCerts', v, {by: 'cli', mayLoosen: true});
+      await require('../lib/npm').npm(Object.assign(s.cmd(), {node: process.execPath}), ['--version'], s.home);
+      assert.deepStrictEqual(fs.readFileSync(copy), bytes, `kept when set to ${v}`);
+    }
+    assert.deepStrictEqual(fs.readdirSync(where.run).filter((n) => /^extra-ca/.test(n)), [], 'no npm call\'s copy left');
+    // (a child spawned now, as the runtime would, with the environment it was given)
+    const got = require('node:child_process').execFileSync(process.execPath, ['-e', 'process.stdout.write(JSON.stringify(require("node:tls").getCACertificates("extra")))'], {env: {PATH: process.env.PATH, NODE_EXTRA_CA_CERTS: copy}});
+    const fp = (pem) => new (require('node:crypto').X509Certificate)(pem).fingerprint256;
+    assert.deepStrictEqual(JSON.parse(got).map(fp), [fp(tlsReal.rootCertificates[0])], 'the first file\'s certificate, not the second\'s');
+  } finally {
+    s.end();
+    await s.done;
+  }
+  assert.ok(!fs.existsSync(path.dirname(s.env().NODE_EXTRA_CA_CERTS)), 'gone with its start');
+});
+
 // business's condition on #147: a loosening is never told with the restart
 // that applies it. A setting loosened is line 14 (no command); a change not
 // applied in place -- which may carry one, a pack turned on -- names no
@@ -733,6 +827,13 @@ const holdsToTheVectors = (requests) => {
     assert.ok(SENT_TYPES.has(m.type), `a message of a type the vectors define: ${JSON.stringify(m)}`);
     if (m.type === 'set') assert.strictEqual(setProblem(m), null, JSON.stringify(m));
     else assert.strictEqual(moduleMessageProblem(m), null, JSON.stringify(m));
+    // (stricter than the vectors, which a runtime from before step 3 still takes: what ch-local itself sends is never a
+    // bare slot, nor a binding with no tool list -- the next runtime refuses either)
+    if (m.credentials !== undefined) {
+      for (const e of Object.values(m.credentials)) for (const v of Object.values(e)) for (const b of Object.values(v)) {
+        assert.ok(b != null && typeof b === 'object' && Array.isArray(b.tools) && b.tools.length > 0, `a binding naming its tools: ${JSON.stringify(m)}`);
+      }
+    }
     if (m.type === 'unload') {
       assert.ok(UNLOAD_SHAPES.has(keysOf(m)), `an unload shaped as a vector: ${JSON.stringify(m)}`);
       if ('reason' in m) assert.ok(m.reason === 'off' || (m.reason === 'calls' && typeof m.because === 'string'), JSON.stringify(m));
@@ -1902,7 +2003,8 @@ test('a credential unload the runtime refuses is retried, then told: restart you
 // declaring a credential of its own, and both modules' keys stored.
 const OTHER_STEP = '@countinghouse/ch-step-other';
 const OTHER_ORIGIN = 'https://api.other.example';
-async function twoCredentialed({otherOff = false, otherTools = undefined} = {}) {
+// otherTools: the tools ch-step-other's remote names (every remote names its tools -- step 3)
+async function twoCredentialed({otherOff = false, otherTools = ['search']} = {}) {
   const home = tmp('ch-home-');
   const r = release();
   const cmd = () => fakeIo({env: {COUNTINGHOUSE_HOME: home}, exec: npm()});
@@ -1912,7 +2014,7 @@ async function twoCredentialed({otherOff = false, otherTools = undefined} = {}) 
   const record = require('../lib/module-record').readModulesRecord(where);
   const manifestOf = (m) => path.join(require('../lib/store-paths').versionDir(where, m, record.modules[m].version), 'package.json');
   const edit = (m, fn) => { const f = manifestOf(m); const p = JSON.parse(fs.readFileSync(f, 'utf8')); fn(p); fs.writeFileSync(f, JSON.stringify(p)); };
-  edit(OTHER_STEP, (p) => { p.countinghouse.remotes = [{name: 'o', url: `${OTHER_ORIGIN}/mcp/`, credential: 'OTHER_TOKEN', ...(otherTools !== undefined ? {tools: otherTools} : {})}]; });
+  edit(OTHER_STEP, (p) => { p.countinghouse.remotes = [{name: 'o', url: `${OTHER_ORIGIN}/mcp/`, credential: 'OTHER_TOKEN', tools: otherTools}]; });
   bindAccess(home);
   require('../lib/credential-store').bind(home, OTHER_STEP, 'OTHER_TOKEN', {origin: OTHER_ORIGIN, source: 'stored', value: 'test-stored-value-2'}, {held: require('./store-helpers').FIXTURE_HELD});
   if (otherOff) fs.writeFileSync(path.join(home, 'settings.json'), JSON.stringify({version: 1, values: {'pack.other': false}}));
@@ -1978,7 +2080,8 @@ test('a module turned on while running says where its key goes, once, when it lo
     fs.writeFileSync(path.join(t.home, 'settings.json'), JSON.stringify({version: 1, values: {'pack.other': true}}));
     await until(() => s.requests.some((m) => m.type === 'load' && named(m) === '@countinghouse/ch-pack-other'));
     const load = s.requests.find((m) => m.type === 'load' && named(m) === '@countinghouse/ch-pack-other');
-    assert.deepStrictEqual(load.credentials, {[OTHER_STEP]: {[OTHER_ORIGIN]: {OTHER_TOKEN: 'COUNTINGHOUSE_CREDENTIAL_2'}}});
+    // (the binding as the start's file gives it: the slot with its endpoint and tools, never a bare slot -- step 3)
+    assert.deepStrictEqual(load.credentials, {[OTHER_STEP]: {[OTHER_ORIGIN]: {OTHER_TOKEN: {slot: 'COUNTINGHOUSE_CREDENTIAL_2', url: `${OTHER_ORIGIN}/mcp/`, headers: {}, tools: ['search']}}}});
     await until(() => s.f.err.includes(line));
     // a later change says it no more
     fs.writeFileSync(path.join(t.home, 'settings.json'), JSON.stringify({version: 1, values: {'pack.other': true, requestTimeout: 20000}}));
@@ -2380,13 +2483,13 @@ test('ownSeen: a module whose stored key this runtime was not started with is lo
   const s = await running();
   try {
     const run = () => JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8'));
-    const a = placeOwn(s.home, 'my-tool', {remotes: [{name: 'mine', transport: 'streamable-http', url: 'https://api.mine.example/mcp/', credential: {env: 'MY_TOKEN', header: 'Authorization', scheme: 'Bearer'}}]});
+    const a = placeOwn(s.home, 'my-tool', {remotes: [{name: 'mine', transport: 'streamable-http', url: 'https://api.mine.example/mcp/', credential: {env: 'MY_TOKEN', header: 'Authorization', scheme: 'Bearer'}, tools: ['search']}]});
     require('../lib/credential-store').bind(s.home, 'my-tool', 'MY_TOKEN', {origin: 'https://api.mine.example', source: 'stored', value: STORED}, {held: require('./store-helpers').FIXTURE_HELD});
     writeOwnRecord(a.where, {v: 1, modules: {'my-tool': a.entry}});
     await until(() => run().ownSeen != null && run().ownSeen['my-tool'] != null);
     assert.deepStrictEqual(run().ownSeen['my-tool'], {addedAt: a.entry.addedAt, state: 'restart'});
     // and one with none stored at all is kept out: status says so
-    const b = placeOwn(s.home, 'my-other', {remotes: [{name: 'mine', transport: 'streamable-http', url: 'https://api.other.example/mcp/', credential: {env: 'OTHER_TOKEN', header: 'Authorization', scheme: 'Bearer'}}]});
+    const b = placeOwn(s.home, 'my-other', {remotes: [{name: 'mine', transport: 'streamable-http', url: 'https://api.other.example/mcp/', credential: {env: 'OTHER_TOKEN', header: 'Authorization', scheme: 'Bearer'}, tools: ['search']}]});
     writeOwnRecord(a.where, {v: 1, modules: {'my-tool': a.entry, 'my-other': b.entry}});
     await until(() => run().ownSeen['my-other'] != null);
     assert.deepStrictEqual(run().ownSeen['my-other'], {addedAt: b.entry.addedAt, state: 'kept', kind: 'credential'});
@@ -2398,7 +2501,7 @@ test('ownSeen: a module whose stored key this runtime was not started with is lo
 
 // (said to load on a restart only where the restart would load it)
 test('ownSeen: a changed key is a restart only where the next start is given one; a caller only where nothing else keeps it out', {skip: OWN_SKIP}, async () => {
-  const remote = (origin) => [{name: 'mine', transport: 'streamable-http', url: `${origin}/mcp/`, credential: {env: 'MY_TOKEN', header: 'Authorization', scheme: 'Bearer'}}];
+  const remote = (origin) => [{name: 'mine', transport: 'streamable-http', url: `${origin}/mcp/`, credential: {env: 'MY_TOKEN', header: 'Authorization', scheme: 'Bearer'}, tools: ['search']}];
   const held = {held: require('./store-helpers').FIXTURE_HELD};
   const store = require('../lib/credential-store');
   let a = null;
@@ -2439,7 +2542,7 @@ test('ownSeen: a new key is not a restart where the settings turn the next start
     const run = () => JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8'));
     await until(() => run().ownSeen != null);
     fs.writeFileSync(path.join(s.home, 'settings.json'), JSON.stringify({version: 1, values: {moduleSandbox: 'audit'}}));
-    const a = placeOwn(s.home, 'my-tool', {remotes: [{name: 'mine', transport: 'streamable-http', url: 'https://api.mine.example/mcp/', credential: {env: 'MY_TOKEN', header: 'Authorization', scheme: 'Bearer'}}]});
+    const a = placeOwn(s.home, 'my-tool', {remotes: [{name: 'mine', transport: 'streamable-http', url: 'https://api.mine.example/mcp/', credential: {env: 'MY_TOKEN', header: 'Authorization', scheme: 'Bearer'}, tools: ['search']}]});
     require('../lib/credential-store').bind(s.home, 'my-tool', 'MY_TOKEN', {origin: 'https://api.mine.example', source: 'stored', value: STORED}, {held: require('./store-helpers').FIXTURE_HELD});
     writeOwnRecord(a.where, {v: 1, modules: {'my-tool': a.entry}});
     await until(() => run().ownSeen['my-tool'] != null);
@@ -2454,7 +2557,7 @@ test('ownSeen: a new key is not a restart where the settings turn the next start
     const run = () => JSON.parse(fs.readFileSync(path.join(p.runDir(), 'run.json'), 'utf8'));
     await until(() => run().ownSeen != null);
     fs.writeFileSync(path.join(p.home, 'settings.json'), JSON.stringify({version: 1, values: {moduleSandbox: 'audit'}}));
-    const a = placeOwn(p.home, 'my-tool', {remotes: [{name: 'mine', transport: 'streamable-http', url: 'https://api.mine.example/mcp/', credential: {env: 'MY_TOKEN', header: 'Authorization', scheme: 'Bearer'}}]});
+    const a = placeOwn(p.home, 'my-tool', {remotes: [{name: 'mine', transport: 'streamable-http', url: 'https://api.mine.example/mcp/', credential: {env: 'MY_TOKEN', header: 'Authorization', scheme: 'Bearer'}, tools: ['search']}]});
     require('../lib/credential-store').bind(p.home, 'my-tool', 'MY_TOKEN', {origin: 'https://api.mine.example', source: 'stored', value: STORED}, {held: require('./store-helpers').FIXTURE_HELD});
     writeOwnRecord(a.where, {v: 1, modules: {'my-tool': a.entry}});
     await until(() => run().ownSeen['my-tool'] != null);
@@ -3702,6 +3805,130 @@ test('an optional part\'s credential removed while running: its pack is loaded a
     fs.writeFileSync(path.join(s.home, 'settings.json'), JSON.stringify({version: 1, values: {requestTimeout: 20000}}));
     await until(() => s.requests.some((m) => m.type === 'set' && m.name === 'requestTimeout'));
     assert.strictEqual(s.requests.filter((m) => m.type === 'unload').length, 1, JSON.stringify(s.requests.map((m) => m.type)));
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
+// A reload's kept (countinghouse #665), read as a load's: what it found running outside its units and did not switch,
+// by the directory it runs from -- one this ch-local placed, so a different directory is a different version
+// (versionOfDir), and one it didn't place is not vouched for.
+const REDACT = '@countinghouse/ch-step-redact';
+const TRIAGE = '@countinghouse/ch-pack-ci-failure-triage';
+const storeDirOf = (home, v) => path.join(home, 'module-store', '@countinghouse', 'ch-step-redact', v);
+const triageRun = (s) => JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8')).loaded;
+test('a reload that kept a part at its earlier version: recorded at what runs, the kept line once (as a load\'s)', async () => {
+  let home = null;
+  const s = await running({codes: NEW_CODES, answer: (m) => (m.type === 'reload' ? {ok: true, tools: [], kept: [{name: REDACT, dir: realDir(storeDirOf(home, '0.1.0')), heldBy: null}]} : {ok: true})});
+  home = s.home;
+  try {
+    const r2 = release({versions: {[REDACT]: '0.2.0'}});
+    assert.strictEqual(await install({pack: 'ci-failure-triage', from: r2.from}, s.cmd(), r2.allow), 0);
+    const line = 'ch-pack-ci-failure-triage keeps its earlier code for now: ch-step-redact is still in use in the running runtime, so the change takes effect at the next start; restart your client';
+    await until(() => s.f.err.includes(line));
+    assert.strictEqual(triageRun(s)[REDACT], '0.1.0', 'recorded at the code that runs');
+    assert.strictEqual(s.f.err.split(line).length - 1, 1, s.f.err.slice(-1500));
+    assert.ok(!s.f.err.includes('ch-pack-ci-failure-triage updated'), 'the kept line stands alone');
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
+test('a reload whose kept names a directory this ch-local didn\'t place is read as a reload not answered: the same record, the same line; both closures kept from collection', async () => {
+  const outcome = async (answer, timeoutMs) => {
+    const s = await running({codes: NEW_CODES, answer, timeoutMs});
+    try {
+      const r2 = release({versions: {[REDACT]: '0.2.0'}});
+      assert.strictEqual(await install({pack: 'ci-failure-triage', from: r2.from}, s.cmd(), r2.allow), 0);
+      await until(() => /ch-pack-ci-failure-triage[^\n]*not applied in place \(CONTROL_NO_ANSWER\)/.test(s.f.err));
+      return {line: s.f.err.match(/[^\n]*ch-pack-ci-failure-triage[^\n]*not applied in place \(CONTROL_NO_ANSWER\)[^\n]*/)[0], loaded: triageRun(s)};
+    } finally {
+      s.end();
+      await s.done;
+    }
+  };
+  const foreign = await outcome((m) => (m.type === 'reload' ? {ok: true, tools: [], kept: [{name: REDACT, dir: path.join(path.parse(process.cwd()).root, 'not-ours', 'ch-step-redact'), heldBy: null}]} : {ok: true}), undefined);
+  const silent = await outcome((m) => (m.type === 'reload' ? null : {ok: true}), 300);
+  assert.strictEqual(foreign.line, silent.line);
+  assert.deepStrictEqual(foreign.loaded, silent.loaded);
+  // (recorded at what ran, and the closure asked kept from collection beside it)
+  assert.deepStrictEqual([].concat(foreign.loaded[REDACT]).sort(), ['0.1.0', '0.2.0'], JSON.stringify(foreign.loaded));
+});
+
+test('a reload answered CONTROL_KEPT_UNKNOWN: sent again shortly, nothing said, and recorded once it goes through', async () => {
+  let n = 0;
+  const h = handedRetries();
+  const s = await running({codes: KEPT_CODES, keptSchedule: h.keptSchedule,
+    answer: (m) => (m.type === 'reload' && (n += 1) <= 2 ? {ok: false, code: 'CONTROL_KEPT_UNKNOWN', message: 'x'} : {ok: true, tools: [], kept: []})});
+  try {
+    const r2 = release({versions: {[REDACT]: '0.2.0'}});
+    assert.strictEqual(await install({pack: 'ci-failure-triage', from: r2.from}, s.cmd(), r2.allow), 0);
+    await until(() => triageRun(s)[REDACT] === '0.2.0');
+    assert.ok(h.retries.length >= 1, `retried by its own retries: ${h.retries.length}`);
+    assert.ok(!/not applied in place/.test(s.f.err), s.f.err.slice(-1500));
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
+test('a reload of two units, one of them kept at earlier code: its kept line, and the other unit\'s own notice still said', async () => {
+  const STEP = '@countinghouse/ch-step-other';
+  let home = null;
+  const s = await running({codes: NEW_CODES, answer: (m) => (m.type === 'reload'
+    ? {ok: true, tools: [], kept: [{name: STEP, dir: realDir(path.join(home, 'module-store', '@countinghouse', 'ch-step-other', '0.2.0')), heldBy: null}]} : {ok: true})});
+  home = s.home;
+  try {
+    assert.strictEqual(await addPack({pack: 'other', from: s.r.from}, s.cmd(), s.r.allow), 0);
+    await until(() => s.requests.some((m) => m.type === 'load' && m.name === '@countinghouse/ch-pack-other'));
+    const r2 = release({versions: {[REDACT]: '0.2.0', [STEP]: '0.3.0'}});
+    assert.strictEqual(await install({pack: 'ci-failure-triage', from: r2.from}, s.cmd(), r2.allow), 0);
+    const line = 'ch-pack-other keeps its earlier code for now: ch-step-other is still in use in the running runtime, so the change takes effect at the next start; restart your client';
+    await until(() => s.f.err.includes(line));
+    const reloads = s.requests.filter((m) => m.type === 'reload');
+    assert.deepStrictEqual(reloads[0].names.slice().sort(), [TRIAGE, '@countinghouse/ch-pack-other']);
+    await until(() => s.f.err.includes('ch-pack-ci-failure-triage updated'));
+    assert.ok(!s.f.err.includes('ch-pack-other updated'), 'the kept unit\'s line stands alone');
+    assert.strictEqual(triageRun(s)[STEP], '0.2.0', 'recorded at the code that runs');
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
+test('a reload answered CONTROL_KEPT_UNKNOWN, then busy every time: each answer a try, the not-applied line once its tries are used', async () => {
+  let n = 0;
+  const h = handedRetries();
+  const s = await running({codes: KEPT_CODES, keptSchedule: h.keptSchedule,
+    answer: (m) => (m.type !== 'reload' ? {ok: true} : (n += 1) === 1 ? {ok: false, code: 'CONTROL_KEPT_UNKNOWN', message: 'x'} : {ok: false, code: 'CONTROL_BUSY', message: 'busy'})});
+  try {
+    const r2 = release({versions: {[REDACT]: '0.2.0'}});
+    assert.strictEqual(await install({pack: 'ci-failure-triage', from: r2.from}, s.cmd(), r2.allow), 0);
+    await until(() => /ch-pack-ci-failure-triage[^\n]*not applied in place \(CONTROL_BUSY\)/.test(s.f.err));
+    assert.ok(h.retries.length <= 5, `its own retries, bounded: ${h.retries.length}`);
+    const settled = h.retries.length;
+    await new Promise((r) => setTimeout(r, 200));
+    assert.strictEqual(h.retries.length, settled, 'no retry after the last');
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
+test('a load answered CONTROL_KEPT_UNKNOWN, then busy every time: each answer a try, the not-applied line once its tries are used', async () => {
+  let n = 0;
+  const h = handedRetries();
+  const s = await otherRefusedBy(null, {codes: KEPT_CODES, keptSchedule: h.keptSchedule,
+    answer: (m) => (m.type === 'load' && m.name === '@countinghouse/ch-pack-other' ? ((n += 1) === 1 ? {ok: false, code: 'CONTROL_KEPT_UNKNOWN', message: 'x'} : {ok: false, code: 'CONTROL_BUSY', message: 'busy'}) : {ok: true})});
+  try {
+    assert.strictEqual(await addPack({pack: 'other', from: s.r.from}, s.cmd(), s.r.allow), 0);
+    await until(() => /ch-pack-other[^\n]*not applied in place \(CONTROL_BUSY\)/.test(s.f.err));
+    assert.ok(h.retries.length <= 5, `its own retries, bounded: ${h.retries.length}`);
+    const settled = h.retries.length;
+    await new Promise((r) => setTimeout(r, 200));
+    assert.strictEqual(h.retries.length, settled, 'no retry after the last');
   } finally {
     s.end();
     await s.done;

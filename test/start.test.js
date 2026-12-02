@@ -26,13 +26,18 @@ const GH_ORIGIN = 'https://api.githubcopilot.com';
 const STORED = 'test-stored-value-1';
 const OTHER = '@countinghouse/ch-pack-other';
 const OTHER_ORIGIN = 'https://api.other.example';
-const OTHER_REMOTE = {name: 'other', url: `${OTHER_ORIGIN}/mcp/`, credential: 'OTHER_TOKEN'};
+const OTHER_REMOTE = {name: 'other', url: `${OTHER_ORIGIN}/mcp/`, credential: 'OTHER_TOKEN', tools: ['search']};
 const bindOther = (home, value = 'test-stored-value-2') => credentialStore.bind(home, OTHER, 'OTHER_TOKEN', {origin: OTHER_ORIGIN, source: 'stored', value}, {held: require('./store-helpers').FIXTURE_HELD});
 const bindGh = (home) => credentialStore.bind(home, ACCESS, VAR, {origin: GH_ORIGIN, source: 'gh'}, {held: require('./store-helpers').FIXTURE_HELD});
 
+// (every remote names the tools its key is given for -- step 3)
+const GITHUB_TOOLS = ['actions_list', 'get_job_logs', 'list_commits'];
 const GITHUB = {name: 'github', transport: 'streamable-http', url: 'https://api.githubcopilot.com/mcp/',
-  credential: {env: 'COUNTINGHOUSE_GITHUB_TOKEN', fallbackEnv: 'GITHUB_TOKEN', header: 'Authorization', scheme: 'Bearer'}};
+  credential: {env: 'COUNTINGHOUSE_GITHUB_TOKEN', fallbackEnv: 'GITHUB_TOKEN', header: 'Authorization', scheme: 'Bearer'}, tools: GITHUB_TOOLS};
 const SCENARIO = '@countinghouse/ch-pack-ci-failure-triage';
+// the binding a start's file gives ch-access-github's key: its slot with the endpoint and tools GITHUB declares (never a
+// bare slot -- step 3)
+const GIVEN_1 = {slot: 'COUNTINGHOUSE_CREDENTIAL_1', url: 'https://api.githubcopilot.com/mcp/', headers: {}, tools: GITHUB_TOOLS};
 
 // A home with ci-failure-triage installed: its modules in the module store,
 // modules.json, and the runtime in the app.
@@ -190,7 +195,7 @@ test('start passes through only the option known safe, --moduleSandbox audit|enf
 test('start gives the runtime its version 2 remote credentials: the module, its origin and variable, and the slot holding the stored value', async () => {
   const f = io(installedHome());
   await start({passThrough: []}, f);
-  assert.deepStrictEqual(f.spawned[0].remoteCredentials, {version: 2, modules: {[ACCESS]: {[GH_ORIGIN]: {[VAR]: 'COUNTINGHOUSE_CREDENTIAL_1'}}}});
+  assert.deepStrictEqual(f.spawned[0].remoteCredentials, {version: 2, modules: {[ACCESS]: {[GH_ORIGIN]: {[VAR]: GIVEN_1}}}});
   assert.strictEqual(f.spawned[0].env.COUNTINGHOUSE_CREDENTIAL_1, STORED);
   assert.match(f.err, /sends COUNTINGHOUSE_GITHUB_TOKEN to https:\/\/api\.githubcopilot\.com for ch-access-github/);
   assert.ok(!f.err.includes(STORED), 'never a value');
@@ -604,7 +609,7 @@ test('a binding whose source is gh: start asks gh once, gives its token in the s
   assert.ok(gh[0].opts.timeout > 0);
   const {env, remoteCredentials, config} = f.spawned[0];
   assert.strictEqual(env.COUNTINGHOUSE_CREDENTIAL_1, token);
-  assert.deepStrictEqual(remoteCredentials, {version: 2, modules: {[ACCESS]: {[GH_ORIGIN]: {[VAR]: 'COUNTINGHOUSE_CREDENTIAL_1'}}}});
+  assert.deepStrictEqual(remoteCredentials, {version: 2, modules: {[ACCESS]: {[GH_ORIGIN]: {[VAR]: GIVEN_1}}}});
   assert.match(f.err, /sends COUNTINGHOUSE_GITHUB_TOKEN to https:\/\/api\.githubcopilot\.com for ch-access-github \(your gh login's token, held in memory\)/);
   for (const text of [f.err, f.out, JSON.stringify(config), JSON.stringify(remoteCredentials), ...during, ...filesUnder(home)]) {
     assert.ok(!text.includes(token) && !text.includes(plain), 'no token value is written or said');
@@ -1488,15 +1493,19 @@ test('start gives the runtime the setting extraCaCerts as its private copy, neve
   const now = fs.existsSync(where.settings) ? JSON.parse(fs.readFileSync(where.settings, 'utf8')) : {version: 1, values: {}};
   fs.writeFileSync(where.settings, JSON.stringify({...now, values: {...(now.values || {}), extraCaCerts: pem}}));
   const f = io(home, {env: {GITHUB_TOKEN: 'secret', NODE_EXTRA_CA_CERTS: '/client/ca.pem'}});
+  let there = null;
+  f.duringRun = () => { there = fs.readFileSync(f.spawned[0].env.NODE_EXTRA_CA_CERTS, 'utf8'); };
   assert.strictEqual(await start({passThrough: []}, f), 0, f.err);
-  const copy = path.join(where.run, 'extra-ca.pem');
-  assert.strictEqual(f.spawned[0].env.NODE_EXTRA_CA_CERTS, copy);
-  assert.strictEqual(fs.readFileSync(copy, 'utf8'), require('node:tls').rootCertificates[0].trim() + '\n');
-  fs.rmSync(copy);
-  fs.mkdirSync(copy);
-  fs.writeFileSync(path.join(copy, 'x'), '');
+  // (its own copy, in this start's run folder, gone with it)
+  const copy = f.spawned[0].env.NODE_EXTRA_CA_CERTS;
+  assert.match(path.relative(where.run, copy), /^box-1-4242-[0-9a-f]{8}[\\/]extra-ca\.pem$/);
+  assert.strictEqual(there, require('node:tls').rootCertificates[0].trim() + '\n');
+  assert.ok(!fs.existsSync(copy));
+  const pw = require('../lib/private-write');
+  const was = pw.writePrivate;
+  pw.writePrivate = (dir, name, ...rest) => { if (name === 'extra-ca.pem') { const e = new Error('no'); e.code = 'EACCES'; throw e; } return was(dir, name, ...rest); };
   const g = io(home);
-  assert.strictEqual(await start({passThrough: []}, g), 1);
+  try { assert.strictEqual(await start({passThrough: []}, g), 1); } finally { pw.writePrivate = was; }
   assert.match(g.err, /extra certificate authorities \(the setting extraCaCerts\) can't be given to the runtime or npm: their private copy .*extra-ca\.pem can't be written/);
   assert.strictEqual(g.spawned.length, 0, 'no runtime started without the trust the setting asks for');
 });
@@ -1518,4 +1527,157 @@ test('start narrows an old key to the tools its module declares, once: recorded 
   const g = io(home);
   assert.strictEqual(await start({passThrough: []}, g), 0, g.err);
   assert.strictEqual(narrowed().length, 1);
+});
+
+// the sweep after a kill: an npm call's copy of extra certificate authorities whose process died on this host is removed;
+// a live one's, another host's, and anything of that name that is not a regular file stay
+test('start sweeps this host\'s dead npm calls\' extra-ca copies and dead starts\' folders whose runtime is gone, and nothing else', {skip: process.platform === 'win32' && 'symlinks'}, async () => {
+  const home = installedHome();
+  const run = path.join(home, 'run');
+  fs.mkdirSync(run, {recursive: true, mode: 0o700});
+  const dead = path.join(run, 'extra-ca-box-1-999-aaaaaaaa.pem');
+  const live = path.join(run, 'extra-ca-box-1-7-bbbbbbbb.pem');
+  const other = path.join(run, 'extra-ca-other-999-cccccccc.pem');
+  const folder = path.join(run, 'extra-ca-box-1-998-dddddddd.pem');
+  const link = path.join(run, 'extra-ca-box-1-997-eeeeeeee.pem');
+  const odd = path.join(run, 'extra-ca-box-1-999.pem');
+  for (const p of [dead, live, other, odd]) fs.writeFileSync(p, 'x');
+  // (a dead start's run folder whose runtime still runs is kept, with its copy; one whose runtime is gone is removed)
+  const outlived = path.join(run, 'box-1-996-ffffffff');
+  const gone = path.join(run, 'box-1-995-abababab');
+  for (const [d, childPid] of [[outlived, 7], [gone, 994]]) {
+    fs.mkdirSync(d);
+    fs.writeFileSync(path.join(d, 'run.json'), JSON.stringify({pid: 999, childPid}));
+    fs.writeFileSync(path.join(d, 'extra-ca.pem'), 'x');
+  }
+  fs.mkdirSync(folder);
+  const target = path.join(tmp('ch-sweep-target-'), 't');
+  fs.writeFileSync(target, 'keep');
+  fs.symlinkSync(target, link);
+  const f = io(home);
+  assert.strictEqual(await start({passThrough: []}, f), 0, f.err);
+  assert.ok(!fs.existsSync(dead), 'a dead call\'s removed');
+  assert.ok(fs.existsSync(path.join(outlived, 'extra-ca.pem')), 'a runtime that outlived its start keeps its copy');
+  assert.ok(!fs.existsSync(gone), 'a dead start whose runtime is gone: removed');
+  for (const p of [live, other, folder, odd]) assert.ok(fs.existsSync(p), p);
+  assert.ok(fs.lstatSync(link).isSymbolicLink(), 'a link kept');
+  assert.strictEqual(fs.readFileSync(target, 'utf8'), 'keep');
+});
+
+// (the Fable high on step 3, fail closed) a key whose first record can't be written is kept back this start, and
+// said, in business's words with the cause: given unrecorded, the next start would narrow it afresh to whatever is
+// declared then
+test('start keeps back a key whose first record can\'t be written, and says why and how to add it again', async () => {
+  const tools = ['actions_list', 'list_commits'];
+  const home = installedHome({remotes: [{...GITHUB, tools}]});
+  const real = credentialStore.bindEndpoint;
+  credentialStore.bindEndpoint = () => { const e = new Error('/x/credentials/endpoints.json could not be written (ENOSPC); nothing was stored'); e.code = 'CREDENTIALS_WRITE'; throw e; };
+  const f = io(home);
+  try {
+    assert.strictEqual(await start({passThrough: []}, f), 0, f.err);
+  } finally {
+    credentialStore.bindEndpoint = real;
+  }
+  assert.strictEqual(f.spawned[0].remoteCredentials.modules[ACCESS], undefined, 'no key in the runtime\'s file');
+  assert.ok(!Object.keys(f.spawned[0].env).some((k) => /^COUNTINGHOUSE_CREDENTIAL_/.test(k)), 'no slot in its environment');
+  // (the part is reached through its pack: said where the pack's line names it)
+  assert.match(f.err + f.out, /not loading ch-pack-ci-failure-triage: it calls ch-access-github, which is not loaded, its key kept back \(what it may be used for could not be recorded: no space left\); add it again: `[^`]*credentials add ch-access-github`/);
+  assert.strictEqual(credentialStore.readStore(home).modules.get(ACCESS).get(VAR).endpoint, undefined, 'nothing recorded');
+  // (the next start, the write working again: recorded, and given)
+  const g = io(home);
+  assert.strictEqual(await start({passThrough: []}, g), 0, g.err);
+  assert.deepStrictEqual(g.spawned[0].remoteCredentials.modules[ACCESS][GH_ORIGIN][VAR].tools, tools);
+});
+
+// <home>/run made owner-only by start, as the daemon makes it: this start's folder and the runtime's copy of the extra
+// certificate authorities are in it; a run/ that is a link is refused, its target never changed
+test('start makes <home>/run owner-only, narrows a wider one, and refuses one that is a link', {skip: process.platform === 'win32' && 'POSIX modes'}, async () => {
+  const home = installedHome();
+  const run = path.join(home, 'run');
+  fs.rmSync(run, {recursive: true, force: true});
+  const f = io(home);
+  let mode = null;
+  f.duringRun = () => { mode = fs.statSync(run).mode & 0o777; };
+  assert.strictEqual(await start({passThrough: []}, f), 0, f.err);
+  assert.strictEqual(mode, 0o700, 'made 0700');
+  fs.chmodSync(run, 0o755);
+  const g = io(home);
+  assert.strictEqual(await start({passThrough: []}, g), 0, g.err);
+  assert.strictEqual(fs.statSync(run).mode & 0o777, 0o700, 'narrowed');
+  fs.rmSync(run, {recursive: true, force: true});
+  const elsewhere = tmp('ch-run-elsewhere-');
+  fs.chmodSync(elsewhere, 0o755);
+  fs.symlinkSync(elsewhere, run, 'dir');
+  const h = io(home);
+  assert.strictEqual(await start({passThrough: []}, h), 1);
+  assert.strictEqual(h.err, `ch-local: ${home}: its run directory ${run} is not a directory (a link or a junction is refused); nothing was started\n`);
+  assert.strictEqual(h.spawned.length, 0);
+  assert.strictEqual(fs.statSync(elsewhere).mode & 0o777, 0o755, 'the link\'s target untouched');
+  assert.deepStrictEqual(fs.readdirSync(elsewhere), [], 'nothing made in it');
+  fs.rmSync(run);
+});
+
+test('the run folders on Windows: a link or junction refused before any DACL is set; each made private and checked', () => {
+  const {ensurePrivateDirs} = require('../lib/private-write');
+  const base = tmp('ch-run-win-');
+  const a = path.join(base, 'run');
+  const calls = [];
+  const acl = {makePrivateDirs: (d, r) => { calls.push(d); for (const x of d) fs.mkdirSync(x, {recursive: true}); return r.map(() => ({ok: true})); },
+    privateProblem: (name, read) => (read.ok ? null : `${name} is open`)};
+  assert.deepStrictEqual(ensurePrivateDirs([a], {platform: 'win32', winAcl: acl}), {});
+  assert.deepStrictEqual(calls, [[a]]);
+  const open = {...acl, makePrivateDirs: (d, r) => r.map(() => ({ok: false}))};
+  assert.deepStrictEqual(ensurePrivateDirs([a], {platform: 'win32', winAcl: open}), {problem: `its run directory ${a} is open`});
+  const failing = {...acl, makePrivateDirs: () => { const e = new Error('x'); e.code = 'EPERM'; throw e; }};
+  assert.deepStrictEqual(ensurePrivateDirs([a], {platform: 'win32', winAcl: failing}), {problem: 'its run directory could not be made private (EPERM)'});
+  fs.rmSync(a, {recursive: true});
+  fs.symlinkSync(tmp('ch-run-win-target-'), a, process.platform === 'win32' ? 'junction' : 'dir');
+  calls.length = 0;
+  assert.deepStrictEqual(ensurePrivateDirs([a], {platform: 'win32', winAcl: acl}), {problem: `its run directory ${a} is not a directory (a link or a junction is refused)`});
+  assert.deepStrictEqual(calls, [], 'no DACL set through it');
+});
+
+test('start on Windows refuses a run/ that is a junction, before anything is set through it', {skip: process.platform !== 'win32' && 'Windows only'}, async () => {
+  const home = installedHome();
+  const run = path.join(home, 'run');
+  fs.rmSync(run, {recursive: true, force: true});
+  const target = tmp('ch-run-junction-');
+  fs.symlinkSync(target, run, 'junction');
+  const f = io(home);
+  assert.strictEqual(await start({passThrough: []}, f), 1);
+  assert.strictEqual(f.err, `ch-local: ${home}: its run directory ${run} is not a directory (a link or a junction is refused); nothing was started\n`);
+  assert.strictEqual(f.spawned.length, 0);
+  assert.deepStrictEqual(fs.readdirSync(target), []);
+  fs.rmSync(run);
+});
+
+test('a run/ this user can\'t make private: refused in one line, never a throw', {skip: process.platform === 'win32' && 'POSIX modes'}, () => {
+  const {ensurePrivateDirs} = require('../lib/private-write');
+  const d = path.join(tmp('ch-run-eperm-'), 'run');
+  fs.mkdirSync(d, {mode: 0o755});
+  const was = fs.fchmodSync;
+  fs.fchmodSync = () => { const e = new Error('no'); e.code = 'EPERM'; throw e; };
+  try {
+    assert.deepStrictEqual(ensurePrivateDirs([d]), {problem: `its run directory ${d} could not be made private (EPERM)`});
+    // (another user's folder: the likely cause said, only when its owner was read as another's)
+    const lstat = fs.lstatSync;
+    fs.lstatSync = (p, ...rest) => { const s = lstat(p, ...rest); if (p === d) s.uid = process.geteuid() + 1; return s; };
+    try {
+      assert.deepStrictEqual(ensurePrivateDirs([d]), {problem: `its run directory ${d} could not be made private (EPERM: it belongs to another user, as after a \`sudo\` run)`});
+    } finally { fs.lstatSync = lstat; }
+  } finally { fs.fchmodSync = was; }
+});
+
+test('the run folders on Windows, onlyMissing: one already there is checked as not a link and left; one made now is made private', () => {
+  const {ensurePrivateDirs} = require('../lib/private-write');
+  const base = tmp('ch-run-win2-');
+  const there = path.join(base, 'there');
+  const fresh = path.join(base, 'fresh');
+  fs.mkdirSync(there);
+  const calls = [];
+  const acl = {makePrivateDirs: (d, r) => { calls.push(d); for (const x of d) fs.mkdirSync(x, {recursive: true}); return r.map(() => ({ok: true})); }, privateProblem: () => null};
+  assert.deepStrictEqual(ensurePrivateDirs([there], {platform: 'win32', winAcl: acl, onlyMissing: true}), {});
+  assert.deepStrictEqual(calls, [], 'no PowerShell run for one already there');
+  assert.deepStrictEqual(ensurePrivateDirs([there, fresh], {platform: 'win32', winAcl: acl, onlyMissing: true}), {});
+  assert.deepStrictEqual(calls, [[fresh]]);
 });
