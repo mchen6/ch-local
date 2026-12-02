@@ -772,17 +772,68 @@ test('A5: ch-local restart restarts the shared runtime over its requests, and sa
   }
 });
 
-test('A5: ch-local restart with no shared runtime, or one that does not restart in time, says so and exits 1', async(t) => {
+// Matt (12-01): with no shared runtime running, `ch-local restart` starts one, a gave-up record (failed.json) cleared
+// first; the sessions on their own runtimes move to it when they reconnect (business's words)
+test('restart with no shared runtime starts one, a gave-up record cleared first; said, and how sessions move to it', async() => {
   const {fakeIo} = require('./fake-io');
   const {restart} = require('../lib/restart-command');
-  const {home} = setup();
-  try {
-    const none = fakeIo({env: {COUNTINGHOUSE_HOME: home}});
-    assert.strictEqual(await restart({}, none), 1);
-    assert.match(none.out, /^no shared runtime runs here: restart your client, whose own runtime takes the change at its start$/m);
-  } finally {
-    fs.rmSync(home, {recursive: true, force: true});
+  const move = 'sessions running their own runtime now move to it when they reconnect (in Claude Code, /mcp) or restart';
+  for (const gaveUp of [false, true]) {
+    const w = setup();
+    const daemons = [];
+    try {
+      const runDir = path.join(w.home, 'run', 'daemon');
+      if (gaveUp) {
+        fs.mkdirSync(runDir, {recursive: true, mode: 0o700});
+        fs.writeFileSync(path.join(runDir, 'failed.json'), `${JSON.stringify({v: 1, at: Date.parse('2026-12-01T10:00:00Z'), exit: 1, signal: null, reason: 'never-listened'})}\n`, {mode: 0o600});
+      }
+      const s = scripted(w.home);
+      const r = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: w.home, TZ: 'UTC'}}), {restartWaitMs: 20000,
+        spawnDaemon: (args) => { assert.deepStrictEqual(args.slice(0, 3), ['daemon', '--home', w.home]); daemons.push(daemon({home: w.home}, w.io, {run: s.run})); return true; }});
+      const now = Date.now;
+      if (gaveUp) Date.now = () => Date.parse('2026-12-01T10:01:00Z');
+      let code;
+      try { code = await restart({}, r); } finally { Date.now = now; }
+      assert.strictEqual(code, 0, r.out + r.err);
+      assert.strictEqual(daemons.length, 1, 'one daemon started');
+      assert.ok(!fs.existsSync(path.join(runDir, 'failed.json')), 'the record cleared');
+      assert.match(r.out, gaveUp
+        ? new RegExp(`^the shared runtime had given up \\(it never listened, 2026-12-01T10:00:00\\+00:00\\); that record is cleared, and the shared runtime started; ${move.replace(/[()/]/g, '\\$&')}$`, 'm')
+        : new RegExp(`^the shared runtime started; ${move.replace(/[()/]/g, '\\$&')}$`, 'm'));
+      w.io.signal('SIGTERM');
+      await Promise.all(daemons);
+    } finally {
+      fs.rmSync(w.home, {recursive: true, force: true});
+    }
   }
+});
+
+// (the medium on the start-timeout fix) "started" only when the socket proves the secret: a daemon.json whose pid is
+// alive but whose socket doesn't answer yet is still starting, waited for, never said as started
+test('restart with no shared runtime: a daemon.json whose socket does not answer is not said as started', async() => {
+  const {fakeIo} = require('./fake-io');
+  const {restart} = require('../lib/restart-command');
+  const w = setup();
+  try {
+    const runDir = path.join(w.home, 'run', 'daemon');
+    // (its pid alive: fakeIo's own alive says no pid is)
+    const r = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: w.home}}), {restartWaitMs: 900, alive: (pid) => pid === process.pid,
+      spawnDaemon: () => {
+        fs.mkdirSync(runDir, {recursive: true, mode: 0o700});
+        fs.writeFileSync(path.join(runDir, 'daemon.json'), `${JSON.stringify({pid: process.pid, socket: path.join(runDir, 'nothing-listens.sock')})}\n`, {mode: 0o600});
+        return true;
+      }});
+    assert.strictEqual(await restart({}, r), 1, r.out + r.err);
+    assert.doesNotMatch(r.out, /started/);
+    assert.match(r.err, /the shared runtime did not start within 1 s/);
+  } finally {
+    fs.rmSync(w.home, {recursive: true, force: true});
+  }
+});
+
+test('A5: ch-local restart with a shared runtime that does not restart in time says so', async(t) => {
+  const {fakeIo} = require('./fake-io');
+  const {restart} = require('../lib/restart-command');
   const w = setup();
   try {
     const s = scripted(w.home);
@@ -870,7 +921,7 @@ test('A5: ch-local restart said only as seen: asked of an earlier ch-local\'s da
     then = () => fs.rmSync(file);
     x = await run(500);
     assert.strictEqual(x.code, 0);
-    assert.match(x.r.out, /the shared runtime stopped; waiting up to 45 s for its successor/);
+    assert.match(x.r.out, /the shared runtime stopped; waiting up to 85 s for its successor/);
     assert.match(x.r.out, /the shared runtime stopped and has not started again; the next session starts it, with what is stored/);
     // (an idle stop waits only a daemon's start for a successor, not the
     // whole bound -- N1; and a successor seen after "gone" is a restart -- L5)
@@ -1407,14 +1458,16 @@ test('cold start: the longer wait only with provably nothing to restore; the bou
   assert.strictEqual(bound({rows: null}), 20000, 'a table that can\'t be judged');
   assert.strictEqual(bound({leftover: true}), 20000, 'a daemon.json left behind');
   assert.strictEqual(bound({leftover: null}), 20000, 'whether one was left can\'t be told');
-  // (a restart's own runtime and a hand-over keep READY_MS: unchanged)
-  assert.strictEqual(restartBoundMs(), 95000);
-  // (after a stop, a shim may start a fresh daemon: its cold start ends within
-  // COLD_READY_MS of its process start, inside READY_MS and the 10 s for a boot)
-  assert.strictEqual(successorWaitMs(), 45000);
-  assert.ok(d.COLD_READY_MS <= d.READY_MS + 10000);
-  // (the longest hold of start.lock is still a restart's: backoff, ready, stop)
-  assert.strictEqual(uninstallLockBoundMs(), 85000);
+  // (a start that makes progress is waited for up to HARD_READY_MS, a restart's own runtime and a hand-over's too: each
+  // bound that waits on a start counts the longest)
+  assert.strictEqual(d.HARD_READY_MS, 60000);
+  assert.strictEqual(restartBoundMs(), 135000);
+  // (after a stop, a shim may start a fresh daemon: its start ends within
+  // HARD_READY_MS, a silent one within COLD_READY_MS, inside the 10 s for a boot)
+  assert.strictEqual(successorWaitMs(), 85000);
+  assert.ok(d.COLD_READY_MS <= d.HARD_READY_MS);
+  // (the longest hold of start.lock is still a restart's: backoff, the longest ready wait, stop)
+  assert.strictEqual(uninstallLockBoundMs(), 125000);
   assert.ok(Math.max(...d.BACKOFF_MS) + d.READY_MS + d.STOP_MS >= d.COLD_READY_MS + d.STOP_MS, 'a first start\'s hold is inside it');
   const src = (f) => fs.readFileSync(path.join(__dirname, '..', 'shim', 'src', f), 'utf8');
   const retries = /const RETRIES: \[u64; \d+\] = \[([\d, ]+)\];/.exec(src('relay.rs'))[1].split(',').map(Number);

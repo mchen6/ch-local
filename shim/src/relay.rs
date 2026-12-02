@@ -126,6 +126,8 @@ pub struct Timing {
     pub first_child: Duration,
     /// How long a welcomed connection waits for that run's answer (FIRST_WAIT).
     pub first_wait: Duration,
+    /// How long an attach waits on a shared runtime's start still making progress (attach::starting_cap).
+    pub starting_cap: Duration,
 }
 
 impl Default for Timing {
@@ -139,8 +141,16 @@ impl Default for Timing {
             barrier: STDOUT_BARRIER,
             first_child: child::FIRST_TIMEOUT,
             first_wait: FIRST_WAIT,
+            starting_cap: attach::COLD_BUDGET,
         }
     }
+}
+
+/// How long an attach waits on a shared runtime's start still making progress: the first attach, which holds the
+/// client's initialize, inside the client's connect limit (`cap`, attach::starting_cap); a re-attach mid-session --
+/// MCP_TIMEOUT governs only the connect -- up to the ceiling, so the calls it holds go on to a runtime still starting.
+fn starting_wait(first: bool, cap: Duration) -> Duration {
+    if first { cap } else { crate::starting::CEILING }
 }
 
 /// The longer budget, for the first attach only.
@@ -439,16 +449,22 @@ impl Relay {
 
     fn attach(&mut self) {
         self.state = if matches!(self.state, State::Closing(_)) { return } else { State::Attaching };
-        let (tx, home, resume, budget) =
-            (self.tx.clone(), self.setup.home.clone(), self.resume.clone(), self.setup.timing.attach);
+        let (tx, home, resume, budget, cap) = (
+            self.tx.clone(),
+            self.setup.home.clone(),
+            self.resume.clone(),
+            self.setup.timing.attach,
+            self.setup.timing.starting_cap,
+        );
         // (only the process's first attach: a re-attach that happens to start
         // a daemon keeps its budget)
         let cold = first_attach_budget(&mut self.first_attach, self.setup.timing.cold_attach);
+        let cap = starting_wait(cold.is_some(), cap);
         thread::spawn(move || {
             let now = Instant::now();
             let got = match cold {
-                Some(c) => attach::attach_first(&home, resume.as_deref(), now + budget, now + c),
-                None => attach::attach_within(&home, resume.as_deref(), now + budget),
+                Some(c) => attach::attach_first(&home, resume.as_deref(), now + budget, now + c, cap),
+                None => attach::attach_within(&home, resume.as_deref(), now + budget, cap),
             };
             let _ = tx.send(Ev::Attached(got));
         });
@@ -470,6 +486,9 @@ impl Relay {
             // (said by its own reason, the constant the answers test for, never by how the error displays)
             Ev::Attached(Err(AttachError::DifferentReleases)) => {
                 return self.unreachable_or_end(crate::attach::UNPROVEN_PROTOCOL.to_string());
+            }
+            Ev::Attached(Err(AttachError::StillStarting)) => {
+                return self.unreachable_or_end(crate::attach::STILL_STARTING.to_string());
             }
             Ev::Attached(Err(e)) => return self.unreachable_or_end(e.to_string()),
             Ev::Retry => {
@@ -634,9 +653,12 @@ impl Relay {
         // still retried, never ended)
         let restart = answer::restart_command(self.setup.home.root());
         let releases = why == crate::attach::UNPROVEN_PROTOCOL;
+        let starting = why == crate::attach::STILL_STARTING;
         let one = |id: &[u8]| {
             if releases {
                 answer::different_releases(id, &status, &restart)
+            } else if starting {
+                answer::still_starting(id)
             } else {
                 answer::unreachable_with(id, why, &status)
             }
@@ -1161,6 +1183,8 @@ impl Relay {
                 let line =
                     answer::different_releases_line(&answer::status_command(root), &answer::restart_command(root));
                 let _ = writeln!(io::stderr(), "ch-shim: {line}");
+            } else if why == crate::attach::STILL_STARTING {
+                let _ = writeln!(io::stderr(), "ch-shim: {why}");
             } else {
                 let _ = writeln!(io::stderr(), "ch-shim: countinghouse could not reach its shared runtime ({why})");
             }
@@ -2542,6 +2566,15 @@ mod tests {
         assert_eq!(first_attach_budget(&mut first, cold), None);
     }
 
+    /// The medium on the cap: the connect limit caps only the first attach's wait on a start still making progress;
+    /// a re-attach mid-session waits up to the ceiling for the calls it holds
+    #[test]
+    fn only_the_first_attach_waits_inside_the_connect_limit() {
+        let cap = Duration::from_secs(28);
+        assert_eq!(starting_wait(true, cap), cap);
+        assert_eq!(starting_wait(false, cap), crate::starting::CEILING, "a re-attach");
+    }
+
     #[test]
     fn unreachable_answers_each_request_then_a_background_retry_attaches() {
         let (home, sock) = home();
@@ -3530,7 +3563,7 @@ printf '{{"status":"ok","conditions":"no","repo":"run-%s","token":null}}\n' "$((
         let (home, _sock) = home(); // daemon.json names a socket nothing listens on
         let marker = record_spawns(&home);
         write_failed(&home, "restarts-exhausted");
-        let r = attach::attach_within(&home, None, Instant::now() + Duration::from_secs(2));
+        let r = attach::attach_within(&home, None, Instant::now() + Duration::from_secs(2), attach::COLD_BUDGET);
         assert!(
             matches!(r, Err(AttachError::SharedFailed(crate::failed::Reason::RestartsExhausted))),
             "{:?}",
@@ -3801,7 +3834,7 @@ printf '{{"status":"ok","conditions":"no","repo":"run-%s","token":null}}\n' "$((
             thread::sleep(Duration::from_millis(500));
             private(&back, &good);
         });
-        let r = attach::attach_within(&home, None, Instant::now() + Duration::from_secs(5));
+        let r = attach::attach_within(&home, None, Instant::now() + Duration::from_secs(5), attach::COLD_BUDGET);
         assert!(r.is_ok(), "{:?}", r.err().map(|e| e.to_string()));
         let _ = server.join();
     }
