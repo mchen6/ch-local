@@ -3707,3 +3707,58 @@ test('an optional part\'s credential removed while running: its pack is loaded a
     await s.done;
   }
 });
+
+// A reload's kept (countinghouse #665), read as a load's: what it found running outside its units and did not switch,
+// by the directory it runs from -- one this ch-local placed, so a different directory is a different version
+// (versionOfDir), and one it didn't place is not vouched for.
+const REDACT = '@countinghouse/ch-step-redact';
+const TRIAGE = '@countinghouse/ch-pack-ci-failure-triage';
+const storeDirOf = (home, v) => path.join(home, 'module-store', '@countinghouse', 'ch-step-redact', v);
+const triageRun = (s) => JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8')).loaded;
+test('a reload that kept a part at its earlier version: recorded at what runs, the kept line once (as a load\'s)', async () => {
+  let home = null;
+  const s = await running({codes: NEW_CODES, answer: (m) => (m.type === 'reload' ? {ok: true, tools: [], kept: [{name: REDACT, dir: realDir(storeDirOf(home, '0.1.0')), heldBy: null}]} : {ok: true})});
+  home = s.home;
+  try {
+    const r2 = release({versions: {[REDACT]: '0.2.0'}});
+    assert.strictEqual(await install({pack: 'ci-failure-triage', from: r2.from}, s.cmd(), r2.allow), 0);
+    const line = 'ch-pack-ci-failure-triage keeps its earlier code for now: ch-step-redact is still in use in the running runtime, so the change takes effect at the next start; restart your client';
+    await until(() => s.f.err.includes(line));
+    assert.strictEqual(triageRun(s)[REDACT], '0.1.0', 'recorded at the code that runs');
+    assert.strictEqual(s.f.err.split(line).length - 1, 1, s.f.err.slice(-1500));
+    assert.ok(!s.f.err.includes('ch-pack-ci-failure-triage updated'), 'the kept line stands alone');
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
+test('a reload whose kept names a directory this ch-local didn\'t place: not vouched for, never recorded as asked', async () => {
+  const s = await running({codes: NEW_CODES, answer: (m) => (m.type === 'reload' ? {ok: true, tools: [], kept: [{name: REDACT, dir: path.join(path.parse(process.cwd()).root, 'not-ours', 'ch-step-redact'), heldBy: null}]} : {ok: true})});
+  try {
+    const r2 = release({versions: {[REDACT]: '0.2.0'}});
+    assert.strictEqual(await install({pack: 'ci-failure-triage', from: r2.from}, s.cmd(), r2.allow), 0);
+    await until(() => /ch-pack-ci-failure-triage[^\n]*not applied in place \(CONTROL_UNCONFIRMED\)/.test(s.f.err));
+    assert.strictEqual(triageRun(s)[REDACT], '0.1.0', 'not recorded at what was asked');
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
+test('a reload answered CONTROL_KEPT_UNKNOWN: sent again shortly, nothing said, and recorded once it goes through', async () => {
+  let n = 0;
+  const h = handedRetries();
+  const s = await running({codes: KEPT_CODES, keptSchedule: h.keptSchedule,
+    answer: (m) => (m.type === 'reload' && (n += 1) <= 2 ? {ok: false, code: 'CONTROL_KEPT_UNKNOWN', message: 'x'} : {ok: true, tools: [], kept: []})});
+  try {
+    const r2 = release({versions: {[REDACT]: '0.2.0'}});
+    assert.strictEqual(await install({pack: 'ci-failure-triage', from: r2.from}, s.cmd(), r2.allow), 0);
+    await until(() => triageRun(s)[REDACT] === '0.2.0');
+    assert.ok(h.retries.length >= 1, `retried by its own retries: ${h.retries.length}`);
+    assert.ok(!/not applied in place/.test(s.f.err), s.f.err.slice(-1500));
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
