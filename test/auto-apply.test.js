@@ -275,11 +275,13 @@ test('L4: a home whose record cannot be read is not upgraded automatically, and 
     const old = await run(e, w);
     assert.strictEqual(old.outcome, 'record-unreadable');
     assert.strictEqual(unhomed(old.line), 'automatic upgrades are paused: this home was made by an earlier ch-local: run `npx @countinghouse\/ch-local install` again to bring it to this one');
-    // a development launcher's home keeps its own advice: its pack and --from
+    // a development launcher's home keeps its own advice: its pack (and --from
+    // where a folder can install this ch-local: never on a release)
     const dev = home();
     fs.unlinkSync(path.join(dev, 'modules.json'));
     fs.writeFileSync(path.join(dev, 'installed.json'), '{"pack": "ci-failure-triage"}');
-    assert.strictEqual(unhomed((await run(dev, w)).line), 'automatic upgrades are paused: this home was made by an earlier development ch-local; run `npx @countinghouse\/ch-local install --pack ci-failure-triage --from <dir>` again');
+    const npmOnly = require('../lib/pins').npmOnlyRelease(require('../lib/allowlist').ALLOWLIST);
+    assert.strictEqual(unhomed((await run(dev, w)).line), `automatic upgrades are paused: this home was made by an earlier development ch-local; run \`npx @countinghouse/ch-local install --pack ci-failure-triage${npmOnly ? '' : ' --from <dir>'}\` again`);
   } finally {
     await w.close();
   }

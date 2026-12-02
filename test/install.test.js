@@ -747,7 +747,7 @@ test('no --from: one package whose provenance fails stops the install, naming it
   }
 });
 
-test('this launcher pins no release yet, and says so; its runtime is ch-local and countinghouse', async () => {
+test('a launcher that pins no release of the pack says so; its runtime is ch-local and countinghouse', async () => {
   assert.deepStrictEqual(ALLOWLIST.runtime.packages, ['@countinghouse/ch-local', 'countinghouse']);
   assert.deepStrictEqual(Object.keys(ALLOWLIST.packs), ['ci-failure-triage']);
   const triage = ALLOWLIST.packs['ci-failure-triage'].modules;
@@ -756,11 +756,46 @@ test('this launcher pins no release yet, and says so; its runtime is ch-local an
   // The usage report is the runtime's built-in countinghouse_usage_report: nothing installs ch-report (reviewer, 2026-11-11).
   assert.ok(!triage.includes('@countinghouse/ch-report'));
   assert.ok(!triage.includes('countinghouse') && !triage.includes('@countinghouse/ch-local'), 'the runtime is not a pack\'s');
+  // (its own pins, none, as before a release: the shipped file pins the release since 1.0.0)
   const r = release(); const h = home();
   const io = fakeIo({env: {COUNTINGHOUSE_HOME: h}});
-  assert.strictEqual(await install({pack: 'ci-failure-triage', from: r.from}, io), 1);
+  assert.strictEqual(await install({pack: 'ci-failure-triage', from: r.from}, io, {...ALLOWLIST, pins: {}}), 1);
   assert.match(io.err, /no release of the pack "ci-failure-triage" is pinned in this ch-local yet/);
 });
+// A released ch-local pins itself only by the digest an npm install's provenance
+// verifies, so --from (a folder) can't install it: the refusal says that, never
+// that the pack has no release. npm's 1.0.0 shape: every module of the pack and
+// countinghouse pinned, ch-local's own entry not.
+test('a released ch-local given --from: refused with the reason (it installs from npm), never "no release of the pack"', async () => {
+  const r = release(); const h = home();
+  const pins = {...r.allow.pins}; delete pins['@countinghouse/ch-local'];
+  const io = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm()});
+  assert.strictEqual(await install({pack: 'ci-failure-triage', from: r.from}, io, {...r.allow, pins}), 1);
+  assert.match(io.err, /^ch-local: nothing was installed\. A released ch-local installs only from the npm registry, checking each package against its pin and its provenance: run `[^`]*install --pack ci-failure-triage`(?: \(with COUNTINGHOUSE_HOME set to "[^"]+"\))? without --from\. \(--from is only for a prepared development release, with --unreleased-pins under CH_LOCAL_DEV=1\.\)$/m);
+  assert.doesNotMatch(io.err, /is pinned in this ch-local yet/);
+  assert.deepStrictEqual(io.execs, [], 'nothing run');
+});
+
+// (a reinstall, no --pack, given --from on a release: told to run install from npm, as it is)
+test('a released ch-local reinstalling with --from: the same reason, and the command is install with no --pack', async () => {
+  const r = release(); const h = home();
+  const io = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm()});
+  assert.strictEqual(await run(r, io), 0, io.err);
+  const pins = {...r.allow.pins}; delete pins['@countinghouse/ch-local'];
+  const io2 = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm()});
+  assert.strictEqual(await install({from: r.from}, io2, {...ours(r), pins}), 1);
+  assert.match(io2.err, new RegExp(`^ch-local: nothing was installed\\. A released ch-local installs only from the npm registry, checking each package against its pin and its provenance: run \`${cmd(h, 'install')}\`(?: \\(with COUNTINGHOUSE_HOME set to "[^"]+"\\))? without --from\\. \\(--from is only for a prepared development release, with --unreleased-pins under CH_LOCAL_DEV=1\\.\\)$`, 'm'));
+});
+
+// (and the development route stays: the same tarballs with their own pins, under CH_LOCAL_DEV=1)
+test('a released ch-local given --from with --unreleased-pins under CH_LOCAL_DEV=1 still installs the prepared development release', async () => {
+  const r = release(); const h = home();
+  const pins = {...r.allow.pins}; delete pins['@countinghouse/ch-local'];
+  const io = fakeIo({env: {COUNTINGHOUSE_HOME: h, CH_LOCAL_DEV: '1'}, exec: npm()});
+  const f = pinsFile(r, {pins: r.pins, runtimeLockfile: r.lockfile});
+  assert.strictEqual(await install({pack: 'ci-failure-triage', from: r.from, unreleasedPins: f}, io, {...r.allow, pins}), 0, io.err);
+});
+
 
 // --unreleased-pins (reviewer, 2026-11-12): development only.
 // (with the descriptions the step writes for what it pins, unless the body
@@ -1409,6 +1444,18 @@ test('install with no --pack: nothing installed is refused with the --pack line'
   assert.deepStrictEqual(fs.readdirSync(h), [], 'nothing written');
 });
 
+test('install with no --pack and nothing installed: a released ch-local names no --from; one a folder can install adds it', async () => {
+  const r = release(); const h = home();
+  const pins = {...r.allow.pins}; delete pins['@countinghouse/ch-local'];
+  const io = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm()});
+  assert.strictEqual(await install({from: r.from}, io, {...r.allow, pins}), 2);
+  assert.match(io.err, /nothing is installed here, so there is nothing to reinstall: run `[^`]*install --pack <name>`/);
+  assert.doesNotMatch(io.err, /--from/);
+  const io2 = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm()});
+  assert.strictEqual(await install({from: r.from}, io2, r.allow), 2);
+  assert.match(io2.err, /\(with --from <directory of tarballs> for tarballs on disk\)/);
+});
+
 test('install with no --pack reinstalls what the record lists, at this release\'s pins, and adds no pack', async () => {
   const r = release(); const h = home();
   const io = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm()});
@@ -1438,7 +1485,37 @@ test('install with no --pack on an unreleased home: refused with the full --from
   assert.match(io2.err, new RegExp(`this is an unreleased install \\(development only\\): reinstall it with \`${cmd(h, 'install --pack ci-failure-triage --from <release directory> --unreleased-pins <pins file>')}\`; nothing was installed`));
 });
 
-test('install with no --pack and no network: one line naming install --from, and why', async () => {
+// (on a release the same home is told the npm line, as upgrade tells it: a folder can't install a release)
+test('install with no --pack on an unreleased home, run by a released ch-local: the npm line, no --from', async () => {
+  const r = release(); const h = home();
+  const allow = {...r.allow, pins: {}, runtime: {...r.allow.runtime, lockfile: null}};
+  const io = fakeIo({env: {COUNTINGHOUSE_HOME: h, CH_LOCAL_DEV: '1'}, exec: npm()});
+  const f = pinsFile(r, {pins: r.pins, runtimeLockfile: r.lockfile});
+  assert.strictEqual(await install({pack: 'ci-failure-triage', from: r.from, unreleasedPins: f}, io, allow), 0, io.err);
+  const pins = {...r.allow.pins}; delete pins['@countinghouse/ch-local'];
+  const released = {...r.allow, pins};
+  assert.ok(require('../lib/pins').npmOnlyRelease(released), 'a release\'s shape');
+  const io2 = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm()});
+  assert.strictEqual(await install({}, io2, released), 2);
+  assert.match(io2.err, new RegExp(`^ch-local: this home was made by an unreleased build \\(development only\\): reinstall it with \`${cmd(h, 'install --pack ci-failure-triage')}\`; nothing was installed$`, 'm'));
+  assert.doesNotMatch(io2.err, /--from|--unreleased-pins/);
+  assert.deepStrictEqual([...io2.execs, ...io2.fetches], [], 'nothing run or fetched');
+});
+
+// (a release with no identity to install from npm with names no --from either: --from would be refused)
+test('no --from on a released ch-local with no release identity: said, with no --from offered', async () => {
+  const r = release(); const h = home();
+  const pins = {...r.allow.pins}; delete pins['@countinghouse/ch-local'];
+  const released = {...r.allow, pins, release: {version: '1.0.0'}, self: null};
+  assert.ok(require('../lib/pins').npmOnlyRelease(released), 'a release\'s shape');
+  const io = fakeIo({env: {COUNTINGHOUSE_HOME: h}});
+  assert.strictEqual(await install({pack: 'ci-failure-triage'}, io, released), 1);
+  assert.match(io.err, /^ch-local: this copy of ch-local carries no release identity \(every published release carries one\), so it can't install from npm; nothing was installed\. Reinstall ch-local from npm\.$/m);
+  assert.doesNotMatch(io.err, /--from/);
+  assert.deepStrictEqual([...io.execs, ...io.fetches], []);
+});
+
+test('install with no --pack and no network: one line, to try again once the registry can be reached (no --from)', async () => {
   const r = release(); const h = home();
   const io = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm()});
   assert.strictEqual(await run(r, io), 0, io.err);
@@ -1453,7 +1530,9 @@ test('install with no --pack and no network: one line naming install --from, and
     assert.strictEqual(await install({}, io2, {...ours(r), self: ALLOWLIST.self}), 1);
     const lines = io2.err.trim().split('\n').filter((l) => /npm registry|--from/.test(l));
     assert.strictEqual(lines.length, 1, io2.err);
-    assert.match(lines[0], new RegExp(`could not fetch this release from the npm registry \\(the packument of countinghouse could not be fetched \\(ENOTFOUND\\)\\); with no network, run \`${cmd(h, 'install --from <release directory>')}\`(?: \\(with COUNTINGHOUSE_HOME set to "[^"]+"\\))? with this release's tarballs \\(its packs', its runtime's and this machine's shim's\\); nothing was installed`));
+    // (no folder route: a released ch-local installs only from npm, which checks its own package by provenance)
+    assert.match(lines[0], new RegExp(`could not fetch this release from the npm registry \\(the packument of countinghouse could not be fetched \\(ENOTFOUND\\)\\); nothing was installed\\. Run \`${cmd(h, 'install')}\`(?: \\(with COUNTINGHOUSE_HOME set to "[^"]+"\\))? again once the registry can be reached\\.`));
+    assert.doesNotMatch(io2.err, /--from/, 'no --from route offered');
   } finally {
     nr.fetchRelease = real;
   }

@@ -2,8 +2,8 @@
 'use strict';
 // ch-local: the countinghouse packs' launcher.
 //
-//   ch-local install --pack <name> --from <dir>   the pack's pinned tarballs into <home>/app
-//   ch-local install [--from <dir>]               reinstalls what this home lists, at this
+//   ch-local install --pack <name>                the pack's pinned packages, from npm, into <home>/app
+//   ch-local install                              reinstalls what this home lists, at this
 //                                                 ch-local's own release: never adds a pack,
 //                                                 never moves to another release
 //   ch-local snippet <client>                     the client's config entry, on stdout alone
@@ -27,10 +27,11 @@ const {check, offerNode} = require('../lib/node-check');
 
 const CLIENT_LIST = 'claude-code|cursor|vscode|codex|claude-desktop';
 const USAGE = `usage: ch-local snippet <${CLIENT_LIST}>
-       ch-local install --pack <name> --from <directory of tarballs>
-       ch-local install [--from <directory of tarballs>]
+       ch-local install --pack <name>
+       ch-local install
                 reinstalls what this home lists, at this ch-local's own release:
                 it never adds a pack, and never moves to another release
+                (install --pack <name> --from <directory> --unreleased-pins <file>: a prepared development release, under CH_LOCAL_DEV=1)
        ch-local add-pack <name> --from <directory of tarballs>
        ch-local remove-pack <name>
        ch-local add-module <directory of your own module>

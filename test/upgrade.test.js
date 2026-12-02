@@ -7,6 +7,7 @@ const path = require('node:path');
 const {upgrade} = require('../lib/upgrade');
 const {latestVersions} = require('../lib/registry');
 const {fakeIo, tmp} = require('./fake-io');
+const {unhomed} = require('./unhomed');
 
 function setup(versions = {'@countinghouse/ch-local': '0.2.0', '@countinghouse/ch-step-redact': '0.1.0'}, {unreleased = false} = {}) {
   const home = tmp('ch-home-');
@@ -243,10 +244,22 @@ test('upgrade refuses over an unreleased install until a clean install from a re
     const io = fakeIo({env: {COUNTINGHOUSE_HOME: s.home}});
     assert.strictEqual(await upgrade({}, io), 1);
     assert.match(io.err, /unreleased install.*clean install from a release/);
+    // (the way out this ch-local takes: from npm on a release, no --from)
+    const npmOnly = require('../lib/pins').npmOnlyRelease(require('../lib/allowlist').ALLOWLIST);
+    assert.ok(io.err.includes(require('../lib/upgrade').unreleasedAdvice(require('../lib/home').layout({COUNTINGHOUSE_HOME: s.home}), npmOnly)), io.err);
     assert.deepStrictEqual(io.fetches, []);
   } finally {
     s.done();
   }
+});
+
+// A released ch-local installs only from npm, so an unreleased home's way out
+// is a clean install from npm; a folder only where a folder can install it
+test('an unreleased home is told to reinstall from npm on a release, from a folder otherwise', () => {
+  const {unreleasedAdvice} = require('../lib/upgrade');
+  const w = require('../lib/home').layout({COUNTINGHOUSE_HOME: tmp('ch-home-')});
+  assert.strictEqual(unhomed(unreleasedAdvice(w, true)), 'reinstall with `npx @countinghouse/ch-local install --pack <name>` first');
+  assert.strictEqual(unhomed(unreleasedAdvice(w, false)), 'reinstall with `npx @countinghouse/ch-local install --pack <name> --from <release directory>` first');
 });
 
 // install's notice (no question) that automatic upgrades are on by default: test/auto-default.test.js
