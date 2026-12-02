@@ -33,7 +33,7 @@ function validate(value, node, root, at = '$') {
   for (const k of Object.keys(node)) if (!JUDGING.has(k) && !DESCRIBING.has(k)) out.push(`${at}: the schema uses "${k}", which this check doesn't know`);
   if (node.$ref !== undefined) {
     const m = /^#\/definitions\/(.+)$/.exec(node.$ref);
-    if (m == null || root.definitions[m[1]] === undefined) return out.concat(`${at}: a $ref this check can't follow (${node.$ref})`);
+    if (m == null || !Object.prototype.hasOwnProperty.call(root.definitions, m[1])) return out.concat(`${at}: a $ref this check can't follow (${node.$ref})`);
     out.push(...validate(value, root.definitions[m[1]], root, at));
   }
   for (const s of node.allOf || []) out.push(...validate(value, s, root, at));
@@ -63,6 +63,26 @@ function validate(value, node, root, at = '$') {
   if (Array.isArray(value) && node.items !== undefined) value.forEach((v, i) => out.push(...validate(v, node.items, root, `${at}[${i}]`)));
   return out;
 }
+
+// Every subschema of the vendored schema, wherever it sits -- under definitions, properties, additionalProperties,
+// items, allOf, anyOf or not -- uses only keywords this check knows: so a newer schema with another keyword fails here,
+// even where server.json never reaches (an unknown keyword under "not" or a passing anyOf branch would otherwise go
+// unread) -> [problem]
+function unknownKeywords(node, at = '#') {
+  if (node === true || node === false || node == null || typeof node !== 'object') return [];
+  const out = [];
+  for (const k of Object.keys(node)) if (!JUDGING.has(k) && !DESCRIBING.has(k)) out.push(`${at}: "${k}"`);
+  for (const k of ['definitions', 'properties']) for (const [n, v] of Object.entries(node[k] || {})) out.push(...unknownKeywords(v, `${at}/${k}/${n}`));
+  for (const k of ['additionalProperties', 'items', 'not']) if (node[k] !== undefined) out.push(...unknownKeywords(node[k], `${at}/${k}`));
+  for (const k of ['allOf', 'anyOf']) (node[k] || []).forEach((v, i) => out.push(...unknownKeywords(v, `${at}/${k}/${i}`)));
+  return out;
+}
+
+test('every keyword anywhere in the vendored schema is one this check reads', () => {
+  assert.deepStrictEqual(unknownKeywords(schema()), []);
+  // (and the walk is real: one unknown keyword anywhere is named)
+  assert.deepStrictEqual(unknownKeywords({definitions: {A: {not: {const: 'x', uniqueItems: true}}}}), ['#/definitions/A/not: "uniqueItems"']);
+});
 
 test('the vendored schema is the one fetched once, and the registry\'s current version', () => {
   const bytes = fs.readFileSync(SCHEMA_FILE);
