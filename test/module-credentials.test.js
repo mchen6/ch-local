@@ -320,7 +320,7 @@ test('forStart: the endpoint a key was given for in the file; an old binding nar
   const declaredEp = {url: `${GH}/mcp/`, headers: {'X-MCP-Readonly': 'true'}, tools};
   const s = await mc.forStart(where, record(), {env: {PATH: '/bin'}, ghToken: async () => assert.fail('no gh binding')});
   assert.deepStrictEqual(s.file.modules[ACCESS], {[GH]: {[VAR]: {slot: 'COUNTINGHOUSE_CREDENTIAL_1', ...declaredEp}}});
-  assert.deepStrictEqual(s.narrowed, [{module: ACCESS, variable: VAR, origin: GH, endpoint: declaredEp}]);
+  assert.deepStrictEqual(s.narrowed, [{module: ACCESS, variable: VAR, stored: VAR, origin: GH, endpoint: declaredEp}]);
   // (bound already, for more tools than declared now: the store's endpoint goes in the file, and nothing is narrowed)
   const wide = ['actions_list', 'get_job_logs', 'list_commits'];
   bind(h, ACCESS, VAR, {...stored(GH, 'test-value-access'), endpoint: {...declaredEp, tools: wide}});
@@ -419,23 +419,137 @@ test('forStart: a declared endpoint the runtime would refuse is not narrowed to;
 test('stateOf: a header name in what changed is cleaned', () => {
   const {where} = homeOn020();
   const EP = {url: `${GH}/mcp/`, headers: {'X-A': '1'}, tools: ['a']};
-  const read = {problem: null, bindings: new Map([[ACCESS, new Map([['GITHUB_TOKEN', {origin: GH, source: 'stored', value: 'test-v2-value-1', endpoint: EP}]])]])};
-  const st = mc.stateOf(ACCESS, {variable: 'GITHUB_TOKEN', origin: GH, remote: 'github', endpoint: {...EP, headers: {'X-B\u001b[2Kforged': '1'}}}, read, null, where);
-  // (step 3: a header name no declaration may carry is refused before any comparison -- 'unreadable'; either way,
-  // cleaned)
-  assert.ok(['endpoint-changed', 'unreadable'].includes(st.state), st.state);
+  // (the forged name in the record the key was given for -- a declaration carrying one is refused before any
+  // comparison -- so the change said, "a header gone", is endpointChanges' own, cleaned)
+  const read = {problem: null, bindings: new Map([[ACCESS, new Map([['GITHUB_TOKEN', {origin: GH, source: 'stored', value: 'test-v2-value-1', endpoint: {...EP, headers: {'X-B\u001b[2Kforged': '1'}}}]])]])};
+  const st = mc.stateOf(ACCESS, {variable: 'GITHUB_TOKEN', origin: GH, remote: 'github', endpoint: EP}, read, null, where);
+  assert.strictEqual(st.state, 'endpoint-changed');
   assert.ok(!st.reason.includes('\u001b'), st.reason);
+  assert.match(st.reason, /forged/, 'the name said, cleaned');
 });
 
 // step 3: every key is given for named tools -- the start's file never holds a bare slot. A module whose remote names
 // no tools (which the runtime refuses to load) gets no slot; a key from a version 1 store, or read from an earlier
 // name, is given for the tools declared now, as a start finds them (recorded once it is added again)
-test('forStart (step 3): never a bare slot; a remote naming no tools gets no key; an old key is given for the tools declared now', async () => {
+test('forStart (step 3): never a bare slot; a remote naming no tools gets no key, said, and is never narrowed', async () => {
   const {h, where, record} = home();
   storeModule(h, ACCESS, '1.0.0', {countinghouse: {role: 'part', remotes: [{name: 'r', url: `${GH}/mcp/`, credential: VAR}]}});
   bind(h, ACCESS, VAR, stored(GH, 'test-value-access'));
   const s = await mc.forStart(where, record(), {env: {PATH: '/bin'}, ghToken: async () => assert.fail('no gh binding')});
   assert.strictEqual(s.file.modules[ACCESS], undefined, 'no slot for a remote naming no tools');
-  assert.notStrictEqual(s.states.get(ACCESS).state, 'ok');
+  assert.strictEqual(s.states.get(ACCESS).state, 'unreadable');
+  assert.match(s.states.get(ACCESS).reason, /names no tools/);
+  assert.deepStrictEqual(s.narrowed, []);
   for (const m of Object.values(s.file.modules)) for (const vars of Object.values(m)) for (const b of Object.values(vars)) assert.strictEqual(typeof b, 'object');
+});
+
+// (the Reviewer, landing order) ch-local's step 3 lands before the runtime's, which refuses a bare slot anywhere in
+// the start's file (the whole start then exits): every key a start gives -- one from a version 1 store, and one read
+// from an earlier name (a version 2 store) -- is bound to the endpoint and tools declared now, never a bare slot
+test('forStart (step 3): a key from a version 1 store, and one carried from an earlier name, are given for the declared tools, never a bare slot', async () => {
+  const fs = require('node:fs');
+  const declared = {url: `${GH}/mcp/`, headers: {}, tools: TOOLS};
+  const given = (s) => {
+    const b = s.file.modules[ACCESS] && s.file.modules[ACCESS][GH] && s.file.modules[ACCESS][GH].GITHUB_TOKEN;
+    assert.ok(b != null && typeof b === 'object', `a binding, not a bare slot: ${JSON.stringify(s.file.modules)}`);
+    assert.deepStrictEqual({url: b.url, headers: b.headers, tools: b.tools}, declared);
+    assert.match(b.slot, /^COUNTINGHOUSE_CREDENTIAL_\d+$/);
+    for (const m of Object.values(s.file.modules)) for (const vars of Object.values(m)) for (const v of Object.values(vars)) assert.strictEqual(typeof v, 'object', 'no bare slot anywhere');
+  };
+  // (a version 1 store)
+  {
+    const {h, where, record} = homeOn020();
+    const {dir, file} = store.paths(h);
+    fs.mkdirSync(dir, {recursive: true, mode: 0o700});
+    fs.writeFileSync(file, JSON.stringify({v: 1, values: {[VAR]: {value: 'test_v1_value_2', module: ACCESS}}}), {mode: 0o600});
+    given(await mc.forStart(where, record(), {env: {PATH: '/bin'}, ghToken: async () => assert.fail('no gh binding')}));
+  }
+  // (a version 2 store, the key under its earlier name: carried)
+  {
+    const {h, where, record} = homeOn020();
+    bind(h, ACCESS, VAR, stored(GH, 'test-v2-value-2'));
+    assert.strictEqual(mc.bindings(where, record()).carried.length, 1, 'carried');
+    given(await mc.forStart(where, record(), {env: {PATH: '/bin'}, ghToken: async () => assert.fail('no gh binding')}));
+  }
+});
+
+// (the Reviewer's record-once ruling) a key from a version 1 store, and one carried from an earlier name, are narrowed
+// once, at their first start, to what the installed version declares then, recorded by the name each is stored under,
+// beside a keys file the start never rewrites; a later version declaring more meets tools-changed, as any key does
+test('record-once (step 3): a version 1 key and a carried one are narrowed once; the keys file untouched; a later wider version is refused', async () => {
+  const {fakeIo} = require('./fake-io');
+  const opts = {env: {PATH: '/bin'}, ghToken: async () => assert.fail('no gh binding')};
+  const wider = (h) => {
+    storeModule(h, ACCESS, '0.3.0', {countinghouse: {role: 'part', remotes: [remote(`${GH}/mcp/`, 'GITHUB_TOKEN', [...TOOLS, 'delete_repo'])]}});
+    writeHome(h, {p: {[ACCESS]: '0.3.0'}});
+  };
+  for (const kind of ['version 1', 'carried']) {
+    const {h, where, record} = homeOn020();
+    const {dir, file} = store.paths(h);
+    if (kind === 'version 1') {
+      fs.mkdirSync(dir, {recursive: true, mode: 0o700});
+      fs.writeFileSync(file, JSON.stringify({v: 1, values: {[VAR]: {value: 'test_v1_value_3', module: ACCESS}}}), {mode: 0o600});
+    } else {
+      bind(h, ACCESS, VAR, stored(GH, 'test-v2-value-3'));
+    }
+    const keys = fs.readFileSync(file);
+    // (the first start: narrowed, and recorded by the name the key is stored under)
+    const first = await mc.forStart(where, record(), opts);
+    assert.deepStrictEqual(first.narrowed.map((n) => [n.variable, n.stored]), [['GITHUB_TOKEN', VAR]], kind);
+    assert.strictEqual(await mc.recordNarrowed(where, fakeIo({env: {COUNTINGHOUSE_HOME: h}}), first.narrowed[0]), true, kind);
+    assert.ok(fs.readFileSync(file).equals(keys), `${kind}: the keys file is never rewritten by a start`);
+    const ends = JSON.parse(fs.readFileSync(path.join(dir, 'endpoints.json'), 'utf8'));
+    assert.deepStrictEqual(Object.keys(ends.modules[ACCESS]), [VAR], `${kind}: recorded by the stored name`);
+    // (the next start: the recorded endpoint, narrowed no more)
+    const next = await mc.forStart(where, record(), opts);
+    assert.deepStrictEqual(next.narrowed, [], `${kind}: once`);
+    assert.deepStrictEqual(next.file.modules[ACCESS][GH].GITHUB_TOKEN.tools, TOOLS);
+    // (a later version declaring more: no key, said)
+    wider(h);
+    const after = await mc.forStart(where, record(), opts);
+    assert.strictEqual(after.file.modules[ACCESS], undefined, `${kind}: no key for the wider version`);
+    assert.strictEqual(after.states.get(ACCESS).state, 'tools-changed', kind);
+    assert.match(after.states.get(ACCESS).reason, /delete_repo/);
+    assert.deepStrictEqual(after.narrowed, [], `${kind}: never narrowed afresh`);
+  }
+});
+
+// (record-once) credentials add on a version 1 store migrates the keys file, renaming another module's GitHub key to
+// the name it declares: that key's record is kept under its name now too, so it is never narrowed afresh
+test('record-once (step 3): a version 1 store migrated by another key\'s add keeps each other key\'s record', async () => {
+  const {fakeIo} = require('./fake-io');
+  const {h, where, record} = homeOn020();
+  const {dir, file} = store.paths(h);
+  fs.mkdirSync(dir, {recursive: true, mode: 0o700});
+  fs.writeFileSync(file, JSON.stringify({v: 1, values: {[VAR]: {value: 'test_v1_value_4', module: ACCESS}}}), {mode: 0o600});
+  const opts = {env: {PATH: '/bin'}, ghToken: async () => assert.fail('no gh binding')};
+  const first = await mc.forStart(where, record(), opts);
+  assert.strictEqual(await mc.recordNarrowed(where, fakeIo({env: {COUNTINGHOUSE_HOME: h}}), first.narrowed[0]), true);
+  // (another module's key added: the file is written as version 2, ACCESS's key now under GITHUB_TOKEN)
+  storeModule(h, OTHER, '1.0.0', {countinghouse: {role: 'part', remotes: [remote(`${OTHER_ORIGIN}/mcp/`, 'OTHER_TOKEN')]}});
+  writeHome(h, {p: {[ACCESS]: '0.2.0', [OTHER]: '1.0.0'}});
+  const migrate = (read) => { const names = new Map(); const out = mc.migrateV1(read, mc.declarations(where, record()), names); read.renamed = names; return out; };
+  store.bind(h, OTHER, 'OTHER_TOKEN', {origin: OTHER_ORIGIN, source: 'stored', value: 'test-other-value', endpoint: {url: `${OTHER_ORIGIN}/mcp/`, headers: {}, tools: TOOLS}},
+    {held: require('./store-helpers').FIXTURE_HELD, migrate});
+  const read = store.readStore(h);
+  assert.strictEqual(read.version, 2);
+  assert.deepStrictEqual(read.modules.get(ACCESS).get('GITHUB_TOKEN').endpoint, {url: `${GH}/mcp/`, headers: {}, tools: TOOLS}, 'its record, under its name now');
+  assert.deepStrictEqual((await mc.forStart(where, record(), opts)).narrowed.map((n) => n.module), [], 'nothing narrowed afresh');
+});
+
+// (the medium on step 3) a version installed in place while a start runs: one whose remote names no tools, or declares
+// more than the start gave, is no longer the start's slot
+test('slotMatches (step 3): a version installed in place that names no tools, or declares more, is changed', async () => {
+  const opts = {env: {}, ghToken: async () => ({why: 'x'})};
+  for (const tools of [undefined, [...TOOLS, 'delete_repo']]) {
+    const {h, where, record} = homeOn020();
+    bind(h, ACCESS, 'GITHUB_TOKEN', {...stored(GH, 'test-v2-value-5'), endpoint: {url: `${GH}/mcp/`, headers: {}, tools: TOOLS}});
+    const s = await mc.forStart(where, record(), opts);
+    const id = s.identities.get(ACCESS);
+    assert.deepStrictEqual(mc.slotMatches(where, record(), ACCESS, id), {ok: true});
+    const r = {name: 'r', url: `${GH}/mcp/`, credential: 'GITHUB_TOKEN'};
+    if (tools !== undefined) r.tools = tools;
+    storeModule(h, ACCESS, '0.2.0', {countinghouse: {role: 'part', remotes: [r]}});
+    assert.deepStrictEqual(mc.slotMatches(where, record(), ACCESS, id), {ok: false, why: 'changed'}, JSON.stringify(tools));
+  }
 });

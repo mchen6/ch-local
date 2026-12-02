@@ -737,6 +737,13 @@ const holdsToTheVectors = (requests) => {
     assert.ok(SENT_TYPES.has(m.type), `a message of a type the vectors define: ${JSON.stringify(m)}`);
     if (m.type === 'set') assert.strictEqual(setProblem(m), null, JSON.stringify(m));
     else assert.strictEqual(moduleMessageProblem(m), null, JSON.stringify(m));
+    // (stricter than the vectors, which a runtime from before step 3 still takes: what ch-local itself sends is never a
+    // bare slot, nor a binding with no tool list -- the next runtime refuses either)
+    if (m.credentials !== undefined) {
+      for (const e of Object.values(m.credentials)) for (const v of Object.values(e)) for (const b of Object.values(v)) {
+        assert.ok(b != null && typeof b === 'object' && Array.isArray(b.tools) && b.tools.length > 0, `a binding naming its tools: ${JSON.stringify(m)}`);
+      }
+    }
     if (m.type === 'unload') {
       assert.ok(UNLOAD_SHAPES.has(keysOf(m)), `an unload shaped as a vector: ${JSON.stringify(m)}`);
       if ('reason' in m) assert.ok(m.reason === 'off' || (m.reason === 'calls' && typeof m.because === 'string'), JSON.stringify(m));

@@ -1171,3 +1171,34 @@ test('a plain key added again replaces an unusable secret while records remain; 
   store.bind(bare, ACCESS, VAR, {origin: ORIGIN, source: 'stored', value: made()}, {held});
   assert.deepStrictEqual(fs.readdirSync(path.join(bare, 'credentials')), ['credentials.json']);
 });
+
+// (the medium on step 3) a module whose remote names no tools gets no key, and `credentials add` refuses it: nothing
+// offers to add one for it -- install's end and `credentials list` say why instead
+test('a module whose remote names no tools: install\'s end and list say why, never the add that refuses it', async () => {
+  const {askMissing} = require('../lib/credentials-command');
+  const noTools = (h) => {
+    const r = remote();
+    delete r.tools;
+    require('./store-helpers').storeModule(h, ACCESS, '1.0.0', {countinghouse: {role: 'part', remotes: [r]}});
+  };
+  // (not at a terminal: the line says why)
+  const h = home();
+  noTools(h);
+  const f = io(h, {terminal: false});
+  await askMissing(f, [ACCESS]);
+  assert.match(f.out + f.err, /ch-access-github names no tools on its remote: it is not loaded/);
+  assert.doesNotMatch(f.out + f.err, /credentials add/);
+  // (at a terminal: no key asked for, and no "until it has one")
+  const h2 = home();
+  noTools(h2);
+  let asked = 0;
+  const t = io(h2, {typed: made()});
+  t.readHidden = async () => { asked += 1; return made(); };
+  await askMissing(t, [ACCESS]);
+  assert.strictEqual(asked, 0, 'no key asked for');
+  assert.doesNotMatch(t.out + t.err, /until it has one|credentials add/);
+  // (list: the reason where the add command was)
+  const l = io(h);
+  assert.strictEqual(await credentials({action: 'list'}, l), 0);
+  assert.match(l.out, /^ch-access-github {2}COUNTINGHOUSE_GITHUB_TOKEN {2}https:\/\/api\.githubcopilot\.com {2}none stored {2}\(names no tools on its remote: it is not loaded\)$/m);
+});
