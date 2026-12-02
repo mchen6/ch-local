@@ -710,10 +710,10 @@ function moduleMessageProblem(m) {
   if (m.credentials !== undefined) {
     if (!isObj(m.credentials)) return 'credentials';
     for (const [n, e] of Object.entries(m.credentials)) {
-      // (a binding: its slot, or {slot, url, headers, tools} naming one)
+      // (a binding: exactly {slot, url, headers, tools}, with a tool list -- never a bare slot nor no list: step 3)
       const shaped = (b) => isObj(b) && JSON.stringify(Object.keys(b).sort()) === '["headers","slot","tools","url"]' && typeof b.url === 'string'
-        && isObj(b.headers) && (b.tools === null || (Array.isArray(b.tools) && b.tools.length > 0));
-      const slotOf = (b) => (typeof b === 'string' ? b : (shaped(b) && typeof b.slot === 'string' ? b.slot : ''));
+        && isObj(b.headers) && Array.isArray(b.tools) && b.tools.length > 0;
+      const slotOf = (b) => (shaped(b) && typeof b.slot === 'string' ? b.slot : '');
       if (!(n in m.dirs) || !isObj(e) || !Object.values(e).every((v) => isObj(v) && Object.values(v).every((b) => new RegExp(MODULE_V.slotPattern).test(slotOf(b))))) return 'credentials';
     }
   }
@@ -737,13 +737,6 @@ const holdsToTheVectors = (requests) => {
     assert.ok(SENT_TYPES.has(m.type), `a message of a type the vectors define: ${JSON.stringify(m)}`);
     if (m.type === 'set') assert.strictEqual(setProblem(m), null, JSON.stringify(m));
     else assert.strictEqual(moduleMessageProblem(m), null, JSON.stringify(m));
-    // (stricter than the vectors, which a runtime from before step 3 still takes: what ch-local itself sends is never a
-    // bare slot, nor a binding with no tool list -- the next runtime refuses either)
-    if (m.credentials !== undefined) {
-      for (const e of Object.values(m.credentials)) for (const v of Object.values(e)) for (const b of Object.values(v)) {
-        assert.ok(b != null && typeof b === 'object' && Array.isArray(b.tools) && b.tools.length > 0, `a binding naming its tools: ${JSON.stringify(m)}`);
-      }
-    }
     if (m.type === 'unload') {
       assert.ok(UNLOAD_SHAPES.has(keysOf(m)), `an unload shaped as a vector: ${JSON.stringify(m)}`);
       if ('reason' in m) assert.ok(m.reason === 'off' || (m.reason === 'calls' && typeof m.because === 'string'), JSON.stringify(m));
