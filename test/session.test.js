@@ -212,6 +212,11 @@ const runIt = (cmd, args, env) => new Promise((resolve) => {
   const t = setTimeout(() => child.kill('SIGKILL'), 60000);
   child.on('close', (code) => { clearTimeout(t); resolve({pid: child.pid, code, out, err}); });
 });
+// `ch-local session <args>` run as the home's own launcher runs it, handed the session, as each platform hands it over:
+// POSIX by execve (the pid kept), Windows by a spawned child (its parent's pid, this process's) -> [command, args, env]
+const asHanded = (args) => (process.platform === 'win32'
+  ? [process.execPath, [path.join(ROOT, 'bin', 'ch-local.js'), ...args], {CH_LOCAL_HANDED_TO_HOME: `spawn:${process.pid}`}]
+  : [process.execPath, ['-e', `process.env.CH_LOCAL_HANDED_TO_HOME = 'exec:' + process.pid; process.execve(process.execPath, [process.execPath, ...${JSON.stringify([path.join(ROOT, 'bin', 'ch-local.js'), ...args])}], process.env);`], {}]);
 const envWith = (extra) => {
   const e = {...process.env, ...extra};
   delete e.NODE_OPTIONS;
@@ -220,6 +225,8 @@ const envWith = (extra) => {
 
 test('POSIX: the shim replaces the launcher\'s process (no Node left beside it), with --home, and its stdio as the client gave it', {skip: NO_PROBE}, async() => {
   const h = home();
+  // (the home's launcher, as an install leaves it: this checkout's -- a session started from the checkout hands over to it)
+  fs.writeFileSync(path.join(h, 'bin', 'ch-local.js'), `require(${JSON.stringify(path.join(ROOT, 'bin', 'ch-local.js'))}).run();\n`, {mode: 0o600});
   const r = await runIt(process.execPath, [path.join(ROOT, 'bin', 'ch-local.js'), 'session', '--home', h], envWith({}));
   assert.strictEqual(r.code, 0, r.err);
   assert.match(r.out, new RegExp(`^SHIM pid=${r.pid} args=--home ${h.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'), 'the same pid: the process was replaced');
@@ -384,7 +391,9 @@ test('a home another user could change (0775 under umask 0002): refused, exit 2,
   assert.match(c.refuse, new RegExp(`${h.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}: it is group- or world-writable \\(mode 0775\\), so another user could change what runs from it; it may already have been changed: move it aside \\(\`mv "${h.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}" "${h.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.suspect"\`\\) and install again$`));
   // and the entry itself: refused, exit 2, nothing started (no shim, no
   // runtime of the session's own)
-  const r = await runIt(process.execPath, [path.join(ROOT, 'bin', 'ch-local.js'), 'session', '--home', h], envWith({}));
+  // (as the home's own launcher runs it: handed the session, so it doesn't hand over)
+  const [cmd, args, env] = asHanded(['session', '--home', h]);
+  const r = await runIt(cmd, args, envWith(env));
   assert.strictEqual(r.code, 2, r.err);
   assert.ok(!/^SHIM /m.test(r.out), r.out);
   assert.match(r.err, /so another user could change what runs from it; it may already have been changed: move it aside \(`mv "[^"]+" "[^"]+\.suspect"`\) and install again; nothing was started/);
@@ -478,7 +487,9 @@ test('a home under a folder another user could write in is refused; a sticky one
   assert.ok(q != null && q.fix === null, JSON.stringify(q));
   fs.chmodSync(odd, 0o700);
   // and the session refuses it, exit 2, nothing started
-  const r = await runIt(process.execPath, [path.join(ROOT, 'bin', 'ch-local.js'), 'session', '--home', open.h], envWith({}));
+  // (as the home's own launcher runs it: handed the session, so it doesn't hand over)
+  const [cmd, args, env] = asHanded(['session', '--home', open.h]);
+  const r = await runIt(cmd, args, envWith(env));
   assert.strictEqual(r.code, 2, r.err);
   assert.match(r.err, /group or others can write in it \(mode 777\); another user could move the home away/);
   assert.match(r.err, /nothing was started/);
