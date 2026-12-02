@@ -1488,15 +1488,19 @@ test('start gives the runtime the setting extraCaCerts as its private copy, neve
   const now = fs.existsSync(where.settings) ? JSON.parse(fs.readFileSync(where.settings, 'utf8')) : {version: 1, values: {}};
   fs.writeFileSync(where.settings, JSON.stringify({...now, values: {...(now.values || {}), extraCaCerts: pem}}));
   const f = io(home, {env: {GITHUB_TOKEN: 'secret', NODE_EXTRA_CA_CERTS: '/client/ca.pem'}});
+  let there = null;
+  f.duringRun = () => { there = fs.readFileSync(f.spawned[0].env.NODE_EXTRA_CA_CERTS, 'utf8'); };
   assert.strictEqual(await start({passThrough: []}, f), 0, f.err);
-  const copy = path.join(where.run, 'extra-ca.pem');
-  assert.strictEqual(f.spawned[0].env.NODE_EXTRA_CA_CERTS, copy);
-  assert.strictEqual(fs.readFileSync(copy, 'utf8'), require('node:tls').rootCertificates[0].trim() + '\n');
-  fs.rmSync(copy);
-  fs.mkdirSync(copy);
-  fs.writeFileSync(path.join(copy, 'x'), '');
+  // (its own copy, in this start's run folder, gone with it)
+  const copy = f.spawned[0].env.NODE_EXTRA_CA_CERTS;
+  assert.match(path.relative(where.run, copy), /^box-1-4242-[0-9a-f]{8}[\\/]extra-ca\.pem$/);
+  assert.strictEqual(there, require('node:tls').rootCertificates[0].trim() + '\n');
+  assert.ok(!fs.existsSync(copy));
+  const pw = require('../lib/private-write');
+  const was = pw.writePrivate;
+  pw.writePrivate = (dir, name, ...rest) => { if (name === 'extra-ca.pem') { const e = new Error('no'); e.code = 'EACCES'; throw e; } return was(dir, name, ...rest); };
   const g = io(home);
-  assert.strictEqual(await start({passThrough: []}, g), 1);
+  try { assert.strictEqual(await start({passThrough: []}, g), 1); } finally { pw.writePrivate = was; }
   assert.match(g.err, /extra certificate authorities \(the setting extraCaCerts\) can't be given to the runtime or npm: their private copy .*extra-ca\.pem can't be written/);
   assert.strictEqual(g.spawned.length, 0, 'no runtime started without the trust the setting asks for');
 });
@@ -1518,4 +1522,39 @@ test('start narrows an old key to the tools its module declares, once: recorded 
   const g = io(home);
   assert.strictEqual(await start({passThrough: []}, g), 0, g.err);
   assert.strictEqual(narrowed().length, 1);
+});
+
+// the sweep after a kill: an npm call's copy of extra certificate authorities whose process died on this host is removed;
+// a live one's, another host's, and anything of that name that is not a regular file stay
+test('start sweeps this host\'s dead npm calls\' extra-ca copies and dead starts\' folders whose runtime is gone, and nothing else', {skip: process.platform === 'win32' && 'symlinks'}, async () => {
+  const home = installedHome();
+  const run = path.join(home, 'run');
+  fs.mkdirSync(run, {recursive: true, mode: 0o700});
+  const dead = path.join(run, 'extra-ca-box-1-999-aaaaaaaa.pem');
+  const live = path.join(run, 'extra-ca-box-1-7-bbbbbbbb.pem');
+  const other = path.join(run, 'extra-ca-other-999-cccccccc.pem');
+  const folder = path.join(run, 'extra-ca-box-1-998-dddddddd.pem');
+  const link = path.join(run, 'extra-ca-box-1-997-eeeeeeee.pem');
+  const odd = path.join(run, 'extra-ca-box-1-999.pem');
+  for (const p of [dead, live, other, odd]) fs.writeFileSync(p, 'x');
+  // (a dead start's run folder whose runtime still runs is kept, with its copy; one whose runtime is gone is removed)
+  const outlived = path.join(run, 'box-1-996-ffffffff');
+  const gone = path.join(run, 'box-1-995-abababab');
+  for (const [d, childPid] of [[outlived, 7], [gone, 994]]) {
+    fs.mkdirSync(d);
+    fs.writeFileSync(path.join(d, 'run.json'), JSON.stringify({pid: 999, childPid}));
+    fs.writeFileSync(path.join(d, 'extra-ca.pem'), 'x');
+  }
+  fs.mkdirSync(folder);
+  const target = path.join(tmp('ch-sweep-target-'), 't');
+  fs.writeFileSync(target, 'keep');
+  fs.symlinkSync(target, link);
+  const f = io(home);
+  assert.strictEqual(await start({passThrough: []}, f), 0, f.err);
+  assert.ok(!fs.existsSync(dead), 'a dead call\'s removed');
+  assert.ok(fs.existsSync(path.join(outlived, 'extra-ca.pem')), 'a runtime that outlived its start keeps its copy');
+  assert.ok(!fs.existsSync(gone), 'a dead start whose runtime is gone: removed');
+  for (const p of [live, other, folder, odd]) assert.ok(fs.existsSync(p), p);
+  assert.ok(fs.lstatSync(link).isSymbolicLink(), 'a link kept');
+  assert.strictEqual(fs.readFileSync(target, 'utf8'), 'keep');
 });

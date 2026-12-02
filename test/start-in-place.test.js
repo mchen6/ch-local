@@ -108,8 +108,10 @@ async function running({answer = () => ({ok: true}), timeoutMs, passThrough = []
   let end = null;
   let listener = null;
   let spawnedArgs = null;
-  f.spawn = (c, args) => {
+  let spawnedEnv = null;
+  f.spawn = (c, args, o = {}) => {
     spawnedArgs = args;
+    spawnedEnv = o.env;
     if (duringSpawn != null) duringSpawn(home);
     return {
       kill: () => {},
@@ -133,7 +135,7 @@ async function running({answer = () => ({ok: true}), timeoutMs, passThrough = []
   await until(() => end != null);
   const runDir = () => path.join(home, 'run', fs.readdirSync(path.join(home, 'run'))[0]);
   runs.push(requests);
-  return {home, r, f, requests, cmd, done, args: () => spawnedArgs, end: () => end(0), runDir, ask: (m) => listener(m),
+  return {home, r, f, requests, cmd, done, args: () => spawnedArgs, env: () => spawnedEnv, end: () => end(0), runDir, ask: (m) => listener(m),
     history: () => (fs.existsSync(path.join(home, 'history.jsonl')) ? fs.readFileSync(path.join(home, 'history.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [])};
 }
 
@@ -490,6 +492,44 @@ test('A5: in shared mode a setting the runtime could not take in place is told, 
     s.end();
     await s.done;
   }
+});
+
+// The runtime's trust is a copy of its own, in its start's run folder: an npm call while it runs (a packs add) gets
+// another, so a change of the setting meanwhile never reaches the runtime, nor a child it spawns later (Node reads
+// NODE_EXTRA_CA_CERTS at its first TLS use), until it starts again
+test('extraCaCerts changed while start runs: the runtime\'s copy is unchanged across a packs add, kept when set to none or system, and a child spawned after still has its trust', {skip: process.platform === 'win32' && 'the file\'s POSIX owner and mode'}, async () => {
+  const {setSetting} = require('../lib/settings');
+  const {layout} = require('../lib/home');
+  const tlsReal = require('node:tls');
+  const dir = fs.realpathSync.native(tmp('ch-inplace-ca3-'));
+  const first = path.join(dir, 'first.pem');
+  const second = path.join(dir, 'second.pem');
+  fs.writeFileSync(first, tlsReal.rootCertificates[0] + '\n', {mode: 0o600});
+  fs.writeFileSync(second, tlsReal.rootCertificates[1] + '\n', {mode: 0o600});
+  const s = await running({beforeStart: (home) => setSetting(layout({COUNTINGHOUSE_HOME: home}), 'extraCaCerts', first, {by: 'cli', mayLoosen: true})});
+  try {
+    const where = layout({COUNTINGHOUSE_HOME: s.home});
+    const copy = s.env().NODE_EXTRA_CA_CERTS;
+    assert.strictEqual(path.dirname(copy), s.runDir(), 'in this start\'s own run folder');
+    const bytes = fs.readFileSync(copy);
+    setSetting(where, 'extraCaCerts', second, {by: 'cli', mayLoosen: true});
+    assert.strictEqual(await addPack({pack: 'other', from: s.r.from}, s.cmd(), s.r.allow), 0);
+    assert.deepStrictEqual(fs.readFileSync(copy), bytes, 'unchanged across a packs add');
+    for (const v of ['none', 'system']) {
+      setSetting(where, 'extraCaCerts', v, {by: 'cli', mayLoosen: true});
+      await require('../lib/npm').npm(Object.assign(s.cmd(), {node: process.execPath}), ['--version'], s.home);
+      assert.deepStrictEqual(fs.readFileSync(copy), bytes, `kept when set to ${v}`);
+    }
+    assert.deepStrictEqual(fs.readdirSync(where.run).filter((n) => /^extra-ca/.test(n)), [], 'no npm call\'s copy left');
+    // (a child spawned now, as the runtime would, with the environment it was given)
+    const got = require('node:child_process').execFileSync(process.execPath, ['-e', 'process.stdout.write(JSON.stringify(require("node:tls").getCACertificates("extra")))'], {env: {PATH: process.env.PATH, NODE_EXTRA_CA_CERTS: copy}});
+    const fp = (pem) => new (require('node:crypto').X509Certificate)(pem).fingerprint256;
+    assert.deepStrictEqual(JSON.parse(got).map(fp), [fp(tlsReal.rootCertificates[0])], 'the first file\'s certificate, not the second\'s');
+  } finally {
+    s.end();
+    await s.done;
+  }
+  assert.ok(!fs.existsSync(path.dirname(s.env().NODE_EXTRA_CA_CERTS)), 'gone with its start');
 });
 
 // business's condition on #147: a loosening is never told with the restart

@@ -167,23 +167,23 @@ test('the setting\'s file: in-process from the default store plus its certificat
   const got = ca().applyAtStart(where, {env: {}, platform: process.platform, tls, canExecve: true});
   assert.deepStrictEqual([got.value, got.problem, got.inProcess], [file, null, 'applied']);
   assert.deepStrictEqual(tls.set, ['BUNDLED', PEM.trim(), PEM2.trim()]);
-  const child = ca().childEnv(where, {platform: process.platform, tls});
   const copy = path.join(where.run, 'extra-ca.pem');
+  const child = ca().childEnv(where, {copy, platform: process.platform, tls});
   assert.deepStrictEqual(child, {NODE_EXTRA_CA_CERTS: copy});
   assert.strictEqual(fs.readFileSync(copy, 'utf8'), PEM.trim() + '\n' + PEM2.trim() + '\n');
   assert.strictEqual(fs.statSync(copy).mode & 0o777, 0o600);
   // (a home that never started has no run folder yet: made, and the copy given -- the Fable high on #260, M3)
   fs.rmSync(where.run, {recursive: true, force: true});
-  assert.deepStrictEqual(ca().childEnv(where, {platform: process.platform, tls}), {NODE_EXTRA_CA_CERTS: copy});
+  assert.deepStrictEqual(ca().childEnv(where, {copy, platform: process.platform, tls}), {NODE_EXTRA_CA_CERTS: copy});
   // (a copy that can't be written: refused, never a child started without the trust the setting asks for)
   fs.rmSync(copy);
   fs.mkdirSync(copy);
   fs.writeFileSync(path.join(copy, 'x'), '');
-  assert.throws(() => ca().childEnv(where, {platform: process.platform, tls}), (e) => e.code === 'EXTRA_CA_COPY' && e.message.includes(copy));
+  assert.throws(() => ca().childEnv(where, {copy, platform: process.platform, tls}), (e) => e.code === 'EXTRA_CA_COPY' && e.message.includes(copy));
   fs.rmSync(copy, {recursive: true});
   // (the setting reset: the next child gets nothing, and the copy is gone -- decided at each spawn, from this home: I3)
   setTo(where, null);
-  assert.deepStrictEqual(ca().childEnv(where, {platform: process.platform, tls}), {});
+  assert.deepStrictEqual(ca().childEnv(where, {copy: path.join(where.run, 'extra-ca.pem'), platform: process.platform, tls}), {});
   assert.ok(!fs.existsSync(copy));
 });
 
@@ -192,7 +192,7 @@ test('a file another user could change, one that is not certificates, or one swa
   const file = pemFile(home);
   setTo(where, file);
   fs.chmodSync(file, 0o666);
-  assert.deepStrictEqual([ca().stateOf(where, {tls: fakeTls()}).problem, ca().childEnv(where, {tls: fakeTls()})], ['another user could change it', {}]);
+  assert.deepStrictEqual([ca().stateOf(where, {tls: fakeTls()}).problem, ca().childEnv(where, {copy: path.join(where.run, 'extra-ca.pem'), tls: fakeTls()})], ['another user could change it', {}]);
   // (group write on the file itself is refused even for the user's own group: every macOS user shares staff -- the
   // Fable high on #260, M2)
   fs.chmodSync(file, 0o664);
@@ -232,13 +232,13 @@ test('system: the OS store in-process and for children (NODE_USE_SYSTEM_CA, neve
   const tls = fakeTls();
   const got = ca().applyAtStart(where, {env: {}, tls, canExecve: true});
   assert.deepStrictEqual([got.value, got.problem, got.inProcess, tls.set], ['system', null, 'applied', ['BUNDLED', 'SYSTEM']]);
-  assert.deepStrictEqual(ca().childEnv(where, {tls}), {NODE_USE_SYSTEM_CA: '1'});
+  assert.deepStrictEqual(ca().childEnv(where, {copy: path.join(where.run, 'extra-ca.pem'), tls}), {NODE_USE_SYSTEM_CA: '1'});
   const old = fakeTls({available: false});
   const o = ca().applyAtStart(where, {env: {}, tls: old, canExecve: true});
   assert.deepStrictEqual([o.problem, o.by, old.set], ['needs a newer Node', 'node', null]);
-  assert.deepStrictEqual(ca().childEnv(where, {tls: old}), {});
+  assert.deepStrictEqual(ca().childEnv(where, {copy: path.join(where.run, 'extra-ca.pem'), tls: old}), {});
   // (a child Node that isn't this one: not assumed to have it)
-  assert.deepStrictEqual(ca().childEnv(where, {tls, nodeIsSelf: false}), {});
+  assert.deepStrictEqual(ca().childEnv(where, {copy: path.join(where.run, 'extra-ca.pem'), tls, nodeIsSelf: false}), {});
 });
 
 test('the operator\'s ceiling forbids it: a set refused, and a start and a child use none', () => {
@@ -250,7 +250,7 @@ test('the operator\'s ceiling forbids it: a set refused, and a start and a child
   const tls = fakeTls();
   const got = ca().applyAtStart(where, {env: {}, tls, ceiling, canExecve: true});
   assert.deepStrictEqual([got.problem, tls.set], ['the operator\'s ceiling forbids it', null]);
-  assert.deepStrictEqual(ca().childEnv(where, {tls, ceiling}), {});
+  assert.deepStrictEqual(ca().childEnv(where, {copy: path.join(where.run, 'extra-ca.pem'), tls, ceiling}), {});
 });
 
 test('the client\'s variables never ride an allowlist: the runtime\'s and the daemon\'s', () => {
@@ -477,8 +477,8 @@ test('system needs Node 22.19 or 24.6: on 24.5 it is used nowhere, and status na
   const tls = fakeTls();
   const on245 = ca().applyAtStart(where, {env: {}, tls, canExecve: true, version: 'v24.5.0'});
   assert.deepStrictEqual([on245.problem, tls.set], ['needs a newer Node', null]);
-  assert.deepStrictEqual(ca().childEnv(where, {tls, version: 'v24.5.0'}), {});
-  assert.deepStrictEqual(ca().childEnv(where, {tls, version: 'v24.6.0'}), {NODE_USE_SYSTEM_CA: '1'});
+  assert.deepStrictEqual(ca().childEnv(where, {copy: path.join(where.run, 'extra-ca.pem'), tls, version: 'v24.5.0'}), {});
+  assert.deepStrictEqual(ca().childEnv(where, {copy: path.join(where.run, 'extra-ca.pem'), tls, version: 'v24.6.0'}), {NODE_USE_SYSTEM_CA: '1'});
   assert.deepStrictEqual(ca().statusLines(where, {settingsCommand: 'x', fileCommand: 'ch-local settings set extraCaCerts <file>', tls, version: 'v24.5.0', env: {}}),
     ['extra certificate authorities: not used: the operating system\'s certificate store (the setting extraCaCerts) needs Node 22.19 or later (on Node 24, 24.6 or later), and this Node is v24.5.0: upgrade Node, or name a PEM file instead (`ch-local settings set extraCaCerts <file>`)']);
 });
@@ -521,7 +521,7 @@ test('Windows, for real: childEnv writes the private copy, the run folder made p
   fs.rmSync(where.run, {recursive: true, force: true});
   const file = pemFile(fs.realpathSync.native(tmp('ch-extraca-win-copy-')));
   setTo(where, file);
-  const got = ca().childEnv(where, {tls: fakeTls(), ceiling: null});
+  const got = ca().childEnv(where, {copy: path.join(where.run, 'extra-ca.pem'), tls: fakeTls(), ceiling: null});
   assert.deepStrictEqual(got, {NODE_EXTRA_CA_CERTS: path.join(where.run, 'extra-ca.pem')});
   assert.strictEqual(fs.readFileSync(got.NODE_EXTRA_CA_CERTS, 'utf8'), PEM.trim() + '\n');
 });
@@ -529,13 +529,45 @@ test('Windows, for real: childEnv writes the private copy, the run folder made p
 test('npm is not run when the setting\'s copy can\'t be given to it: its line is the answer', {skip: !POSIX}, async () => {
   const {where, home} = setup();
   setTo(where, pemFile(home));
-  const copy = path.join(where.run, 'extra-ca.pem');
-  fs.mkdirSync(copy);
-  fs.writeFileSync(path.join(copy, 'x'), '');
+  // (the run folder a file: no copy can be written in it)
+  fs.rmSync(where.run, {recursive: true, force: true});
+  fs.writeFileSync(where.run, '');
   let ran = false;
   const io = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: where.home, PATH: '/bin'}}), {node: process.execPath, platform: process.platform, exec: async () => { ran = true; return {status: 0, stdout: '', stderr: ''}; }});
   const r = await require('../lib/npm').npm(io, ['ci'], where.home);
   assert.strictEqual(ran, false);
   assert.strictEqual(r.status, 1);
-  assert.match(r.stderr, /^ch-local: extra certificate authorities \(the setting extraCaCerts\) can't be given to the runtime or npm: their private copy .*extra-ca\.pem can't be written/);
+  assert.match(r.stderr, /^ch-local: extra certificate authorities \(the setting extraCaCerts\) can't be given to the runtime or npm: their private copy .*extra-ca-[^ ]+\.pem can't be written/);
+  fs.rmSync(where.run);
+});
+
+// Each child its own copy, which nothing rewrites while it runs (Node reads NODE_EXTRA_CA_CERTS at its first TLS use,
+// and each child it spawns reads it again): an npm call's is <home>/run/extra-ca-<host>-<pid>-<hex>.pem, there for the
+// call and removed after it
+test('an npm call gets a copy of its own, there during the call and gone after it; two calls, two copies', {skip: !POSIX}, async () => {
+  const {where, home} = setup();
+  setTo(where, pemFile(home));
+  const seen = [];
+  const io = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: where.home, PATH: '/bin'}}), {node: process.execPath, platform: process.platform, pid: 4242, hostname: 'box-1',
+    exec: async (c, a, {env}) => { const p = env.NODE_EXTRA_CA_CERTS; seen.push({p, there: fs.readFileSync(p, 'utf8'), mode: fs.statSync(p).mode & 0o777}); return {status: 0, stdout: '', stderr: ''}; }});
+  const {npm} = require('../lib/npm');
+  await Promise.all([npm(io, ['ci'], where.home), npm(io, ['ci'], where.home)]);
+  assert.strictEqual(seen.length, 2);
+  for (const s of seen) {
+    assert.match(path.basename(s.p), /^extra-ca-box-1-4242-[0-9a-f]{8}\.pem$/);
+    assert.strictEqual(path.dirname(s.p), where.run);
+    assert.strictEqual(s.there, PEM.trim() + '\n');
+    assert.strictEqual(s.mode, 0o600);
+    assert.ok(!fs.existsSync(s.p), 'removed after the call');
+  }
+  assert.notStrictEqual(seen[0].p, seen[1].p);
+  // (a call that fails: its copy removed all the same)
+  const failing = Object.assign(io, {exec: async (c, a, {env}) => { seen.push({p: env.NODE_EXTRA_CA_CERTS}); throw new Error('npm died'); }});
+  await assert.rejects(npm(failing, ['ci'], where.home), /npm died/);
+  assert.ok(!fs.existsSync(seen[2].p));
+});
+
+test('childEnv takes no default copy: every caller names its own', () => {
+  const {where} = setup();
+  assert.throws(() => ca().childEnv(where, {platform: process.platform, tls: fakeTls()}), TypeError);
 });
