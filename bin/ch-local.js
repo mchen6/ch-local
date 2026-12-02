@@ -503,23 +503,15 @@ function startHome(v) {
   return {home, problem: null};
 }
 
-// The home whose setting decides a fetching command's own TLS trust (FETCHES: only they take it): the command's own
-// --home (as daemon, session, conditions and start would give it, should one of them fetch), else the environment's home rule; null when that is no home (no trust added; the command itself then refuses
-// it) -- the Reviewer's ruling on #260's round: trust follows the home the command acts on
-
+// The home whose setting decides a fetching command's own TLS trust (only FETCHES take it): the command's own --home
+// where its syntax has one, else the environment's home rule; null when that is no home (no trust added; the command
+// itself then refuses it) -- trust follows the home the command acts on
 function trustWhere(argv, env) {
   const {layout, isFullPath} = require('../lib/home');
   let home;
-  if (argv[0] === 'start') {
-    // (start's own reading of its options: a --home among the runtime's pass-through flags is the runtime's, never this)
-    // (no start at all without --stdio, as parseCommand reads it: no trust added)
-    const o = argv[1] === '--stdio' ? startOptions(argv.slice(1)) : {problem: 'not a start'};
-    home = o.problem != null ? null : o.home;
-  } else {
-    const c = parseCommand(argv);
-    if (c != null && Object.prototype.hasOwnProperty.call(c, 'home') && c.home !== undefined) home = c.home;
-    else if (argv.includes('--home')) home = null;
-  }
+  const c = parseCommand(argv);
+  if (c != null && Object.prototype.hasOwnProperty.call(c, 'home') && c.home !== undefined) home = c.home;
+  else if (argv.includes('--home')) home = null;
   if (home === null || (home !== undefined && (typeof home !== 'string' || !isFullPath(home)))) return null;
   try { return layout(home !== undefined ? {...env, COUNTINGHOUSE_HOME: home} : env); } catch (err) { return null; }
 }

@@ -361,20 +361,24 @@ test('in-process trust follows the command\'s own home (--home), never the envir
   for (const argv of [['daemon', '--home', b], ['session', '--home', b], ['conditions', '--for', '1', '--home', b]]) {
     assert.strictEqual(trustWhere(argv, env).home, b, argv.join(' '));
   }
-  // (start's home by the kernel's real path, as start takes it: macOS's /var is a link, Windows may spell a short name)
-  assert.strictEqual(trustWhere(['start', '--stdio', '--home', b], env).home, fs.realpathSync.native(b), 'start --stdio --home');
   assert.strictEqual(trustWhere(['session'], env).home, a, 'no --home: the environment\'s home rule');
   assert.strictEqual(trustWhere(['status'], env).home, a);
-  assert.strictEqual(trustWhere(['start', '--home', b], env), null, 'no start without --stdio: no trust added');
   assert.strictEqual(trustWhere(['daemon', '--home'], env), null, 'a --home with no value');
-  // (start's home read as start reads it: its own options only, up to the first pass-through flag; a --home after one is
-  // the runtime's, never the home whose trust this process takes)
-  assert.strictEqual(trustWhere(['start', '--stdio', '--own-runtime', '--home', b], env).home, fs.realpathSync.native(b), 'after the hand-over\'s own option');
-  assert.strictEqual(trustWhere(['start', '--stdio', '--requestTimeout', '30s', '--home', b], env).home, a, 'a pass-through --home is not start\'s');
-  assert.strictEqual(trustWhere(['start', '--stdio', '--home', 'relative/h'], env), null, 'start would refuse it: no trust added');
-  assert.strictEqual(trustWhere(['start', '--stdio', '--own-runtime-why', 'x', '--home', b], env), null, 'start would refuse it (no --own-runtime before): no trust added');
-  assert.strictEqual(trustWhere(['start', '--stdio', '--home', path.join(b, 'no-such')], env), null, 'not a directory: start would refuse it, no trust added');
-  assert.strictEqual(trustWhere(['start', '--stdio', '--home', path.join(b, 'no-such'), '--home', a], env), null, 'each --home checked as read: the first refuses');
+});
+
+// (start's own options, which start reads -- it takes no TLS trust of its own: FETCHES -- up to the first pass-through
+// flag; a --home after one is the runtime's; each --home checked as it is read; the home at the kernel's real path)
+test('start\'s own options: --home up to the first pass-through flag, each checked as read, at the kernel\'s real path', () => {
+  const {startOptions} = require('../bin/ch-local.js');
+  const b = tmp('ch-extraca-start-');
+  assert.strictEqual(startOptions(['--stdio', '--home', b]).home, fs.realpathSync.native(b));
+  assert.strictEqual(startOptions(['--stdio', '--own-runtime', '--home', b]).home, fs.realpathSync.native(b), 'after the hand-over\'s own option');
+  const passed = startOptions(['--stdio', '--requestTimeout', '30s', '--home', b]);
+  assert.deepStrictEqual([passed.home, passed.next], [undefined, 1], 'a pass-through --home is not start\'s');
+  assert.strictEqual(startOptions(['--stdio', '--home', 'relative/h']).problem, '--home must be an absolute path');
+  assert.strictEqual(startOptions(['--stdio', '--own-runtime-why', 'x', '--home', b]).problem, '--own-runtime-why needs --own-runtime before it and a value');
+  assert.match(startOptions(['--stdio', '--home', path.join(b, 'no-such')]).problem, /is not a directory$/);
+  assert.match(startOptions(['--stdio', '--home', path.join(b, 'no-such'), '--home', b]).problem, /is not a directory$/, 'each --home checked as read: the first refuses');
 });
 
 
