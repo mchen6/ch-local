@@ -176,6 +176,9 @@ test('npmOnlyRelease: a release\'s allowlist (self unpinned, the rest pinned, no
   assert.strictEqual(npmOnlyRelease({runtime, pins: {countinghouse: pin}}, true), false, 'with --unreleased-pins');
   assert.strictEqual(npmOnlyRelease({runtime, pins: {countinghouse: pin, '@countinghouse/ch-local': pin}}), false, 'its own entry pinned: a folder can install it');
   assert.strictEqual(npmOnlyRelease({runtime, pins: {}}), false, 'before a release: nothing pinned');
+  // (and the shipped allowlist IS a release's: the hint tests that compute their expectation from it would otherwise pass
+  // with every hint back on --from)
+  assert.strictEqual(npmOnlyRelease(require('../lib/allowlist').ALLOWLIST), true, 'the shipped allowlist installs only from npm');
 });
 
 test('a home made by an earlier development ch-local: told to install from npm on a release, from a folder otherwise', () => {
