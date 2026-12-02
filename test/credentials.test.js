@@ -119,7 +119,7 @@ test('remove: a key stored under COUNTINGHOUSE_GITHUB_TOKEN, read as GITHUB_TOKE
 
 // (its y/N is read hidden, as the key is: a key pasted there is never
 // echoed -- the reviewer's targeted high, 11-21)
-// (the question states the token's rights, read from its kind: R1 below for a gh login's own token, the usual case)
+// (the question states the token's rights, read from its kind: any rights here; the test after the next pins each kind's words)
 const GH_Q = /^Use your gh login's token for ch-access-github\? .+ \[y\/N\] \(input hidden\): $/;
 // The token's rights, said from its kind, read in memory from its first characters only (nothing of it shown or kept): a gh
 // login's own token (gho_) or a classic one (ghp_) carries the repo scope gh requires of every token; a fine-grained one's
