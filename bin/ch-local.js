@@ -152,17 +152,17 @@ function parseCommand(argv) {
 
 function snippetCommand(client, io) {
   const {snippet, CLIENTS} = require('../lib/snippets');
-  const {launcherPath} = require('../lib/home');
   if (!CLIENTS.includes(client)) {
     if (client !== undefined) io.stderr.write(`ch-local: unknown client "${client}"\n`);
     io.stderr.write(USAGE);
     return 2;
   }
-  const {home} = require('../lib/home');
-  const h = home(io.env, io.homedir);
+  // (the home taken once: its launcher under the same spelling)
+  const where = require('../lib/home').layout(io.env, io.homedir);
+  const h = where.home;
   const found = require('../lib/shim-binary').shimFor({home: h, locate: io.locateShim ?? undefined});
   if (found.note != null) io.stderr.write(found.note);
-  const {text, note} = snippet(client, {node: io.node, launcher: launcherPath(io.env, io.homedir), home: h});
+  const {text, note} = snippet(client, {node: io.node, launcher: where.launcher, home: h});
   io.stdout.write(text);
   if (note != null) {
     io.stderr.write(note);
@@ -330,7 +330,8 @@ async function main(argv, io) {
       return await require('../lib/upgrade').upgrade({auto: p.auto, check: p.check, yes: p.yes}, io);
     }
   } catch (err) {
-    // (a home that can't be placed: COUNTINGHOUSE_HOME relative, or on Windows no absolute LOCALAPPDATA: one line, exit 2)
+    // (a home that can't be placed: COUNTINGHOUSE_HOME relative; on Windows no absolute LOCALAPPDATA, a home on a network
+    // share (a mapped drive's too), or on a drive the kernel can't answer for: one line, exit 2)
     if (err.code === 'HOME_RELATIVE' || err.code === 'HOME_NO_LOCALAPPDATA' || err.code === 'HOME_ON_SHARE' || err.code === 'HOME_UNRESOLVED') { io.stderr.write(`ch-local: ${err.message}\n`); return 2; }
     throw err;
   }

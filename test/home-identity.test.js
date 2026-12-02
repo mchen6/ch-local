@@ -45,6 +45,16 @@ test('a drive the kernel can\'t answer for: refused, never taken by another spel
     (e) => e.code === 'HOME_UNRESOLVED' && e.message === 'the home folder (R:\\countinghouse) can\'t be resolved on this drive (EISDIR): install ch-local with its home on a local drive (set COUNTINGHOUSE_HOME to a folder there, then run install)');
 });
 
+test('a drive with nothing there (not mapped), or a link that leads nowhere: refused; a folder this user can\'t read: as given, for the home\'s own checks', () => {
+  const opts = (realpath, lstat = () => { throw gone(); }) => ({...W, realpath, lstat});
+  assert.throws(() => layout({COUNTINGHOUSE_HOME: 'Z:\\ch'}, () => 'C:\\Users\\u', opts(kernel({}))), (e) => e.code === 'HOME_UNRESOLVED' && /\(ENOENT\)/.test(e.message), 'not mapped');
+  // (the junction is there -- lstat finds it -- but its target is gone)
+  const dangling = opts(kernel({'C:\\': 'C:\\'}), (p) => { if (p === 'C:\\j') return {}; throw gone(); });
+  assert.throws(() => layout({COUNTINGHOUSE_HOME: 'C:\\j\\ch'}, () => 'C:\\Users\\u', dangling), (e) => e.code === 'HOME_UNRESOLVED', 'a link to nothing');
+  const denied = () => { throw Object.assign(new Error('EPERM'), {code: 'EPERM'}); };
+  assert.strictEqual(layout({COUNTINGHOUSE_HOME: 'C:\\locked\\ch'}, () => 'C:\\Users\\u', opts(denied)).home, 'C:\\locked\\ch', 'EPERM: as given');
+});
+
 test('elsewhere, the home as given: no real path taken', () => {
   let asked = 0;
   const where = layout({COUNTINGHOUSE_HOME: '/srv/ch'}, () => '/home/u', {platform: 'linux', realpath: () => { asked += 1; return '/x'; }});

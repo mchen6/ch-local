@@ -186,7 +186,8 @@ const launch = require(LAUNCH);
 test('launch.js and lib/home.js find the launcher at the same path', () => {
   const base = {...process.env};
   delete base.COUNTINGHOUSE_HOME;
-  const abs = path.join(os.tmpdir(), 'ch-home-agree');
+  // (under the temp folder's real path: lib/home.js takes a home by it on Windows, and launch.js only finds the launcher)
+  const abs = path.join(fs.realpathSync.native(os.tmpdir()), 'ch-home-agree');
   for (const env of [base, {...base, COUNTINGHOUSE_HOME: abs}, {...base, COUNTINGHOUSE_HOME: ''}]) {
     assert.strictEqual(launch.whereIs(env), launcherPath(env), JSON.stringify(env.COUNTINGHOUSE_HOME));
   }

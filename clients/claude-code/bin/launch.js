@@ -59,6 +59,8 @@ function shareProblem(set, platform) {
 function whereIs(env, platform = process.platform, homedir = os.homedir) {
   const set = env.COUNTINGHOUSE_HOME;
   const p = platform === 'win32' ? path.win32 : path;
+  // (the path as given: this only finds the launcher's file to run, and ch-local takes the home's identity itself --
+  // lib/home.js identity, the kernel's real path on Windows -- refusing a mapped drive there)
   if (typeof set !== 'string' || set === '') return p.join(defaultHome(env, platform, homedir), 'bin', 'ch-local.js');
   const share = shareProblem(set, platform);
   if (share != null) throw share;
