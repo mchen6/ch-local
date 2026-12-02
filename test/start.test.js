@@ -1378,6 +1378,23 @@ test('a runtime of its own gets an allowlisted environment: no client credential
   assert.ok(!Object.values(env).some((v) => /^client-/.test(v)));
 });
 
+// (the runtime is a child, given its environment from an allowlist and the setting's trust (lib/extra-ca.js childEnv):
+// no variable Node reads at launch reaches it from start's own environment, a client's own runtime or a shared one)
+test('the runtime child gets no TLS-trust variable of start\'s own environment, own runtime or shared', async () => {
+  for (const shared of [false, true]) {
+    const home = installedHome();
+    const f = io(home, {env: {PATH: process.env.PATH, NODE_EXTRA_CA_CERTS: '/client/ca.pem', NODE_USE_SYSTEM_CA: '1', NODE_OPTIONS: '--use-openssl-ca',
+      NODE_TLS_REJECT_UNAUTHORIZED: '0', SSL_CERT_FILE: '/client/c.pem'}});
+    if (shared) await start({passThrough: [], session: {socket: path.join(home, 'run', 'daemon', 'sessions.sock'), home}}, ghLoggedIn(f));
+    else await start({passThrough: []}, f);
+    assert.strictEqual(f.spawned.length, 1, `${shared ? 'shared' : 'own'}: ${f.err}`);
+    const {env} = f.spawned[0];
+    for (const name of ['NODE_EXTRA_CA_CERTS', 'NODE_USE_SYSTEM_CA', 'NODE_OPTIONS', 'NODE_TLS_REJECT_UNAUTHORIZED', 'SSL_CERT_FILE']) {
+      assert.ok(!(name in env) && !(name.toLowerCase() in env), `${shared ? 'shared' : 'own'}: ${name}`);
+    }
+  }
+});
+
 // the Reviewer's high review of L5a, 6: the "sends" line only for what loads
 test('start says where a key goes only for a module it loads this start', async () => {
   const home = installedHome({other: true});
