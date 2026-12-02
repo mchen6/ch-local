@@ -52,6 +52,15 @@ fn main() -> ExitCode {
         eprintln!("{}", ch_shim::failed::startup_line(r));
         return exit_of(relay::own_runtime_inherited(&home, &[]));
     }
+    // a shim that can name no client: its own runtime at once, saying why (never a shared runtime attached, or started,
+    // for a session it would hand straight back)
+    if let Some(flags) = relay::no_client_flags(parent) {
+        eprintln!(
+            "ch-shim: the client checks can't run ({}): this session runs its own runtime",
+            parent.unnamed_why().unwrap_or("")
+        );
+        return exit_of(relay::own_runtime_inherited(&home, &flags));
+    }
     // Windows: CreateProcessW is called with handle inheritance on, and the conditions child is now the relay's first
     // spawn: the client's pipes (the shim's stdio) must not reach it, or what it starts, which would keep the client from
     // seeing EOF while they run. Each child's own stdio is set as the child needs it.

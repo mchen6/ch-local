@@ -26,16 +26,26 @@ impl Parent {
     /// Read once, at startup, before any wait (pid reuse).
     pub fn read() -> Parent {
         #[cfg(unix)]
-        return match parent_pid() {
-            Some(p) => Parent::Pid(p),
-            None => Parent::NoneSeen,
-        };
+        return Parent::from_unix(parent_pid());
         #[cfg(windows)]
-        return match parent_pid() {
+        return Parent::from_windows(parent_pid());
+    }
+
+    /// getppid()'s reading: none is a parent outside the shim's sight (0), never an unreadable one.
+    pub fn from_unix(raw: Option<u32>) -> Parent {
+        match raw {
+            Some(p) if p != 0 => Parent::Pid(p),
+            _ => Parent::NoneSeen,
+        }
+    }
+
+    /// The process snapshot's reading: 0 is no parent; none is a snapshot that failed.
+    pub fn from_windows(raw: Option<u32>) -> Parent {
+        match raw {
             Some(0) => Parent::NoneSeen,
             Some(p) => Parent::Pid(p),
             None => Parent::Unreadable,
-        };
+        }
     }
 
     /// Why no client can be named, as the conditions-failed hand-over says it (shown to the user in start's line).
@@ -59,6 +69,17 @@ pub fn keep_stdio_from_children() -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_raw_parent_reading_maps_to_a_pid_none_seen_or_unreadable_on_each_platform() {
+        use super::Parent;
+        assert_eq!(Parent::from_unix(Some(42)), Parent::Pid(42));
+        assert_eq!(Parent::from_unix(None), Parent::NoneSeen);
+        assert_eq!(Parent::from_unix(Some(0)), Parent::NoneSeen);
+        assert_eq!(Parent::from_windows(Some(42)), Parent::Pid(42));
+        assert_eq!(Parent::from_windows(Some(0)), Parent::NoneSeen);
+        assert_eq!(Parent::from_windows(None), Parent::Unreadable);
+    }
     // main keeps the client's pipes from what the shim starts before the relay (its first spawn is the conditions child),
     // and kills the relay's children once it ends: in that order, around the relay
     #[test]

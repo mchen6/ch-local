@@ -1392,6 +1392,13 @@ pub fn own_runtime_flags(code: Option<&str>, why: Option<&str>) -> Vec<OsString>
     out
 }
 
+/// A shim that can name no client (no parent process, or one it can't read): its client checks can't run, so the
+/// session runs its own runtime at once -- `ch-local start`'s flags, conditions-failed and why -- and no shared runtime
+/// is attached or started for a session it would hand straight back. None when there is a client.
+pub fn no_client_flags(parent: crate::process::Parent) -> Option<Vec<OsString>> {
+    parent.unnamed_why().map(|why| own_runtime_flags(Some("conditions-failed"), Some(why)))
+}
+
 /// The per-session runtime with the shim's own stdin, unread by the shim:
 /// for pass-through flags, before anything was held (section 5). No pump,
 /// no line bound of the shim's.
@@ -2850,8 +2857,10 @@ mod tests {
             (home.root().join("first"), home.root().join("gate"), home.root().join("answered"));
         gated_child(&home, &first, &gate, &answered);
         let listener = UnixListener::bind(&sock).unwrap();
-        let (client_in, _sink, done) = start_for(home, Timing::default(), crate::process::Parent::NoneSeen);
+        let timing = Timing { first_wait: Duration::from_millis(300), ..Timing::default() };
+        let (client_in, _sink, done) = start_for(home, timing, crate::process::Parent::NoneSeen);
         let (mut s, _) = listener.accept().unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         welcome(&mut s, "rt1");
         let failed = control_payload(&mut s);
         assert_eq!(
@@ -2870,7 +2879,33 @@ mod tests {
             )
         );
         assert!(!first.exists(), "no conditions child was started");
+        // (a child started anyway -- the fault this pins -- is let go, never left waiting on its gate)
+        fs::write(&gate, "").unwrap();
         drop(client_in);
+    }
+
+    // a shim that can name no client hands over at once, before any attach: conditions-failed and why, as start takes
+    // them; a client named, none
+    #[test]
+    fn a_shim_with_no_client_runs_its_own_runtime_at_once_with_its_reason() {
+        use crate::process::Parent;
+        let shown = |p: Parent| {
+            no_client_flags(p).map(|f| f.iter().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>())
+        };
+        assert_eq!(
+            shown(Parent::NoneSeen),
+            Some(vec![
+                "--own-runtime-reason".to_string(),
+                "conditions-failed".to_string(),
+                "--own-runtime-why".to_string(),
+                "the shim has no parent process, as when it is a container's first process".to_string()
+            ])
+        );
+        assert_eq!(
+            shown(Parent::Unreadable).map(|f| f[3].clone()),
+            Some("the shim's parent process could not be read".to_string())
+        );
+        assert_eq!(shown(Parent::Pid(1)), None);
     }
 
     // the failed first frame's why reaches the hand-over as the client's reason
