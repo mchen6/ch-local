@@ -399,6 +399,74 @@ test('no --from: a release lower than the installed ch-local is refused, nothing
   }
 });
 
+// An unreleased home (a development build: its record says so) moves onto a published release from npm whatever version
+// its build carried: the version comparison guards against undoing a release, and a development build's number is not a
+// release's. Only the comparison is skipped: every pin and provenance check runs as on any home, and the flag is read
+// from the home's own record only.
+const unreleasedHome = async (r, h, version) => {
+  const allow = {...r.allow, pins: {}, runtime: {...r.allow.runtime, lockfile: null}};
+  const io = fakeIo({env: {COUNTINGHOUSE_HOME: h, CH_LOCAL_DEV: '1'}, exec: npm()});
+  const f = pinsFile(r, {pins: r.pins, runtimeLockfile: r.lockfile});
+  assert.strictEqual(await install({pack: 'ci-failure-triage', from: r.from, unreleasedPins: f}, io, allow), 0, io.err);
+  const file = path.join(h, 'modules.json');
+  const rec = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.strictEqual(rec.unreleased, true, 'an unreleased home');
+  rec.runtime.versions['@countinghouse/ch-local'] = version;
+  fs.writeFileSync(file, JSON.stringify(rec));
+};
+
+test('no --from over an unreleased home whose build is numbered above the release: installed from npm, no longer unreleased', async () => {
+  const r = release(); const h = home();
+  await unreleasedHome(r, h, '0.9.0');
+  const n = await npmRelease(r);
+  try {
+    const io = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm(), fetch: (url, opts) => globalThis.fetch(url, opts)});
+    assert.strictEqual(await install({pack: 'ci-failure-triage'}, io, n.allow, n.fromNpm), 0, io.err);
+    assert.doesNotMatch(io.err, /is lower than the installed/);
+    const rec = JSON.parse(fs.readFileSync(path.join(h, 'modules.json'), 'utf8'));
+    assert.strictEqual(rec.unreleased, false, 'on the published release now');
+    assert.strictEqual(rec.runtime.versions['@countinghouse/ch-local'], r.pins['@countinghouse/ch-local'].version);
+  } finally {
+    await n.reg.close();
+  }
+});
+
+test('no --from over a released home whose record is numbered above the release: still refused (no downgrade but rollback)', async () => {
+  const r = release(); const h = home();
+  const n = await npmRelease(r);
+  try {
+    const io = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm(), fetch: (url, opts) => globalThis.fetch(url, opts)});
+    assert.strictEqual(await install({pack: 'ci-failure-triage'}, io, n.allow, n.fromNpm), 0, io.err);
+    const file = path.join(h, 'modules.json');
+    const rec = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.strictEqual(rec.unreleased, false, 'a released home');
+    rec.runtime.versions['@countinghouse/ch-local'] = '0.9.0';
+    fs.writeFileSync(file, JSON.stringify(rec));
+    const again = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm(), fetch: (url, opts) => globalThis.fetch(url, opts)});
+    assert.strictEqual(await install({pack: 'ci-failure-triage'}, again, n.allow, n.fromNpm), 1);
+    assert.match(again.err, /0\.2\.0 is lower than the installed 0\.9\.0: .*rollback is the way back/);
+    assert.deepStrictEqual(again.fetches, [], 'nothing fetched');
+  } finally {
+    await n.reg.close();
+  }
+});
+
+test('no --from over an unreleased home: a release whose provenance does not match is still refused, nothing installed', async () => {
+  const r = release(); const h = home();
+  await unreleasedHome(r, h, '0.9.0');
+  const before = fs.readFileSync(path.join(h, 'modules.json'), 'utf8');
+  const n = await npmRelease(r, {lie: 'countinghouse'});
+  try {
+    const io = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm(), fetch: (url, opts) => globalThis.fetch(url, opts)});
+    assert.notStrictEqual(await install({pack: 'ci-failure-triage'}, io, n.allow, n.fromNpm), 0);
+    assert.match(io.err, /PROVENANCE|provenance/);
+    assert.doesNotMatch(io.err, /is lower than the installed/);
+    assert.strictEqual(fs.readFileSync(path.join(h, 'modules.json'), 'utf8'), before, 'the home as it was');
+  } finally {
+    await n.reg.close();
+  }
+});
+
 test('no --from: this platform\'s native shim is installed too, and recorded; with none pinned, said as the per-session mode', async () => {
   const r = release(); const h = home();
   const n = await npmRelease(r, {shim: true});
