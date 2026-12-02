@@ -242,7 +242,10 @@ test('with the shipped data, uninstall asks in zh-CN at a terminal, and in Engli
   // offer's question and its three rights sentences, changed in 1.1 and translated again before its release; until then
   // that question is asked whole in English, never half)
   const waiting = ['ask.ghToken', 'value.ghWrite', 'value.ghFineGrained', 'value.ghUnknown'];
-  assert.deepStrictEqual(Object.keys(data), Object.keys(require('../lib/messages/en')).filter((id) => !waiting.includes(id)));
+  const table = require('../lib/messages/en');
+  assert.deepStrictEqual(Object.keys(data), Object.keys(table).filter((id) => !waiting.includes(id)));
+  // (the list exact: each waiting id is the table's and not yet the data's -- one translated, or gone, is taken off it)
+  for (const id of waiting) assert.ok(Object.prototype.hasOwnProperty.call(table, id) && !Object.prototype.hasOwnProperty.call(data, id), id);
   const say = locale.renderer({language: 'zh-CN', tty: true});
   for (const rights of ['value.ghWrite', 'value.ghFineGrained', 'value.ghUnknown']) {
     assert.strictEqual(say('ask.ghToken', {module: 'm', rights: {id: rights}}), locale.renderer()('ask.ghToken', {module: 'm', rights: {id: rights}}));
