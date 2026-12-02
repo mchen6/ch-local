@@ -236,12 +236,12 @@ test('review: no cwd (removed), or anything unexpected, is unreadable, never a t
   assert.deepStrictEqual(w.ask({parentCommandLines: () => [[42]]}), {mayElicit: false, why: 'client settings unreadable'});
 });
 
-test('review: the service answers within its wait while the ancestry is still read, then from it, latching', async () => {
+test('review: the service answers within its wait while the ancestry is still read (too long to check), then from it, latching', async () => {
   const {conditionsService} = require('../lib/client-conditions');
   const w = world();
   let resolve;
   const svc = conditionsService({home: w.home, cwd: w.cwd, env: w.env, managedFile: w.managed, stopAt: w.root}, {ancestry: new Promise((r) => { resolve = r; }), waitMs: 30});
-  assert.deepStrictEqual(await svc.check(CC), {mayElicit: false, why: 'client settings unreadable'});
+  assert.deepStrictEqual(await svc.check(CC), {mayElicit: false, why: 'client settings took too long to check'});
   resolve([['claude']]);
   await svc.ready;
   assert.deepStrictEqual(await svc.check(CC), {mayElicit: true, why: null});
@@ -441,4 +441,17 @@ test('the plugin route: two directories whose names differ only by case are two,
     if (twoDirs) assert.strictEqual(pluginRootScanned(twin, [p.root], platform), false, `${platform}: the twin, a directory the scan did not read`);
     assert.strictEqual(pluginRootScanned(p.root, [p.root], platform), true, `${platform}: the same directory`);
   }
+});
+
+test('the service, its wait run out while the ancestry is read: the rest scanned all the same -- an unreadable settings file said as unreadable, a hook found as found', async () => {
+  const {conditionsService} = require('../lib/client-conditions');
+  const w = world();
+  const never = new Promise(() => {});
+  w.write(path.join(w.home, '.claude', 'settings.json'), '{"hooks": ');
+  let svc = conditionsService({home: w.home, cwd: w.cwd, env: w.env, managedFile: w.managed, stopAt: w.root}, {ancestry: never, waitMs: 20});
+  assert.deepStrictEqual(await svc.check(CC), {mayElicit: false, why: 'client settings unreadable'});
+  const v = world();
+  v.write(path.join(v.project, '.claude', 'settings.json'), HOOK('Elicitation'));
+  svc = conditionsService({home: v.home, cwd: v.cwd, env: v.env, managedFile: v.managed, stopAt: v.root}, {ancestry: never, waitMs: 20});
+  assert.strictEqual((await svc.check(CC)).why, 'client hook present');
 });
