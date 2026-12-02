@@ -36,7 +36,9 @@ test('no plain realpathSync in lib/, bin/ or clients/: the kernel\'s real path e
     fs.readFileSync(path.join(ROOT, rel), 'utf8').split('\n').forEach((l, n) => {
       // (any use of the JS one -- called, passed or kept -- outside a comment; the one kept fallback named below)
       const bare = l.replace(/\/\/.*$/, '').replace(/realpathSync\.native\b/g, '');
-      if (/^\s*\*/.test(l) || !/\brealpath(?:Sync)?\b/.test(bare)) return;
+      // (the JS one by name: realpathSync without .native, or fs.realpath / fs.promises.realpath -- a parameter named
+      // realpath, as lib/home.js takes the kernel's answer, is none of it)
+      if (/^\s*\*/.test(l) || !/\brealpathSync\b|\bfs\.(?:promises\.)?realpath\b/.test(bare)) return;
       if (rel === 'lib/atomic.js' && /target = fs\.realpathSync\(file\);/.test(l)) return;
       found.push(`${rel}:${n + 1}: ${l.trim()}`);
     });
@@ -138,4 +140,38 @@ test('the daemon\'s home and working directory compared by the kernel\'s real pa
   assert.strictEqual(code, 2);
   // (compared, not refused as unreadable: both were read by the kernel's real path)
   assert.match(io.err, /is not the working directory/);
+});
+
+// (a home 1.0 wrote by one spelling, used by 1.1 by its kernel's real path: what a 1.0 shim or daemon still names it
+// by is the same home -- the shared runtime starts on it, nothing refused, its state found in the one run folder)
+test('a home named by another spelling (as a 1.0 shim or daemon still names it): the daemon works in the real home, and start takes its session folder as under it', {skip: process.platform === 'win32' && 'directory links: the junction case is lib/home.js identity\'s'}, async () => {
+  const real = fs.realpathSync.native(tmp('ch-native-old-'));
+  fs.mkdirSync(path.join(real, 'app'), {recursive: true});
+  const old = `${real}-old-spelling`;
+  fs.symlinkSync(real, old, 'dir');
+  try {
+    // (start, on the home by its real path, given the session folder by the old spelling)
+    assert.strictEqual(pathsOutside([path.join(real, 'app', 'x.js'), '--sessionDir', path.join(old, 'run', 'daemon')], real), null);
+    // (the daemon started by the old spelling: its run folder, and what it hands start, in the real home)
+    const io = fakeIo({env: {COUNTINGHOUSE_HOME: old}});
+    io.cwd = old;
+    let given = null;
+    await daemon({home: old}, io, {run: async (o) => { given = o; return 0; }}).catch(() => {});
+    assert.ok(given != null, io.err);
+    assert.strictEqual(given.home, real);
+    assert.ok(given.sessionDir.startsWith(real + path.sep), given.sessionDir);
+    assert.strictEqual(pathsOutside([path.join(real, 'app', 'x.js'), '--sessionDir', given.sessionDir], real), null);
+  } finally { fs.rmSync(old, {force: true}); }
+});
+
+test('ch-local loaded through the home\'s other spelling (a launcher 1.0 wrote) runs from the home', {skip: process.platform === 'win32' && 'directory links'}, () => {
+  const realHome = fs.realpathSync.native(tmp('ch-native-launcher-'));
+  const where = layout({COUNTINGHOUSE_HOME: realHome});
+  fs.mkdirSync(homeSelfDir(where), {recursive: true});
+  const old = `${realHome}-1.0`;
+  fs.symlinkSync(realHome, old, 'dir');
+  try {
+    const selfOld = path.join(old, path.relative(realHome, homeSelfDir(where)));
+    assert.strictEqual(runsFromHome(where, selfOld), true);
+  } finally { fs.rmSync(old, {force: true}); }
 });
