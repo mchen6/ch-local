@@ -771,7 +771,7 @@ test('a released ch-local given --from: refused with the reason (it installs fro
   const pins = {...r.allow.pins}; delete pins['@countinghouse/ch-local'];
   const io = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm()});
   assert.strictEqual(await install({pack: 'ci-failure-triage', from: r.from}, io, {...r.allow, pins}), 1);
-  assert.match(io.err, /a released ch-local installs from the npm registry, not from a folder: run `[^`]*install --pack ci-failure-triage`(?: \(with COUNTINGHOUSE_HOME set to "[^"]+"\))? without --from \(--from is only for a prepared development release\); nothing was installed/);
+  assert.match(io.err, /^ch-local: nothing was installed\. A released ch-local installs only from the npm registry, checking each package against its pin and its provenance: run `[^`]*install --pack ci-failure-triage`(?: \(with COUNTINGHOUSE_HOME set to "[^"]+"\))? without --from\. \(--from is only for a prepared development release, with --unreleased-pins under CH_LOCAL_DEV=1\.\)$/m);
   assert.doesNotMatch(io.err, /is pinned in this ch-local yet/);
   assert.deepStrictEqual(io.execs, [], 'nothing run');
 });
@@ -784,7 +784,7 @@ test('a released ch-local reinstalling with --from: the same reason, and the com
   const pins = {...r.allow.pins}; delete pins['@countinghouse/ch-local'];
   const io2 = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm()});
   assert.strictEqual(await install({from: r.from}, io2, {...ours(r), pins}), 1);
-  assert.match(io2.err, new RegExp(`a released ch-local installs from the npm registry, not from a folder: run \`${cmd(h, 'install')}\`(?: \\(with COUNTINGHOUSE_HOME set to "[^"]+"\\))? without --from \\(--from is only for a prepared development release\\); nothing was installed`));
+  assert.match(io2.err, new RegExp(`^ch-local: nothing was installed\\. A released ch-local installs only from the npm registry, checking each package against its pin and its provenance: run \`${cmd(h, 'install')}\`(?: \\(with COUNTINGHOUSE_HOME set to "[^"]+"\\))? without --from\\. \\(--from is only for a prepared development release, with --unreleased-pins under CH_LOCAL_DEV=1\\.\\)$`, 'm'));
 });
 
 // (and the development route stays: the same tarballs with their own pins, under CH_LOCAL_DEV=1)
