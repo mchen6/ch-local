@@ -1,4 +1,5 @@
 'use strict';
+require('./tmp-dirs');
 // Every TLS call ch-local makes in its own process goes through one seam, io.fetch (bin/ch-local.js realIo). That is
 // what lets a command outside FETCHES skip the TLS-trust start: its io.fetch refuses to run, and nothing else in it can
 // reach the network. So no file of lib/, bin/ or clients/ loads a TLS client module or calls the global fetch, but those named
