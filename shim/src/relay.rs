@@ -91,6 +91,12 @@ const QUICK_LOSS: Duration = Duration::from_secs(10);
 /// Connections left at the settle deadline in a row before the runtime is
 /// counted unreachable.
 const MAX_SETTLE_LOSSES: u32 = 2;
+/// Connections lost while the answer to their replay is awaited, with no
+/// kept answer between, before the session is refused: a runtime that
+/// keeps losing it mid-wait never leaves a held request waiting for ever.
+/// Counted, never timed: each wait has its own bound. (A drain is no loss:
+/// it ends the wait first.)
+const MAX_ANSWER_LOSSES: u32 = 3;
 /// The most conditions? asks waiting for the child.
 const CHILD_QUEUE: usize = 8;
 /// The longest a welcomed connection waits for its first `client` frame from the shim's first child run, the one started with
@@ -284,6 +290,8 @@ pub struct Relay {
     /// runtime is unreachable (its held requests answered) instead of
     /// retried every deadline for ever.
     settle_losses: u32,
+    /// Connections lost mid-wait for the replay's answer (MAX_ANSWER_LOSSES).
+    answer_losses: u32,
     /// The connection (its generation) whose replay's answer is awaited, the
     /// client's lines held meanwhile.
     answer_wait: Option<u64>,
@@ -419,6 +427,7 @@ impl Relay {
             child_queue: std::collections::VecDeque::new(),
             stdout_gone: false,
             settle_losses: 0,
+            answer_losses: 0,
             answer_wait: None,
             said_unreachable: None,
             refused_with: answer::cant_fall_back,
@@ -1030,6 +1039,7 @@ impl Relay {
                 }
                 if replay && self.answer_wait == Some(self.generation) && self.state == State::Live {
                     self.answer_wait = None;
+                    self.answer_losses = 0;
                     return self.release_held();
                 }
             }
@@ -1199,8 +1209,9 @@ impl Relay {
 
     fn lost(&mut self, _why: String) -> Option<Exit> {
         // (an answer awaited on this connection: gone with it, never a
-        // refusal; the next settle replays again)
-        self.answer_wait = None;
+        // refusal by itself; the next settle replays again, until
+        // MAX_ANSWER_LOSSES)
+        let waiting = self.answer_wait.take().is_some();
         self.writer = None;
         if let State::Closing(_) = self.state {
             return Some(self.finish());
@@ -1217,6 +1228,14 @@ impl Relay {
         };
         for a in answers {
             self.say(&a);
+        }
+        if waiting {
+            self.answer_losses += 1;
+            if self.answer_losses >= MAX_ANSWER_LOSSES {
+                // never answered, connection after connection: not kept
+                self.refused_with = answer::tightenings_lost;
+                return self.refuse_session(TIGHTENINGS_UNANSWERED);
+            }
         }
         // stdin ended during an attach (eof deferred it until the attach
         // decided, and it found a runtime): that connection is gone before
@@ -1378,11 +1397,14 @@ impl Relay {
     }
 
     /// One line of a refused session: each request (a batch's each) answered
-    /// with refused_with; a notification gets nothing.
+    /// with refused_with; a line that isn't JSON with refused_with, its id
+    /// unknown (null, as a too-long line's); a notification gets nothing.
     fn refuse_line(&mut self, line: &[u8]) {
         if let Some((ids, batch)) = Self::ids_of(&message::classify(line)) {
             let refused_with = self.refused_with;
             self.answer_each(&ids, batch, refused_with);
+        } else if serde_json::from_slice::<Value>(line).is_err() {
+            self.say(&(self.refused_with)(b"null"));
         }
     }
 
@@ -2619,10 +2641,10 @@ mod tests {
     /// As awaiting_the_answer, keeping the listener for a reattach.
     fn awaiting_with_listener(
         timing: Timing,
-    ) -> (UnixListener, UnixStream, UnixStream, Sink, thread::JoinHandle<Exit>) {
+    ) -> (UnixListener, UnixStream, UnixStream, Sink, thread::JoinHandle<Exit>, SyncSender<Ev>) {
         let (home, sock) = home();
         let listener = UnixListener::bind(&sock).unwrap();
-        let (mut client_in, sink, done) = start_with(home, timing);
+        let (mut client_in, sink, done, tx) = start_with_events(home, timing, crate::process::Parent::Pid(1));
         let (mut s, _) = listener.accept().unwrap();
         welcome(&mut s, "rt1");
         until_op(&mut s, "client");
@@ -2640,7 +2662,7 @@ mod tests {
         assert_eq!(control_payload(&mut s3)["op"], "client");
         held(&mut client_in, &sink, b"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/list\"}\n");
         settled(&mut s3);
-        (listener, s3, client_in, sink, done)
+        (listener, s3, client_in, sink, done, tx)
     }
 
     /// The reattach after a loss: resumed, settled, its replay answered kept;
@@ -2651,7 +2673,10 @@ mod tests {
         sink: &Sink,
         done: thread::JoinHandle<Exit>,
     ) {
-        let mut s4 = next_connection(listener);
+        reattached_and_kept_on(next_connection(listener), client_in, sink, done);
+    }
+
+    fn reattached_and_kept_on(mut s4: UnixStream, client_in: UnixStream, sink: &Sink, done: thread::JoinHandle<Exit>) {
         welcome(&mut s4, "rt4");
         assert_eq!(control_payload(&mut s4)["op"], "client");
         assert_eq!(
@@ -2677,14 +2702,18 @@ mod tests {
 
     // (the connection lost while the answer is awaited, the reattach slower
     // than the bound: the wait is that connection's, gone with it, never a
-    // refusal; the replay goes again at the next settle)
+    // refusal; the replay goes again at the next settle. The bound is
+    // generous, and its deadlines are fired once the next connection is
+    // seen, before it is welcomed: what a slow reattach meets, without a
+    // race against a short bound)
     #[test]
     fn a_connection_lost_while_awaiting_the_answer_is_no_refusal_however_slow_the_reattach() {
-        let timing =
-            Timing { tightenings_wait: Duration::from_millis(200), retry_unit: Duration::from_millis(400), ..fast() };
-        let (listener, s3, client_in, sink, done) = awaiting_with_listener(timing);
+        let timing = Timing { tightenings_wait: Duration::from_secs(60), ..fast() };
+        let (listener, s3, client_in, sink, done, tx) = awaiting_with_listener(timing);
         drop(s3);
-        reattached_and_kept(&listener, client_in, &sink, done);
+        let s4 = next_connection(&listener);
+        every_answer_deadline(&tx);
+        reattached_and_kept_on(s4, client_in, &sink, done);
     }
 
     // (a drain while the answer is awaited: nothing goes to the runtime that
@@ -2692,14 +2721,65 @@ mod tests {
     // during the drain is no refusal; the next connection takes it all)
     #[test]
     fn a_drain_while_awaiting_the_answer_holds_everything_for_the_next_connection() {
-        let timing = Timing { tightenings_wait: Duration::from_millis(200), ..fast() };
-        let (listener, mut s3, client_in, sink, done) = awaiting_with_listener(timing);
+        let timing = Timing { tightenings_wait: Duration::from_secs(60), ..fast() };
+        let (listener, mut s3, client_in, sink, done, tx) = awaiting_with_listener(timing);
         frame::write_frame(&mut s3, Kind::Control, br#"{"op":"drain"}"#, BIG).unwrap();
-        assert!(nothing_within(&mut s3, 500), "past the bound in the drain: no refusal, nothing sent");
         answer(&mut s3, true, "replay");
         assert!(nothing_within(&mut s3, 300), "a kept answer in a drain sends nothing");
+        // (the shim has the drain once it answers a later frame on the same
+        // connection) its bound passing now is no refusal either
+        frame::write_frame(&mut s3, Kind::Control, br#"{"op":"conditions?","seq":2}"#, BIG).unwrap();
+        until_op(&mut s3, "client");
+        every_answer_deadline(&tx);
+        assert!(nothing_within(&mut s3, 300), "past the bound in the drain: no refusal, nothing sent");
         drop(s3);
         reattached_and_kept(&listener, client_in, &sink, done);
+    }
+
+    // (a runtime that settles and then loses the connection before it
+    // answers, again and again: the held line is never released, and no
+    // single wait reaches its bound, so the losses mid-wait are counted;
+    // at MAX_ANSWER_LOSSES the session is refused and the held request
+    // answered, rather than the client waiting for ever)
+    #[test]
+    fn connections_lost_mid_wait_again_and_again_refuse_the_session_at_the_bound() {
+        let timing = Timing { tightenings_wait: Duration::from_secs(60), ..fast() };
+        let (listener, s3, client_in, sink, done, _) = awaiting_with_listener(timing);
+        drop(s3);
+        for n in 1..MAX_ANSWER_LOSSES {
+            let mut s = next_connection(&listener);
+            welcome(&mut s, &format!("rt{}", n + 3));
+            assert_eq!(control_payload(&mut s)["op"], "client");
+            settled(&mut s);
+            drop(s);
+        }
+        let lines = lines_at_least(&sink, 2);
+        assert!(
+            lines.iter().any(|l| l.contains("\"id\":7") && l.contains("SESSION_TIGHTENINGS_LOST")),
+            "refused at the bound: {lines:?}"
+        );
+        drop(client_in);
+        assert!(matches!(done.join().unwrap(), Exit::Refused));
+    }
+
+    // (a held line that isn't JSON, at the refusal: the refusal with a null
+    // id, as a too-long line in a refused session gets; a held notification
+    // gets nothing)
+    #[test]
+    fn a_held_line_that_is_not_json_is_refused_with_a_null_id() {
+        let (mut s, mut client_in, sink, done) = awaiting_the_answer(fast());
+        held(&mut client_in, &sink, b"not json\n");
+        held(&mut client_in, &sink, b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/x\"}\n");
+        let before = sink.lines().len();
+        answer(&mut s, false, "replay");
+        let lines = lines_at_least(&sink, before + 2);
+        let new = &lines[before..];
+        assert!(new.iter().any(|l| l.contains("\"id\":7") && l.contains("SESSION_TIGHTENINGS_LOST")), "{new:?}");
+        assert!(new.iter().any(|l| l.contains("\"id\":null") && l.contains("SESSION_TIGHTENINGS_LOST")), "{new:?}");
+        drop(s);
+        drop(client_in);
+        assert!(matches!(done.join().unwrap(), Exit::Refused));
+        assert_eq!(sink.lines().len(), before + 2, "the notification answered nothing: {:?}", sink.lines());
     }
 
     // (a resumed session whose only tightening is a lost record, no entry
@@ -3159,13 +3239,34 @@ mod tests {
         timing: Timing,
         parent: crate::process::Parent,
     ) -> (UnixStream, Sink, thread::JoinHandle<Exit>) {
+        let (client_in, sink, done, _) = start_with_events(home, timing, parent);
+        (client_in, sink, done)
+    }
+
+    /// The same, with the relay's own event sender: a test sends it the
+    /// events its timers would, when it has seen the state it means them
+    /// for, rather than racing a short bound.
+    fn start_with_events(
+        home: Home,
+        timing: Timing,
+        parent: crate::process::Parent,
+    ) -> (UnixStream, Sink, thread::JoinHandle<Exit>, SyncSender<Ev>) {
         let (client_in, input) = UnixStream::pair().unwrap();
         let sink = Sink::default();
         let relay = Relay::new(
             Setup { home, rest: vec![], client_env: vec![], parent, timing },
             Out::new(Box::new(sink.clone())),
         );
-        (client_in, sink, thread::spawn(move || relay.run(input)))
+        let tx = relay.tx.clone();
+        (client_in, sink, thread::spawn(move || relay.run(input)), tx)
+    }
+
+    /// Every answer deadline a past or present connection could have armed,
+    /// fired now.
+    fn every_answer_deadline(tx: &SyncSender<Ev>) {
+        for generation in 0..64 {
+            tx.send(Ev::AnswerDeadline { generation }).unwrap();
+        }
     }
 
     #[test]
