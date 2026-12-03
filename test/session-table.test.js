@@ -410,3 +410,27 @@ test('the shared vectors\' lostMark: each accepted row kept and sent with tells;
     assert.strictEqual(t.told({type: 'session-state', session: c.row.session, state: c.row.state}), false, c.why);
   }
 });
+
+// a handoff is JSON any process of this user could write: a "__proto__" key in
+// a state never becomes the row's prototype (read through it, the row would
+// be marked; serialized, unmarked). The mark is read one way, an own property
+// exactly true, and such a state is refused, as any other key is
+test('a handoff state carrying "__proto__" is refused: it never reads as marked, nor is handed on unmarked', () => {
+  const t = createSessionTable();
+  const handoff = JSON.parse(`{"sessions":[{"session":"${ID(1)}","resume":"${HASH}","state":{"__proto__":{"tighteningsLost":true},"overrides":[],"locks":[],"formsLeft":3}}],"declines":[]}`);
+  assert.deepStrictEqual(t.seed(handoff), {kept: 0, loosened: 0});
+  assert.strictEqual(t.size(), 0);
+  assert.deepStrictEqual(t.restore(KEEPS.slice()).sessions, []);
+});
+
+// a marked row with no resume hash is never restored, so a runtime that can't
+// read the mark frees it as it frees one with a hash (held only while the
+// reads are unknown)
+test('a marked row with no resume hash is freed by a restore to a runtime that can\'t read the mark; kept while the reads are unknown', () => {
+  const t = createSessionTable();
+  assert.strictEqual(t.told({type: 'session-state', session: ID(1), state: Object.assign({}, EMPTY_STATE, {tighteningsLost: true})}), true);
+  t.restore(null);
+  assert.strictEqual(t.size(), 1, 'reads unknown: kept');
+  t.restore([]);
+  assert.strictEqual(t.size(), 0, 'a known non-reader: freed');
+});
