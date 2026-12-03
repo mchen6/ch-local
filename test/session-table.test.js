@@ -380,3 +380,33 @@ test('a bad state told for an unmarked row drops it with its reset entry', () =>
   t.told({type: 'session-state', session: ID(1), state: EMPTY_STATE});
   assert.deepStrictEqual(t.restore(KEEPS).reset, []);
 });
+
+// the shared vectors' restoreRows.lostMark (countinghouse's restore.js): the
+// table keeps what the runtime reads, sends each accepted row as it is with
+// the vectors' tells, never sends a mark without them, and never keeps a mark
+// that is not true
+test('the shared vectors\' lostMark: each accepted row kept and sent with tells; a mark only with tells; a mark not true never kept', () => {
+  const L = require('./vectors/restore-rows.json').restoreRows.lostMark;
+  assert.deepStrictEqual([...KEEPS], L.restoreReads);
+  for (const c of L.accepted) {
+    const t = createSessionTable();
+    assert.strictEqual(t.told({type: 'session-resume', session: c.row.session, hash: c.row.resume}), true, c.why);
+    assert.strictEqual(t.told({type: 'session-state', session: c.row.session, state: c.row.state}), true, c.why);
+    const r = t.restore(L.restoreReads);
+    assert.deepStrictEqual(r.sessions, [c.row], c.why);
+    assert.deepStrictEqual(r.tells, L.tells, c.why);
+    // to a runtime that doesn't read the mark: a marked row never, so never without tells
+    const marked = c.row.state.tighteningsLost === true;
+    const other = createSessionTable();
+    other.told({type: 'session-resume', session: c.row.session, hash: c.row.resume});
+    other.told({type: 'session-state', session: c.row.session, state: c.row.state});
+    const o = other.restore([]);
+    assert.strictEqual('tells' in o, false, c.why);
+    assert.deepStrictEqual(o.sessions.length, marked ? 0 : 1, c.why);
+  }
+  for (const c of L.refused.filter((x) => x.row.state.tighteningsLost !== undefined && x.row.state.tighteningsLost !== true)) {
+    const t = createSessionTable();
+    t.told({type: 'session-resume', session: c.row.session, hash: c.row.resume});
+    assert.strictEqual(t.told({type: 'session-state', session: c.row.session, state: c.row.state}), false, c.why);
+  }
+});
