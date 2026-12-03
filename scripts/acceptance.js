@@ -16,7 +16,10 @@
 //      countinghouse_validate_module and countinghouse_validate_plan (the
 //      three for building your own module: countinghouse #499); one
 //      ci_failure_triage call answers with a receipt marked "(acceptance
-//      stand-in)", its standIn naming github; the
+//      stand-in)", its standIn naming github; countinghouse_settings'
+//      requestTimeout default is the installed ch-local's own default (what
+//      the settings tool tells the model is the default ch-local starts
+//      with); the
 //      usage report counts those calls in its standIn section, none as real;
 //      then the user's own module (A-own-skill; ch-local#113): added
 //      before the start -- through add-module's question answered y on a
@@ -641,6 +644,27 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
     check('the stand-in saw only this run\'s tokens, and every call was recorded', standIn.state.refused === 0 && standIn.state.unexpected.length === 0, JSON.stringify(standIn.state));
     const packCalls = standIn.state.calls.length;
     check('install to first result in under 5 minutes', report.timings.firstResult - report.timings.built < LIMIT_MS, `${report.timings.firstResult - report.timings.built} ms`);
+
+    // The two requestTimeout defaults in step: ch-local passes its own (the
+    // stored value, else its default) at every start (lib/start.js
+    // settingArgs), and the runtime's settings tool shows its own default
+    // beside it. A fresh home stores none, so get's default must be the
+    // installed ch-local's, or the model is told a default ch-local doesn't
+    // start with (countinghouse #677). Only the default: the value is
+    // ch-local's by design, and a ceiling on the host may lower it. (After
+    // the first result, so its time isn't counted in it.)
+    let ownDefault;
+    try {
+      ownDefault = require(path.join(home, 'app', 'node_modules', '@countinghouse', 'ch-local', 'lib', 'settings.js')).ALLOWLIST.requestTimeout.default;
+    } catch (err) {
+      ownDefault = err;
+    }
+    const got = await mcp.request('tools/call', {name: 'countinghouse_settings', arguments: {action: 'get'}});
+    const timeoutRow = got.result != null && got.result.structuredContent != null && Array.isArray(got.result.structuredContent.settings)
+      ? got.result.structuredContent.settings.find((r) => r.name === 'requestTimeout') : undefined;
+    check('countinghouse_settings\' requestTimeout default is the installed ch-local\'s own',
+      Number.isInteger(ownDefault) && timeoutRow != null && timeoutRow.default === ownDefault,
+      `ch-local's: ${ownDefault instanceof Error ? ownDefault.message : ownDefault}; get's row: ${JSON.stringify(timeoutRow !== undefined ? timeoutRow : got).slice(0, 1000)}`);
 
     const usage = await mcp.request('tools/call', {name: 'countinghouse_usage_report', arguments: {}});
     // The stand-in's calls are no measurement: in no total, only in standIn (countinghouse #128).
