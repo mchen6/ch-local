@@ -18,6 +18,7 @@ function fakeRuntime() {
   return {
     sent,
     ready: (codes) => listener(codes === undefined ? {type: 'ready'} : {type: 'ready', codes}),
+    say: (m) => listener(m),
     child: {send: (m) => { sent.push(m); setImmediate(() => listener({id: m.id, ok: m.type !== 'refuse', code: m.type === 'refuse' ? 'CONTROL_UNKNOWN' : undefined})); }, onMessage: (fn) => { listener = fn; }}
   };
 }
@@ -177,3 +178,52 @@ test('speaks: the codes of this runtime\'s ready, a bounded list of CONTROL_ nam
   assert.strictEqual(old.speaks('CONTROL_LOADED_ALREADY'), false);
 });
 
+// The runtime's ready names the optional row keys it reads in a restore
+// (countinghouse lib/control-channel.js restoreReads): the daemon sends one
+// only to a runtime that named it, so a restore is built when it goes, after
+// the ready, never when it is queued.
+test('a request given as a function is built when it goes, after ready: it sees the runtime\'s restoreReads', async () => {
+  const rt = fakeRuntime();
+  const c = controlClient(rt.child, {readyMs: 5000});
+  assert.strictEqual(c.reads(), null, 'unknown before ready');
+  const p = c.request(() => ({type: 'restore', reads: c.reads()}));
+  await tick();
+  rt.say({type: 'ready', codes: ['CONTROL_BAD_RESTORE'], restoreReads: ['tighteningsLost', 'aKeyOfLater']});
+  assert.strictEqual((await p).ok, true);
+  assert.deepStrictEqual(rt.sent[0].reads, ['tighteningsLost', 'aKeyOfLater'], 'a name it doesn\'t know is handed on: the table reads only its own');
+});
+
+test('restoreReads: an older runtime\'s ready (none), or one not a bounded list of key names, is read as none', async () => {
+  for (const restoreReads of [undefined, 'tighteningsLost', [1], ['a b'], ['x'.repeat(65)], Array.from({length: 17}, (_, i) => `k${i}`)]) {
+    const rt = fakeRuntime();
+    const c = controlClient(rt.child, {readyMs: 5000});
+    rt.say(restoreReads === undefined ? {type: 'ready'} : {type: 'ready', restoreReads});
+    assert.deepStrictEqual(c.reads(), [], JSON.stringify(restoreReads));
+  }
+  // and the ready's wait running out (a runtime that never said it, or one
+  // slow to): unknown, never none -- what a slow runtime reads is not known
+  const rt = fakeRuntime();
+  const c = controlClient(rt.child, {readyMs: 0});
+  await c.request({type: 'notice', text: 'a'});
+  assert.strictEqual(c.reads(), null);
+});
+
+test('restoreReads: a name not of a key\'s shape is ignored, the others kept', () => {
+  const rt = fakeRuntime();
+  const c = controlClient(rt.child, {readyMs: 5000});
+  rt.say({type: 'ready', restoreReads: ['tighteningsLost', 'packs_dropped', 7]});
+  assert.deepStrictEqual(c.reads(), ['tighteningsLost']);
+});
+
+test('a request\'s builder never runs for a runtime that has ended: CONTROL_GONE, nothing built', async () => {
+  const rt = fakeRuntime();
+  const c = controlClient(rt.child, {readyMs: 30});
+  let built = 0;
+  const p = c.request(() => { built++; return {type: 'restore'}; });
+  c.close();
+  const answer = await p;
+  await tick(60);
+  assert.strictEqual(answer.code, 'CONTROL_GONE');
+  assert.strictEqual(built, 0);
+  assert.deepStrictEqual(rt.sent, []);
+});

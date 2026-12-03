@@ -29,7 +29,9 @@ function scripted(home) {
     const rt = await fakeRuntime(runDirOf(home), opts.socket);
     let end = null;
     const exited = new Promise((res) => { end = res; });
-    const call = {opts, restore: opts.restore(), requests: [], answers: {}, ended: false};
+    // (r.reads: the row keys this runtime's ready names, as start.js hands
+    // them to the daemon's restore; none by default)
+    const call = {opts, restore: opts.restore(r.reads), requests: [], answers: {}, ended: false};
     call.exit = async(code) => { if (call.ended) return; call.ended = true; await rt.close(); end(code); };
     call.tell = (m) => opts.onTold(m);
     opts.onControl((msg) => {
@@ -645,5 +647,29 @@ test('a start inside its plain bound writes no starting.json and says nothing; "
       if (done != null && !ended) { io.signal('SIGTERM'); await done.catch(() => {}); }
       fs.rmSync(home, {recursive: true, force: true});
     }
+  }
+});
+
+test('a runtime\'s restore is built with the row keys its ready names: one that reads the mark is handed a refused session\'s row, with tells', async() => {
+  const home = tmpHome();
+  try {
+    const io = fast(home);
+    const s = scripted(home);
+    s.io = io;
+    s.reads = ['tighteningsLost'];
+    const done = daemon({home}, io, {run: s.run});
+    const one = await s.nth(0);
+    await adopted(home);
+    const marked = {overrides: [], locks: [], formsLeft: 3, tighteningsLost: true};
+    one.tell({type: 'session-resume', session: ID(1), hash: HASH});
+    one.tell({type: 'session-state', session: ID(1), state: marked});
+    await one.exit(1);   // a crash
+    const two = await s.nth(1);
+    assert.deepStrictEqual(two.restore.sessions, [{session: ID(1), resume: HASH, state: marked}]);
+    assert.deepStrictEqual(two.restore.tells, ['tighteningsLost']);
+    two.tell({type: 'idle'});
+    assert.strictEqual(await done, 0, io.err);
+  } finally {
+    fs.rmSync(home, {recursive: true, force: true});
   }
 });

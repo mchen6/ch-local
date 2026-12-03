@@ -6,7 +6,7 @@ require('./tmp-dirs');
 // the runtime's check (lib/session-transport/restore.js) accepts.
 const test = require('node:test');
 const assert = require('node:assert');
-const {createSessionTable, MAX_ROWS, MAX_DECLINES, DECLINE_KEEP_MS, EMPTY_STATE} = require('../lib/session-table');
+const {createSessionTable, MAX_ROWS, MAX_DECLINES, DECLINE_KEEP_MS, EMPTY_STATE, KEEPS} = require('../lib/session-table');
 
 const ID = (n) => n.toString(16).padStart(32, '0');
 const HASH = 'f'.repeat(64);
@@ -254,3 +254,183 @@ test('a handoff keeps the kind enabled: a lock, an unanswered form and a decline
   assert.deepStrictEqual(second.declines, first.declines);
 });
 
+// A session the runtime refused because a tightening of its own could not be
+// kept: its told state carries tighteningsLost: true (countinghouse
+// lib/session-state.js), told only to a daemon whose restore said it keeps
+// it. The table keeps it, and hands it only to a runtime whose ready named
+// it, saying so in tells; to any other runtime the row is left out, so it is
+// never resumed looser (its resume refused, its client a new session).
+const MARKED = Object.assign({}, STATE, {tighteningsLost: true});
+
+test('a state with tighteningsLost: true is kept; a mark not exactly true drops the row', () => {
+  const t = createSessionTable();
+  assert.strictEqual(t.told({type: 'session-resume', session: ID(1), hash: HASH}), true);
+  assert.strictEqual(t.told({type: 'session-state', session: ID(1), state: MARKED}), true);
+  assert.deepStrictEqual(KEEPS, ['tighteningsLost']);
+  assert.deepStrictEqual(t.restore(KEEPS).sessions, [{session: ID(1), resume: HASH, state: MARKED}]);
+  for (const mark of [false, 'true', 1, null]) {
+    const u = createSessionTable();
+    u.told({type: 'session-resume', session: ID(1), hash: HASH});
+    assert.strictEqual(u.told({type: 'session-state', session: ID(1), state: Object.assign({}, STATE, {tighteningsLost: mark})}), false, String(mark));
+    assert.strictEqual(u.size(), 0, `${mark}: the row dropped`);
+  }
+});
+
+test('restore(reads): a marked row and tells only to a runtime that reads the mark; to any other, the marked row left out and no tells', () => {
+  const table = () => {
+    const t = createSessionTable();
+    t.told({type: 'session-resume', session: ID(1), hash: HASH});
+    t.told({type: 'session-state', session: ID(1), state: MARKED});
+    t.told({type: 'session-resume', session: ID(2), hash: HASH2});
+    t.told({type: 'session-state', session: ID(2), state: STATE});
+    return t;
+  };
+  for (const reads of [undefined, [], ['aKeyOfLater'], 'tighteningsLost']) {
+    const r = table().restore(reads);
+    assert.deepStrictEqual(r.sessions, [{session: ID(2), resume: HASH2, state: STATE}], JSON.stringify(reads));
+    assert.strictEqual('tells' in r, false, JSON.stringify(reads));
+  }
+  const r = table().restore(['aKeyOfLater', 'tighteningsLost']);
+  assert.deepStrictEqual(r.sessions, [{session: ID(1), resume: HASH, state: MARKED}, {session: ID(2), resume: HASH2, state: STATE}]);
+  assert.deepStrictEqual(r.tells, ['tighteningsLost']);
+  // a runtime that reads it is told the table keeps it even with no row marked
+  assert.deepStrictEqual(createSessionTable().restore(['tighteningsLost']), {type: 'restore', sessions: [], declines: [], reset: [], tells: ['tighteningsLost']});
+});
+
+test('a handoff keeps the mark: seeded into the next daemon, restored to a runtime that reads it', () => {
+  const t = createSessionTable();
+  t.told({type: 'session-resume', session: ID(1), hash: HASH});
+  const tight = {overrides: [{name: 'requestTimeout', value: 20000, loosening: false, over: null, version: null}], locks: ['enabled'], formsLeft: 1, tighteningsLost: true};
+  t.told({type: 'session-state', session: ID(1), state: tight});
+  const next = createSessionTable();
+  assert.deepStrictEqual(next.seed(t.restore(KEEPS)), {kept: 1, loosened: 0});
+  assert.deepStrictEqual(next.restore(KEEPS).sessions, [{session: ID(1), resume: HASH, state: tight}]);
+});
+
+test('a marked row left out for a runtime that can\'t read the mark leaves the table, its reset with it: that runtime never tells it gone', () => {
+  const t = createSessionTable();
+  // seeded from a handoff that dropped its confirmed loosening: reset holds it
+  const loose = {name: 'maxOutputBytes', value: 268435456, loosening: true, over: 1048576, version: null};
+  assert.deepStrictEqual(t.seed({sessions: [{session: ID(1), resume: HASH, state: {overrides: [loose], locks: [], formsLeft: 3, tighteningsLost: true}},
+    {session: ID(2), resume: HASH2, state: EMPTY_STATE}], declines: []}).kept, 2);
+  const r = t.restore([]);
+  assert.deepStrictEqual(r.sessions.map((x) => x.session), [ID(2)]);
+  assert.deepStrictEqual(r.reset, []);
+  assert.strictEqual(t.size(), 1, 'the marked row is gone');
+  // a later runtime that reads the mark gets nothing of it
+  assert.deepStrictEqual(t.restore(KEEPS).sessions.map((x) => x.session), [ID(2)]);
+});
+
+test('the mark is sticky: a later unmarked state for that session keeps it (a refused session is never unrefused by a tell)', () => {
+  const t = createSessionTable();
+  t.told({type: 'session-resume', session: ID(1), hash: HASH});
+  t.told({type: 'session-state', session: ID(1), state: MARKED});
+  const later = {overrides: [], locks: ['enabled', 'maxOutputBytes', 'module', 'requestTimeout'], formsLeft: 3};
+  assert.strictEqual(t.told({type: 'session-state', session: ID(1), state: later}), true);
+  assert.deepStrictEqual(t.restore(KEEPS).sessions, [{session: ID(1), resume: HASH, state: Object.assign({}, later, {tighteningsLost: true})}]);
+  // and a session told gone is gone, its mark with it
+  t.told({type: 'session-gone', session: ID(1)});
+  assert.strictEqual(t.size(), 0);
+});
+
+test('a full table of marked rows a runtime can\'t read: its restore frees them, and a new session is kept after it', () => {
+  const t = createSessionTable();
+  const id = (i) => i.toString(16).padStart(32, '0');
+  for (let i = 1; i <= MAX_ROWS; i++) {
+    t.told({type: 'session-resume', session: id(i), hash: HASH});
+    t.told({type: 'session-state', session: id(i), state: MARKED});
+  }
+  assert.strictEqual(t.size(), MAX_ROWS);
+  assert.strictEqual(t.told({type: 'session-resume', session: id(MAX_ROWS + 1), hash: HASH}), false, 'full: not kept');
+  assert.deepStrictEqual(t.restore([]).sessions, []);
+  assert.strictEqual(t.size(), 0);
+  assert.strictEqual(t.told({type: 'session-resume', session: id(MAX_ROWS + 1), hash: HASH}), true);
+});
+
+test('restore with reads unknown (no ready: its wait ran out): marked rows held back, and kept for a later restore', () => {
+  const t = createSessionTable();
+  t.told({type: 'session-resume', session: ID(1), hash: HASH});
+  t.told({type: 'session-state', session: ID(1), state: MARKED});
+  for (const reads of [null, undefined]) {
+    const r = t.restore(reads);
+    assert.deepStrictEqual(r.sessions, []);
+    assert.strictEqual('tells' in r, false);
+    assert.strictEqual(t.size(), 1, String(reads));
+  }
+  assert.deepStrictEqual(t.restore(KEEPS).sessions.map((x) => x.session), [ID(1)]);
+});
+
+test('a bad state told for a marked row never unmarks it: the row stays as it was, and a later unmarked state keeps the mark', () => {
+  const t = createSessionTable();
+  t.told({type: 'session-resume', session: ID(1), hash: HASH});
+  t.told({type: 'session-state', session: ID(1), state: MARKED});
+  assert.strictEqual(t.told({type: 'session-state', session: ID(1), state: {overrides: 'x', locks: [], formsLeft: 3}}), false);
+  assert.strictEqual(t.size(), 1);
+  const later = {overrides: [], locks: [], formsLeft: 3};
+  t.told({type: 'session-state', session: ID(1), state: later});
+  assert.deepStrictEqual(t.restore(KEEPS).sessions, [{session: ID(1), resume: HASH, state: Object.assign({}, later, {tighteningsLost: true})}]);
+});
+
+test('a bad state told for an unmarked row drops it with its reset entry', () => {
+  const t = createSessionTable();
+  const loose = {name: 'maxOutputBytes', value: 268435456, loosening: true, over: 1048576, version: null};
+  t.seed({sessions: [{session: ID(1), resume: HASH, state: {overrides: [loose], locks: [], formsLeft: 3}}], declines: []});
+  t.told({type: 'session-state', session: ID(1), state: {overrides: 'x', locks: [], formsLeft: 3}});
+  t.told({type: 'session-resume', session: ID(1), hash: HASH});
+  t.told({type: 'session-state', session: ID(1), state: EMPTY_STATE});
+  assert.deepStrictEqual(t.restore(KEEPS).reset, []);
+});
+
+// the shared vectors' restoreRows.lostMark (countinghouse's restore.js): the
+// table keeps what the runtime reads, sends each accepted row as it is with
+// the vectors' tells, never sends a mark without them, and never keeps a mark
+// that is not true
+test('the shared vectors\' lostMark: each accepted row kept and sent with tells; a mark only with tells; a mark not true never kept', () => {
+  const L = require('./vectors/restore-rows.json').restoreRows.lostMark;
+  assert.deepStrictEqual([...KEEPS], L.restoreReads);
+  for (const c of L.accepted) {
+    const t = createSessionTable();
+    assert.strictEqual(t.told({type: 'session-resume', session: c.row.session, hash: c.row.resume}), true, c.why);
+    assert.strictEqual(t.told({type: 'session-state', session: c.row.session, state: c.row.state}), true, c.why);
+    const r = t.restore(L.restoreReads);
+    assert.deepStrictEqual(r.sessions, [c.row], c.why);
+    assert.deepStrictEqual(r.tells, L.tells, c.why);
+    // to a runtime that doesn't read the mark: a marked row never, so never without tells
+    const marked = c.row.state.tighteningsLost === true;
+    const other = createSessionTable();
+    other.told({type: 'session-resume', session: c.row.session, hash: c.row.resume});
+    other.told({type: 'session-state', session: c.row.session, state: c.row.state});
+    const o = other.restore([]);
+    assert.strictEqual('tells' in o, false, c.why);
+    assert.deepStrictEqual(o.sessions.length, marked ? 0 : 1, c.why);
+  }
+  for (const c of L.refused.filter((x) => x.row.state.tighteningsLost !== undefined && x.row.state.tighteningsLost !== true)) {
+    const t = createSessionTable();
+    t.told({type: 'session-resume', session: c.row.session, hash: c.row.resume});
+    assert.strictEqual(t.told({type: 'session-state', session: c.row.session, state: c.row.state}), false, c.why);
+  }
+});
+
+// a handoff is JSON any process of this user could write: a "__proto__" key in
+// a state never becomes the row's prototype (read through it, the row would
+// be marked; serialized, unmarked). The mark is read one way, an own property
+// exactly true, and such a state is refused, as any other key is
+test('a handoff state carrying "__proto__" is refused: it never reads as marked, nor is handed on unmarked', () => {
+  const t = createSessionTable();
+  const handoff = JSON.parse(`{"sessions":[{"session":"${ID(1)}","resume":"${HASH}","state":{"__proto__":{"tighteningsLost":true},"overrides":[],"locks":[],"formsLeft":3}}],"declines":[]}`);
+  assert.deepStrictEqual(t.seed(handoff), {kept: 0, loosened: 0});
+  assert.strictEqual(t.size(), 0);
+  assert.deepStrictEqual(t.restore(KEEPS.slice()).sessions, []);
+});
+
+// a marked row with no resume hash is never restored, so a runtime that can't
+// read the mark frees it as it frees one with a hash (held only while the
+// reads are unknown)
+test('a marked row with no resume hash is freed by a restore to a runtime that can\'t read the mark; kept while the reads are unknown', () => {
+  const t = createSessionTable();
+  assert.strictEqual(t.told({type: 'session-state', session: ID(1), state: Object.assign({}, EMPTY_STATE, {tighteningsLost: true})}), true);
+  t.restore(null);
+  assert.strictEqual(t.size(), 1, 'reads unknown: kept');
+  t.restore([]);
+  assert.strictEqual(t.size(), 0, 'a known non-reader: freed');
+});
