@@ -24,9 +24,12 @@ under `mcpServers`:
       }
     }
 
-The entry has `"type": "stdio"`, which Cursor's MCP docs mark required, and no
-`env` ([Cursor's MCP docs](https://docs.grok.com/build/agents-window/mcp), now
-published as Grok Build's).
+The entry has `"type": "stdio"`, which the table of fields in Cursor's MCP docs
+marks required (their examples leave it out), and no `env` ([Cursor's MCP
+docs](https://docs.grok.com/build/agents-window/mcp), now published as Grok
+Build's). An entry pasted from an earlier `snippet cursor` (without `type`, the
+same paths) counts as written by hand: `add cursor` says it is already there
+and leaves it.
 
 The `ch-packs` plugin's skills (guided setup, building your own module, and
 the CI triage guide) come with Claude Code only ([Claude
