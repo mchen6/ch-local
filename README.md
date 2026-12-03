@@ -34,7 +34,7 @@ It will ask to run each command, and Codex and Grok Build also ask to reach the 
 |---|---|
 | Claude Code | type `/reload-plugins --force`; if countinghouse doesn't show in `/mcp`, quit and run `claude --continue` |
 | Grok Build | quit and reopen it, every window |
-| VS Code (Copilot) or Copilot CLI | start a new chat; if countinghouse isn't there, run **Developer: Reload Window** |
+| VS Code (Copilot) or Copilot CLI | start a new chat (in Copilot CLI, a new session); if countinghouse isn't there, in VS Code run **Developer: Reload Window** |
 | Codex | quit and run `codex` again |
 
 Then ask: *"Use countinghouse to find out why CI failed."*
