@@ -251,7 +251,7 @@ test('bundledProblem: each bundled dependency must load, its own dependencies in
 // install --from checks before placing it
 test('shimInto: this machine\'s shim packed into the release as its platform package, pinned by its sha512', async () => {
   const {spawnSync} = require('node:child_process');
-  const work = fs.realpathSync(fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'ch-dogfood-shim-')));
+  const work = fs.realpathSync.native(fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'ch-dogfood-shim-')));
   try {
     const release = path.join(work, 'release');
     fs.mkdirSync(release);
@@ -294,7 +294,7 @@ test('builtExecutable: the executable cargo names in its JSON messages, wherever
 });
 
 test('releaseShim: a shim build that fails is the folder\'s problem, said with what --release-dir needs, never a throw', async () => {
-  const work = fs.realpathSync(fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'ch-dogfood-shim-')));
+  const work = fs.realpathSync.native(fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'ch-dogfood-shim-')));
   try {
     const pins = {};
     const r = await dogfood.releaseShim({}, path.join(work, 'release'), work, pins, () => {}, {build: () => { throw new Error('cargo build of the shim failed (ENOENT): '); }, platform: 'linux', arch: 'x64'});
@@ -310,7 +310,7 @@ test('releaseShim: a shim build that fails is the folder\'s problem, said with w
 // and shimInto refuses a binary that still holds this machine's home, read as
 // bytes, never as text a grep without -a skips
 test('shimInto: a built binary that names this machine\'s home is refused, never packed', async () => {
-  const work = fs.realpathSync(fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'ch-dogfood-shim-')));
+  const work = fs.realpathSync.native(fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'ch-dogfood-shim-')));
   try {
     fs.mkdirSync(path.join(work, 'release'));
     const leaky = path.join(work, 'built');

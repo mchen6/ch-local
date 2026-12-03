@@ -26,13 +26,18 @@ const GH_ORIGIN = 'https://api.githubcopilot.com';
 const STORED = 'test-stored-value-1';
 const OTHER = '@countinghouse/ch-pack-other';
 const OTHER_ORIGIN = 'https://api.other.example';
-const OTHER_REMOTE = {name: 'other', url: `${OTHER_ORIGIN}/mcp/`, credential: 'OTHER_TOKEN'};
+const OTHER_REMOTE = {name: 'other', url: `${OTHER_ORIGIN}/mcp/`, credential: 'OTHER_TOKEN', tools: ['search']};
 const bindOther = (home, value = 'test-stored-value-2') => credentialStore.bind(home, OTHER, 'OTHER_TOKEN', {origin: OTHER_ORIGIN, source: 'stored', value}, {held: require('./store-helpers').FIXTURE_HELD});
 const bindGh = (home) => credentialStore.bind(home, ACCESS, VAR, {origin: GH_ORIGIN, source: 'gh'}, {held: require('./store-helpers').FIXTURE_HELD});
 
+// (every remote names the tools its key is given for -- step 3)
+const GITHUB_TOOLS = ['actions_list', 'get_job_logs', 'list_commits'];
 const GITHUB = {name: 'github', transport: 'streamable-http', url: 'https://api.githubcopilot.com/mcp/',
-  credential: {env: 'COUNTINGHOUSE_GITHUB_TOKEN', fallbackEnv: 'GITHUB_TOKEN', header: 'Authorization', scheme: 'Bearer'}};
+  credential: {env: 'COUNTINGHOUSE_GITHUB_TOKEN', fallbackEnv: 'GITHUB_TOKEN', header: 'Authorization', scheme: 'Bearer'}, tools: GITHUB_TOOLS};
 const SCENARIO = '@countinghouse/ch-pack-ci-failure-triage';
+// the binding a start's file gives ch-access-github's key: its slot with the endpoint and tools GITHUB declares (never a
+// bare slot -- step 3)
+const GIVEN_1 = {slot: 'COUNTINGHOUSE_CREDENTIAL_1', url: 'https://api.githubcopilot.com/mcp/', headers: {}, tools: GITHUB_TOOLS};
 
 // A home with ci-failure-triage installed: its modules in the module store,
 // modules.json, and the runtime in the app.
@@ -73,7 +78,7 @@ function io(home, {env = {GITHUB_TOKEN: 'secret'}, origin = 'https://github.com/
   // there is no PowerShell here to read it; on Windows the real one is read)
   if (platform === 'win32' && process.platform !== 'win32') {
     const ME = 'S-1-5-21-1-2-3-1001';
-    f.winAcl = {fileAcl: () => ({user: ME, owner: ME, otherAces: false, rules: [{sid: ME, rights: 2032127, type: 'Allow', inheritOnly: false}]})};
+    f.winAcl = {fileAcl: () => ({user: ME, owner: ME, otherAces: false, reader: 'directory', rules: [{sid: ME, rights: 2032127, type: 'Allow', inheritOnly: false}]})};
   }
   f.pid = 4242;
   f.hostname = 'box-1';
@@ -190,7 +195,7 @@ test('start passes through only the option known safe, --moduleSandbox audit|enf
 test('start gives the runtime its version 2 remote credentials: the module, its origin and variable, and the slot holding the stored value', async () => {
   const f = io(installedHome());
   await start({passThrough: []}, f);
-  assert.deepStrictEqual(f.spawned[0].remoteCredentials, {version: 2, modules: {[ACCESS]: {[GH_ORIGIN]: {[VAR]: 'COUNTINGHOUSE_CREDENTIAL_1'}}}});
+  assert.deepStrictEqual(f.spawned[0].remoteCredentials, {version: 2, modules: {[ACCESS]: {[GH_ORIGIN]: {[VAR]: GIVEN_1}}}});
   assert.strictEqual(f.spawned[0].env.COUNTINGHOUSE_CREDENTIAL_1, STORED);
   assert.match(f.err, /sends COUNTINGHOUSE_GITHUB_TOKEN to https:\/\/api\.githubcopilot\.com for ch-access-github/);
   assert.ok(!f.err.includes(STORED), 'never a value');
@@ -238,7 +243,7 @@ test('start removes its run directory when it fails after creating it', async ()
   assert.deepStrictEqual(fs.readdirSync(path.join(home, 'run')), []);
 });
 
-// English-only product (Matt, 11-22): ch-local has no language to choose
+// The old option: --locale is no option of start (the language is the `language` setting, test/locale.test.js)
 test('locale is no option of start: refused by name, nothing started; a stored one is ignored and never passed', async () => {
   const home = installedHome();
   for (const passThrough of [['--locale', 'en-US'], ['--locale=en-US']]) {
@@ -604,7 +609,7 @@ test('a binding whose source is gh: start asks gh once, gives its token in the s
   assert.ok(gh[0].opts.timeout > 0);
   const {env, remoteCredentials, config} = f.spawned[0];
   assert.strictEqual(env.COUNTINGHOUSE_CREDENTIAL_1, token);
-  assert.deepStrictEqual(remoteCredentials, {version: 2, modules: {[ACCESS]: {[GH_ORIGIN]: {[VAR]: 'COUNTINGHOUSE_CREDENTIAL_1'}}}});
+  assert.deepStrictEqual(remoteCredentials, {version: 2, modules: {[ACCESS]: {[GH_ORIGIN]: {[VAR]: GIVEN_1}}}});
   assert.match(f.err, /sends COUNTINGHOUSE_GITHUB_TOKEN to https:\/\/api\.githubcopilot\.com for ch-access-github \(your gh login's token, held in memory\)/);
   for (const text of [f.err, f.out, JSON.stringify(config), JSON.stringify(remoteCredentials), ...during, ...filesUnder(home)]) {
     assert.ok(!text.includes(token) && !text.includes(plain), 'no token value is written or said');
@@ -839,11 +844,19 @@ test('start in session mode refuses a path it would pass that resolves outside t
   const at = path.join(home, 'app', 'node_modules', 'countinghouse');
   fs.renameSync(at, path.join(outside, 'countinghouse'));
   fs.symlinkSync(path.join(outside, 'countinghouse'), at);
+  // (a home still to be told, its runtime one that shows the setting: the refused start spends no tell -- #265's high, F3)
+  const pj = path.join(outside, 'countinghouse', 'package.json');
+  fs.chmodSync(pj, 0o644);
+  fs.writeFileSync(pj, JSON.stringify({...JSON.parse(fs.readFileSync(pj, 'utf8')), version: require('../lib/auto-default').AUTO_FLAG_RUNTIME}));
+  fs.rmSync(path.join(home, 'upgrade-check.json'), {force: true});
   const f = io(home);
   const code = await start({passThrough: [], session: {socket: path.join(home, 'run', 'daemon', 'sessions.sock'), home}}, ghLoggedIn(f));
   assert.notStrictEqual(code, 0);
   assert.strictEqual(f.spawned.length, 0);
   assert.match(f.err, /outside the home/);
+  assert.doesNotMatch(f.err, /automatic upgrades are now on/);
+  const stamp = fs.existsSync(path.join(home, 'upgrade-check.json')) ? JSON.parse(fs.readFileSync(path.join(home, 'upgrade-check.json'), 'utf8')) : {};
+  assert.strictEqual(stamp.defaultOnTold, undefined, 'the tell is not spent on a start that stops');
 });
 
 // C-daemon-log: a shared runtime's stdout and stderr go to the daemon's
@@ -973,6 +986,86 @@ test('start in session mode: an aborted signal kills the runtime, and the start 
   assert.deepStrictEqual(f.killed, ['SIGTERM']);
 });
 
+// (one owner of the stop: under the daemon (session.signal), a SIGTERM to the
+// process reaches the daemon's own trap, which drains the runtime over its
+// control channel and then aborts; start forwards nothing, or the runtime
+// would get the signal now, the drain, and the abort's SIGTERM again later
+// -- the review of ch-local #251, F1)
+test('start under the daemon (session.signal) traps no signal: the daemon owns the stop, and a SIGTERM to the process sends the runtime nothing from start', async () => {
+  const home = installedHome();
+  const f = io(home);
+  // (every handler kept, as the real trapSignals adds each with process.on)
+  const handlers = [];
+  f.trapSignals = (handler, signals) => { handlers.push({handler, signals}); return () => {}; };
+  let finish = null;
+  f.spawn = (cmd, args) => { f.spawned.push({cmd, args}); return {kill: (sig) => { f.killed.push(sig); if (sig === 'SIGKILL' || f.ending) finish(143); }, exited: new Promise((r) => { finish = r; })}; };
+  const ac = new AbortController();
+  const done = start({passThrough: [], session: {socket: path.join(home, 'run', 'daemon', 'sessions.sock'), home, signal: ac.signal}}, ghLoggedIn(f));
+  await new Promise((r) => setTimeout(r, 50));
+  // (the process's SIGTERM, as every trapped handler sees it)
+  for (const h of handlers) if (h.signals == null || h.signals.includes('SIGTERM')) h.handler('SIGTERM');
+  assert.deepStrictEqual(f.killed, [], 'nothing forwarded to the runtime by start');
+  // (the daemon's own stop: its abort, once its drain is done)
+  f.ending = true;
+  ac.abort();
+  assert.strictEqual(await done, 143);
+  assert.deepStrictEqual(f.killed, ['SIGTERM'], 'one SIGTERM, the abort\'s');
+});
+
+// (F2: the kill is said, with what it may lose)
+test('start under the daemon: a runtime still there at the kill grace is killed, and that is said with what it may lose', async () => {
+  const home = installedHome();
+  const f = io(home);
+  f.sessionKillMs = 50;
+  let finish = null;
+  f.spawn = (cmd, args) => { f.spawned.push({cmd, args}); return {kill: (sig) => { f.killed.push(sig); if (sig === 'SIGKILL') finish(137); }, exited: new Promise((r) => { finish = r; })}; };
+  const ac = new AbortController();
+  const done = start({passThrough: [], session: {socket: path.join(home, 'run', 'daemon', 'sessions.sock'), home, signal: ac.signal}}, ghLoggedIn(f));
+  await new Promise((r) => setTimeout(r, 50));
+  ac.abort();
+  await done;
+  assert.deepStrictEqual(f.killed, ['SIGTERM', 'SIGKILL']);
+  assert.match(f.err, /the shared runtime did not end within 0\.05 s of its stop; it was killed: a call still running is cut, and a charge not yet written may be lost$/m);
+});
+
+// (Windows: a SIGTERM there ends the runtime outright, so the stop closes
+// its control channel instead -- the runtime takes the disconnect as its
+// drain and exits -- and kills it only at the grace; POSIX keeps the SIGTERM)
+test('start under the daemon on Windows: the stop disconnects the runtime\'s control channel, never a SIGTERM; it ends by itself', async () => {
+  const home = installedHome();
+  const f = io(home);
+  f.platform = 'win32';
+  f.sessionKillMs = 5000;
+  let finish = null;
+  let disconnects = 0;
+  f.spawn = (cmd, args) => { f.spawned.push({cmd, args}); return {kill: (sig) => { f.killed.push(sig); finish(sig === 'SIGKILL' ? 137 : 143); }, disconnect: () => { disconnects++; setTimeout(() => finish(0), 20); }, exited: new Promise((r) => { finish = r; })}; };
+  const ac = new AbortController();
+  const done = start({passThrough: [], session: {socket: path.join(home, 'run', 'daemon', 'sessions.sock'), home, signal: ac.signal}}, ghLoggedIn(f));
+  await new Promise((r) => setTimeout(r, 50));
+  ac.abort();
+  assert.strictEqual(await done, 0);
+  assert.strictEqual(disconnects, 1);
+  assert.deepStrictEqual(f.killed, [], 'no signal: it drained and ended by itself');
+});
+
+test('start under the daemon on Windows: a runtime still there at the grace after its disconnect is killed, said', async () => {
+  const home = installedHome();
+  const f = io(home);
+  f.platform = 'win32';
+  f.sessionKillMs = 50;
+  let finish = null;
+  let disconnects = 0;
+  f.spawn = (cmd, args) => { f.spawned.push({cmd, args}); return {kill: (sig) => { f.killed.push(sig); if (sig === 'SIGKILL') finish(1); }, disconnect: () => { disconnects++; }, exited: new Promise((r) => { finish = r; })}; };
+  const ac = new AbortController();
+  const done = start({passThrough: [], session: {socket: path.join(home, 'run', 'daemon', 'sessions.sock'), home, signal: ac.signal}}, ghLoggedIn(f));
+  await new Promise((r) => setTimeout(r, 50));
+  ac.abort();
+  await done;
+  assert.strictEqual(disconnects, 1);
+  assert.deepStrictEqual(f.killed, ['SIGKILL']);
+  assert.match(f.err, /the shared runtime did not end within 0\.05 s of its stop; it was killed/);
+});
+
 test('start in session mode passes on the runtime\'s listening message', async () => {
   const home = installedHome();
   const f = io(home);
@@ -996,8 +1089,8 @@ test('start --home names the home, over COUNTINGHOUSE_HOME; --own-runtime is tak
   const f = io(other);   // COUNTINGHOUSE_HOME names another home
   assert.strictEqual(await main(['start', '--stdio', '--own-runtime', '--home', home, '--moduleSandbox', 'audit'], f), 0, f.err);
   const {args} = f.spawned[0];
-  // --home is taken by its real path (macOS: /var is a link to /private/var)
-  assert.strictEqual(valueOf(args, '--storePath'), path.join(fs.realpathSync(home), 'store'), 'the --home given, not COUNTINGHOUSE_HOME');
+  // --home is taken by the kernel's real path (macOS: /var is a link to /private/var; Windows: a short name spelled long)
+  assert.strictEqual(valueOf(args, '--storePath'), path.join(fs.realpathSync.native(home), 'store'), 'the --home given, not COUNTINGHOUSE_HOME');
   assert.ok(!args.includes('--own-runtime') && !args.includes('--home'), 'neither reaches the runtime');
   assert.strictEqual(valueOf(args, '--moduleSandbox'), 'audit', 'the pass-through still does');
 });
@@ -1170,11 +1263,16 @@ test('start in session mode sends the daemon\'s restore first, passes the table\
   };
   const told = [];
   let request = null;
+  const progress = [];
   const table = {type: 'restore', sessions: [], declines: []};
-  start({passThrough: [], session: {socket: path.join(home, 'run', 'daemon', 'sessions.sock'), home, restore: () => table, onTold: (m) => told.push(m), onControl: (fn) => { request = fn; }}}, f);
+  start({passThrough: [], session: {socket: path.join(home, 'run', 'daemon', 'sessions.sock'), home, restore: () => table, onTold: (m) => told.push(m), onControl: (fn) => { request = fn; }, onProgress: (w) => progress.push(w)}}, f);
   for (let i = 0; i < 100 && deliver == null; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.deepStrictEqual(progress, [], 'nothing before the runtime says it is ready');
   deliver({type: 'ready'});
   for (let i = 0; i < 100 && sent.length === 0; i++) await new Promise((r) => setTimeout(r, 10));
+  // (its progress, for the daemon's wait past its plain bound: its control channel up, then its table taken -- Matt, 12-01)
+  for (let i = 0; i < 100 && progress.length < 2; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.deepStrictEqual(progress, ['control', 'table']);
   assert.strictEqual(sent[0].type, 'restore', 'the restore is the first request');
   assert.deepStrictEqual(Object.assign({}, sent[0], {id: undefined}), Object.assign({}, table, {id: undefined}));
   for (const m of [{type: 'session-resume', session: 'a'.repeat(32), hash: 'f'.repeat(64)}, {type: 'session-state', session: 'a'.repeat(32), state: {}}, {type: 'session-gone', session: 'a'.repeat(32)}, {type: 'decline', kind: 'pack', at: 1}, {type: 'idle'}, {type: 'busy'}]) deliver(m);
@@ -1274,8 +1372,27 @@ test('a runtime of its own gets an allowlisted environment: no client credential
     OPENAI_API_KEY: 'client-1', ANTHROPIC_API_KEY: 'client-2', GITHUB_TOKEN: 'client-3', GH_TOKEN: 'client-4', AWS_SECRET_ACCESS_KEY: 'client-5', SOME_OTHER: 'client-6', NODE_OPTIONS: '--require /tmp/x.js'}});
   await start({passThrough: []}, f);
   const {env} = f.spawned[0];
-  assert.deepStrictEqual(Object.keys(env).sort(), ['COUNTINGHOUSE_ACCEPTANCE', 'COUNTINGHOUSE_CREDENTIAL_1', 'HOME', 'LANG', 'LC_ALL', 'NODE_EXTRA_CA_CERTS', 'PATH', 'TMPDIR', 'TZ']);
+  // (moved on purpose, 1.1: a client's NODE_EXTRA_CA_CERTS no longer reaches the runtime; its
+  // extra certificate authorities come from the setting extraCaCerts only -- test/extra-ca.test.js)
+  assert.deepStrictEqual(Object.keys(env).sort(), ['COUNTINGHOUSE_ACCEPTANCE', 'COUNTINGHOUSE_CREDENTIAL_1', 'HOME', 'LANG', 'LC_ALL', 'PATH', 'TMPDIR', 'TZ']);
   assert.ok(!Object.values(env).some((v) => /^client-/.test(v)));
+});
+
+// (the runtime is a child, given its environment from an allowlist and the setting's trust (lib/extra-ca.js childEnv):
+// no variable Node reads at launch reaches it from start's own environment, a client's own runtime or a shared one)
+test('the runtime child gets no TLS-trust variable of start\'s own environment, own runtime or shared', async () => {
+  for (const shared of [false, true]) {
+    const home = installedHome();
+    const f = io(home, {env: {PATH: process.env.PATH, NODE_EXTRA_CA_CERTS: '/client/ca.pem', NODE_USE_SYSTEM_CA: '1', NODE_OPTIONS: '--use-openssl-ca',
+      NODE_TLS_REJECT_UNAUTHORIZED: '0', SSL_CERT_FILE: '/client/c.pem'}});
+    if (shared) await start({passThrough: [], session: {socket: path.join(home, 'run', 'daemon', 'sessions.sock'), home}}, ghLoggedIn(f));
+    else await start({passThrough: []}, f);
+    assert.strictEqual(f.spawned.length, 1, `${shared ? 'shared' : 'own'}: ${f.err}`);
+    const {env} = f.spawned[0];
+    for (const name of ['NODE_EXTRA_CA_CERTS', 'NODE_USE_SYSTEM_CA', 'NODE_OPTIONS', 'NODE_TLS_REJECT_UNAUTHORIZED', 'SSL_CERT_FILE']) {
+      assert.ok(!(name in env) && !(name.toLowerCase() in env), `${shared ? 'shared' : 'own'}: ${name}`);
+    }
+  }
 });
 
 // the Reviewer's high review of L5a, 6: the "sends" line only for what loads
@@ -1352,4 +1469,215 @@ test('start runs nothing from a home another user could change: exit 2, with the
   } finally {
     fs.chmodSync(home, 0o700);
   }
+});
+
+// The shared runtime's kill grace (1.1): after its SIGTERM, a runtime
+// with no call left still waits for its charges to be written, up to the
+// local store's UPDATE_WAIT_MS (10 s) and its margins -- countinghouse's
+// lib/shutdown.js, whose test pins that bound under 12 s. So SIGKILL comes
+// at 13 s, still under STOP_MS, the daemon's wait for a stopped runtime.
+test('the shared runtime is killed 13 s after its SIGTERM, under the daemon\'s STOP_MS', () => {
+  const {SESSION_KILL_MS} = require('../lib/start');
+  const {STOP_MS} = require('../lib/daemon');
+  assert.strictEqual(SESSION_KILL_MS, 13000);
+  assert.ok(SESSION_KILL_MS < STOP_MS, `${SESSION_KILL_MS} < ${STOP_MS}`);
+});
+
+// TLS trust reaches the runtime from the setting only: its private copy in <home>/run, never the client's variable; and
+// a copy that can't be written refuses the start (the Fable high on #260, M3 and L10)
+test('start gives the runtime the setting extraCaCerts as its private copy, never the client\'s variable; a copy that can\'t be written refuses the start', {skip: process.platform === 'win32' && 'POSIX modes'}, async () => {
+  const home = installedHome();
+  const where = require('../lib/home').layout({COUNTINGHOUSE_HOME: home});
+  const pem = path.join(fs.realpathSync.native(tmp('ch-start-ca-')), 'ca.pem');
+  fs.writeFileSync(pem, require('node:tls').rootCertificates[0] + '\n', {mode: 0o644});
+  const now = fs.existsSync(where.settings) ? JSON.parse(fs.readFileSync(where.settings, 'utf8')) : {version: 1, values: {}};
+  fs.writeFileSync(where.settings, JSON.stringify({...now, values: {...(now.values || {}), extraCaCerts: pem}}));
+  const f = io(home, {env: {GITHUB_TOKEN: 'secret', NODE_EXTRA_CA_CERTS: '/client/ca.pem'}});
+  let there = null;
+  f.duringRun = () => { there = fs.readFileSync(f.spawned[0].env.NODE_EXTRA_CA_CERTS, 'utf8'); };
+  assert.strictEqual(await start({passThrough: []}, f), 0, f.err);
+  // (its own copy, in this start's run folder, gone with it)
+  const copy = f.spawned[0].env.NODE_EXTRA_CA_CERTS;
+  assert.match(path.relative(where.run, copy), /^box-1-4242-[0-9a-f]{8}[\\/]extra-ca\.pem$/);
+  assert.strictEqual(there, require('node:tls').rootCertificates[0].trim() + '\n');
+  assert.ok(!fs.existsSync(copy));
+  const pw = require('../lib/private-write');
+  const was = pw.writePrivate;
+  pw.writePrivate = (dir, name, ...rest) => { if (name === 'extra-ca.pem') { const e = new Error('no'); e.code = 'EACCES'; throw e; } return was(dir, name, ...rest); };
+  const g = io(home);
+  try { assert.strictEqual(await start({passThrough: []}, g), 1); } finally { pw.writePrivate = was; }
+  assert.match(g.err, /extra certificate authorities \(the setting extraCaCerts\) can't be given to the runtime or npm: their private copy .*extra-ca\.pem can't be written/);
+  assert.strictEqual(g.spawned.length, 0, 'no runtime started without the trust the setting asks for');
+});
+
+// 2b: a key stored before endpoints were bound is narrowed, once, to the endpoint its module declares now: the store
+// records it (a tightening, never asked) and history says so, which status shows; a key bound already is left alone
+test('start narrows an old key to the tools its module declares, once: recorded in the store and in history', async () => {
+  const tools = ['actions_list', 'list_commits'];
+  const home = installedHome({remotes: [{...GITHUB, headers: {'X-MCP-Readonly': 'true'}, tools}]});
+  const f = io(home);
+  assert.strictEqual(await start({passThrough: []}, f), 0, f.err);
+  const b = credentialStore.readStore(home).modules.get(ACCESS).get(VAR);
+  assert.deepStrictEqual(b.endpoint, {url: 'https://api.githubcopilot.com/mcp/', headers: {'X-MCP-Readonly': 'true'}, tools});
+  const narrowed = () => fs.readFileSync(path.join(home, 'history.jsonl'), 'utf8').split('\n').filter((l) => l !== '' && JSON.parse(l).change === 'key narrowed');
+  assert.strictEqual(narrowed().length, 1);
+  assert.deepStrictEqual((({module, variable, origin, tools: t}) => ({module, variable, origin, tools: t}))(JSON.parse(narrowed()[0])), {module: ACCESS, variable: VAR, origin: GH_ORIGIN, tools});
+  assert.deepStrictEqual(f.spawned[0].remoteCredentials.modules[ACCESS][GH_ORIGIN][VAR], {slot: 'COUNTINGHOUSE_CREDENTIAL_1', url: 'https://api.githubcopilot.com/mcp/', headers: {'X-MCP-Readonly': 'true'}, tools});
+  // (the next start: bound already, nothing narrowed again)
+  const g = io(home);
+  assert.strictEqual(await start({passThrough: []}, g), 0, g.err);
+  assert.strictEqual(narrowed().length, 1);
+});
+
+// the sweep after a kill: an npm call's copy of extra certificate authorities whose process died on this host is removed;
+// a live one's, another host's, and anything of that name that is not a regular file stay
+test('start sweeps this host\'s dead npm calls\' extra-ca copies and dead starts\' folders whose runtime is gone, and nothing else', {skip: process.platform === 'win32' && 'symlinks'}, async () => {
+  const home = installedHome();
+  const run = path.join(home, 'run');
+  fs.mkdirSync(run, {recursive: true, mode: 0o700});
+  const dead = path.join(run, 'extra-ca-box-1-999-aaaaaaaa.pem');
+  const live = path.join(run, 'extra-ca-box-1-7-bbbbbbbb.pem');
+  const other = path.join(run, 'extra-ca-other-999-cccccccc.pem');
+  const folder = path.join(run, 'extra-ca-box-1-998-dddddddd.pem');
+  const link = path.join(run, 'extra-ca-box-1-997-eeeeeeee.pem');
+  const odd = path.join(run, 'extra-ca-box-1-999.pem');
+  for (const p of [dead, live, other, odd]) fs.writeFileSync(p, 'x');
+  // (a dead start's run folder whose runtime still runs is kept, with its copy; one whose runtime is gone is removed)
+  const outlived = path.join(run, 'box-1-996-ffffffff');
+  const gone = path.join(run, 'box-1-995-abababab');
+  for (const [d, childPid] of [[outlived, 7], [gone, 994]]) {
+    fs.mkdirSync(d);
+    fs.writeFileSync(path.join(d, 'run.json'), JSON.stringify({pid: 999, childPid}));
+    fs.writeFileSync(path.join(d, 'extra-ca.pem'), 'x');
+  }
+  fs.mkdirSync(folder);
+  const target = path.join(tmp('ch-sweep-target-'), 't');
+  fs.writeFileSync(target, 'keep');
+  fs.symlinkSync(target, link);
+  const f = io(home);
+  assert.strictEqual(await start({passThrough: []}, f), 0, f.err);
+  assert.ok(!fs.existsSync(dead), 'a dead call\'s removed');
+  assert.ok(fs.existsSync(path.join(outlived, 'extra-ca.pem')), 'a runtime that outlived its start keeps its copy');
+  assert.ok(!fs.existsSync(gone), 'a dead start whose runtime is gone: removed');
+  for (const p of [live, other, folder, odd]) assert.ok(fs.existsSync(p), p);
+  assert.ok(fs.lstatSync(link).isSymbolicLink(), 'a link kept');
+  assert.strictEqual(fs.readFileSync(target, 'utf8'), 'keep');
+});
+
+// (the Fable high on step 3, fail closed) a key whose first record can't be written is kept back this start, and
+// said, in business's words with the cause: given unrecorded, the next start would narrow it afresh to whatever is
+// declared then
+test('start keeps back a key whose first record can\'t be written, and says why and how to add it again', async () => {
+  const tools = ['actions_list', 'list_commits'];
+  const home = installedHome({remotes: [{...GITHUB, tools}]});
+  const real = credentialStore.bindEndpoint;
+  credentialStore.bindEndpoint = () => { const e = new Error('/x/credentials/endpoints.json could not be written (ENOSPC); nothing was stored'); e.code = 'CREDENTIALS_WRITE'; throw e; };
+  const f = io(home);
+  try {
+    assert.strictEqual(await start({passThrough: []}, f), 0, f.err);
+  } finally {
+    credentialStore.bindEndpoint = real;
+  }
+  assert.strictEqual(f.spawned[0].remoteCredentials.modules[ACCESS], undefined, 'no key in the runtime\'s file');
+  assert.ok(!Object.keys(f.spawned[0].env).some((k) => /^COUNTINGHOUSE_CREDENTIAL_/.test(k)), 'no slot in its environment');
+  // (the part is reached through its pack: said where the pack's line names it)
+  assert.match(f.err + f.out, /not loading ch-pack-ci-failure-triage: it calls ch-access-github, which is not loaded, its key kept back \(what it may be used for could not be recorded: no space left\); add it again: `[^`]*credentials add ch-access-github`/);
+  assert.strictEqual(credentialStore.readStore(home).modules.get(ACCESS).get(VAR).endpoint, undefined, 'nothing recorded');
+  // (the next start, the write working again: recorded, and given)
+  const g = io(home);
+  assert.strictEqual(await start({passThrough: []}, g), 0, g.err);
+  assert.deepStrictEqual(g.spawned[0].remoteCredentials.modules[ACCESS][GH_ORIGIN][VAR].tools, tools);
+});
+
+// <home>/run made owner-only by start, as the daemon makes it: this start's folder and the runtime's copy of the extra
+// certificate authorities are in it; a run/ that is a link is refused, its target never changed
+test('start makes <home>/run owner-only, narrows a wider one, and refuses one that is a link', {skip: process.platform === 'win32' && 'POSIX modes'}, async () => {
+  const home = installedHome();
+  const run = path.join(home, 'run');
+  fs.rmSync(run, {recursive: true, force: true});
+  const f = io(home);
+  let mode = null;
+  f.duringRun = () => { mode = fs.statSync(run).mode & 0o777; };
+  assert.strictEqual(await start({passThrough: []}, f), 0, f.err);
+  assert.strictEqual(mode, 0o700, 'made 0700');
+  fs.chmodSync(run, 0o755);
+  const g = io(home);
+  assert.strictEqual(await start({passThrough: []}, g), 0, g.err);
+  assert.strictEqual(fs.statSync(run).mode & 0o777, 0o700, 'narrowed');
+  fs.rmSync(run, {recursive: true, force: true});
+  const elsewhere = tmp('ch-run-elsewhere-');
+  fs.chmodSync(elsewhere, 0o755);
+  fs.symlinkSync(elsewhere, run, 'dir');
+  const h = io(home);
+  assert.strictEqual(await start({passThrough: []}, h), 1);
+  assert.strictEqual(h.err, `ch-local: ${home}: its run directory ${run} is not a directory (a link or a junction is refused); nothing was started\n`);
+  assert.strictEqual(h.spawned.length, 0);
+  assert.strictEqual(fs.statSync(elsewhere).mode & 0o777, 0o755, 'the link\'s target untouched');
+  assert.deepStrictEqual(fs.readdirSync(elsewhere), [], 'nothing made in it');
+  fs.rmSync(run);
+});
+
+test('the run folders on Windows: a link or junction refused before any DACL is set; each made private and checked', () => {
+  const {ensurePrivateDirs} = require('../lib/private-write');
+  const base = tmp('ch-run-win-');
+  const a = path.join(base, 'run');
+  const calls = [];
+  const acl = {makePrivateDirs: (d, r) => { calls.push(d); for (const x of d) fs.mkdirSync(x, {recursive: true}); return r.map(() => ({ok: true})); },
+    privateProblem: (name, read) => (read.ok ? null : `${name} is open`)};
+  assert.deepStrictEqual(ensurePrivateDirs([a], {platform: 'win32', winAcl: acl}), {});
+  assert.deepStrictEqual(calls, [[a]]);
+  const open = {...acl, makePrivateDirs: (d, r) => r.map(() => ({ok: false}))};
+  assert.deepStrictEqual(ensurePrivateDirs([a], {platform: 'win32', winAcl: open}), {problem: `its run directory ${a} is open`, code: 'EACCES'});
+  const failing = {...acl, makePrivateDirs: () => { const e = new Error('x'); e.code = 'EPERM'; throw e; }};
+  assert.deepStrictEqual(ensurePrivateDirs([a], {platform: 'win32', winAcl: failing}), {problem: 'its run directory could not be made private (EPERM)', code: 'EPERM'});
+  fs.rmSync(a, {recursive: true});
+  fs.symlinkSync(tmp('ch-run-win-target-'), a, process.platform === 'win32' ? 'junction' : 'dir');
+  calls.length = 0;
+  assert.deepStrictEqual(ensurePrivateDirs([a], {platform: 'win32', winAcl: acl}), {problem: `its run directory ${a} is not a directory (a link or a junction is refused)`, code: 'ELOOP'});
+  assert.deepStrictEqual(calls, [], 'no DACL set through it');
+});
+
+test('start on Windows refuses a run/ that is a junction, before anything is set through it', {skip: process.platform !== 'win32' && 'Windows only'}, async () => {
+  const home = installedHome();
+  const run = path.join(home, 'run');
+  fs.rmSync(run, {recursive: true, force: true});
+  const target = tmp('ch-run-junction-');
+  fs.symlinkSync(target, run, 'junction');
+  const f = io(home);
+  assert.strictEqual(await start({passThrough: []}, f), 1);
+  assert.strictEqual(f.err, `ch-local: ${home}: its run directory ${run} is not a directory (a link or a junction is refused); nothing was started\n`);
+  assert.strictEqual(f.spawned.length, 0);
+  assert.deepStrictEqual(fs.readdirSync(target), []);
+  fs.rmSync(run);
+});
+
+test('a run/ this user can\'t make private: refused in one line, never a throw', {skip: process.platform === 'win32' && 'POSIX modes'}, () => {
+  const {ensurePrivateDirs} = require('../lib/private-write');
+  const d = path.join(tmp('ch-run-eperm-'), 'run');
+  fs.mkdirSync(d, {mode: 0o755});
+  const was = fs.fchmodSync;
+  fs.fchmodSync = () => { const e = new Error('no'); e.code = 'EPERM'; throw e; };
+  try {
+    assert.deepStrictEqual(ensurePrivateDirs([d]), {problem: `its run directory ${d} could not be made private (EPERM)`, code: 'EPERM'});
+    // (another user's folder: the likely cause said, only when its owner was read as another's)
+    const lstat = fs.lstatSync;
+    fs.lstatSync = (p, ...rest) => { const s = lstat(p, ...rest); if (p === d) s.uid = process.geteuid() + 1; return s; };
+    try {
+      assert.deepStrictEqual(ensurePrivateDirs([d]), {problem: `its run directory ${d} could not be made private (EPERM: it belongs to another user, as after a \`sudo\` run)`, code: 'EPERM'});
+    } finally { fs.lstatSync = lstat; }
+  } finally { fs.fchmodSync = was; }
+});
+
+test('the run folders on Windows, onlyMissing: one already there is checked as not a link and left; one made now is made private', () => {
+  const {ensurePrivateDirs} = require('../lib/private-write');
+  const base = tmp('ch-run-win2-');
+  const there = path.join(base, 'there');
+  const fresh = path.join(base, 'fresh');
+  fs.mkdirSync(there);
+  const calls = [];
+  const acl = {makePrivateDirs: (d, r) => { calls.push(d); for (const x of d) fs.mkdirSync(x, {recursive: true}); return r.map(() => ({ok: true})); }, privateProblem: () => null};
+  assert.deepStrictEqual(ensurePrivateDirs([there], {platform: 'win32', winAcl: acl, onlyMissing: true}), {});
+  assert.deepStrictEqual(calls, [], 'no PowerShell run for one already there');
+  assert.deepStrictEqual(ensurePrivateDirs([there, fresh], {platform: 'win32', winAcl: acl, onlyMissing: true}), {});
+  assert.deepStrictEqual(calls, [[fresh]]);
 });

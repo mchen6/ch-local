@@ -2,15 +2,15 @@
 'use strict';
 // ch-local: the countinghouse packs' launcher.
 //
-//   ch-local install --pack <name> --from <dir>   the pack's pinned tarballs into <home>/app
-//   ch-local install [--from <dir>]               reinstalls what this home lists, at this
+//   ch-local install --pack <name>                the pack's pinned packages, from npm, into <home>/app
+//   ch-local install                              reinstalls what this home lists, at this
 //                                                 ch-local's own release: never adds a pack,
 //                                                 never moves to another release
 //   ch-local snippet <client>                     the client's config entry, on stdout alone
 //   ch-local add <client>                         writes that entry, and records it
 //   ch-local uninstall [--keep-data]              takes back what install and add wrote
 //   ch-local restart                              the shared runtime takes what is stored; its sessions resume
-//   ch-local upgrade [--check | --auto on|off]    installed and available versions; asks once (--check: never)
+//   ch-local upgrade [--yes | --check | --auto on|off]  installed and available versions; asks once (--check: never)
 //   ch-local session [--home <abs>]               what a client runs: the shared runtime through the shim, or its own
 //   ch-local start --stdio [options]              this session's own runtime with the installed packs
 //   ch-local add-pack <name> --from <dir>         another pack beside the installed ones
@@ -18,7 +18,7 @@
 //   ch-local add-module <dir>                     your own module, asked in your own terminal
 //   ch-local remove-module <name>                 one of your own modules; its data and key kept
 //   ch-local status                               the installed packs, their tools and missing credentials
-//   ch-local rollback [--yes]                     back to the release the last install replaced
+//   ch-local rollback                             back to the release the last install replaced
 //
 // The Node floor is checked before anything else is loaded, with plain
 // require names, so a Node far below it still gets a plain answer.
@@ -27,20 +27,21 @@ const {check, offerNode} = require('../lib/node-check');
 
 const CLIENT_LIST = 'claude-code|cursor|vscode|codex|claude-desktop';
 const USAGE = `usage: ch-local snippet <${CLIENT_LIST}>
-       ch-local install --pack <name> --from <directory of tarballs>
-       ch-local install [--from <directory of tarballs>]
+       ch-local install --pack <name>
+       ch-local install
                 reinstalls what this home lists, at this ch-local's own release:
                 it never adds a pack, and never moves to another release
+                (install --pack <name> --from <directory> --unreleased-pins <file>: a prepared development release, under CH_LOCAL_DEV=1)
        ch-local add-pack <name> --from <directory of tarballs>
        ch-local remove-pack <name>
        ch-local add-module <directory of your own module>
        ch-local remove-module <name>
        ch-local status
-       ch-local rollback [--yes]
+       ch-local rollback
        ch-local add <cursor|vscode|codex>
        ch-local uninstall [--keep-data]
        ch-local restart
-       ch-local upgrade [--check | --auto on|off]
+       ch-local upgrade [--yes | --check | --auto on|off]
        ch-local settings [get | set <name> <value> | reset]
        ch-local settings modules [<module>]
        ch-local settings set <module>.<setting> [<value>]
@@ -63,6 +64,13 @@ function parse(argv, {flags = [], values = []}) {
   return out;
 }
 
+// The commands that make TLS calls in their own process (through io.fetch, the one seam: test/fetch-seam.test.js):
+// install (the release, the shim) and upgrade (the check, the release, the shim; --apply-auto, start's background
+// check, is this command in a child). Only these take the full TLS-trust start (lib/extra-ca.js applyAtStart: a
+// restart, a rebuilt store or a refusal for a variable Node read at launch, then the setting's trust); every other
+// command drops the variables and nothing more (dropAtStart), and its io.fetch refuses to run (main). The runtime and
+// npm are children, given the setting's trust at each spawn (childEnv).
+const FETCHES = new Set(['install', 'upgrade']);
 // argv -> {command, ...its arguments} | null (a usage error). The command
 // line's syntax alone, the one place it is decided: main dispatches on what
 // this returns, and the hints' pin (test/command-line.test.js) parses every
@@ -88,10 +96,9 @@ function parseCommand(argv) {
     case 'remove-pack': return one() ? {command, pack: rest[0]} : null;
     case 'add-module': return one() ? {command, dir: rest[0]} : null;
     case 'remove-module': return one() ? {command, name: rest[0]} : null;
-    case 'rollback': {
-      const a = parse(rest, {flags: ['--yes']});
-      return a == null || a.positional.length > 0 ? null : {command, yes: a.flags['--yes'] === true};
-    }
+    // (no --yes: rolling back past a security fix is confirmed where
+    // lib/confirm-rule.js says, and a rollback past none asks nothing)
+    case 'rollback': return rest.length === 0 ? {command} : null;
     case 'status': return rest.length === 0 ? {command} : null;
     case 'restart': return rest.length === 0 ? {command} : null;
     case 'add': return rest.length === 1 ? {command, client: rest[0]} : null;
@@ -137,13 +144,15 @@ function parseCommand(argv) {
       return null;
     }
     case 'upgrade': {
-      const a = parse(rest, {values: ['--auto'], flags: ['--apply-auto', '--check']});
+      const a = parse(rest, {values: ['--auto'], flags: ['--apply-auto', '--check', '--yes']});
       if (a == null || a.positional.length > 0) return null;
       // (--check is read-only: never with another mode; the medium on the
       // easy upgrades, 1)
       if (a.flags['--check'] && (a.values['--auto'] !== undefined || a.flags['--apply-auto'])) return null;
       if (a.flags['--apply-auto'] && a.values['--auto'] !== undefined) return null;
-      return {command, auto: a.values['--auto'], check: a.flags['--check'] === true, applyAuto: a.flags['--apply-auto'] === true};
+      // (--yes confirms installing a newer version: never with --check, --auto or --apply-auto)
+      if (a.flags['--yes'] && (a.flags['--check'] || a.flags['--apply-auto'] || a.values['--auto'] !== undefined)) return null;
+      return {command, auto: a.values['--auto'], check: a.flags['--check'] === true, applyAuto: a.flags['--apply-auto'] === true, yes: a.flags['--yes'] === true};
     }
     default: return null;
   }
@@ -151,17 +160,17 @@ function parseCommand(argv) {
 
 function snippetCommand(client, io) {
   const {snippet, CLIENTS} = require('../lib/snippets');
-  const {launcherPath} = require('../lib/home');
   if (!CLIENTS.includes(client)) {
     if (client !== undefined) io.stderr.write(`ch-local: unknown client "${client}"\n`);
     io.stderr.write(USAGE);
     return 2;
   }
-  const {home} = require('../lib/home');
-  const h = home(io.env, io.homedir);
+  // (the home taken once: its launcher under the same spelling)
+  const where = require('../lib/home').layout(io.env, io.homedir);
+  const h = where.home;
   const found = require('../lib/shim-binary').shimFor({home: h, locate: io.locateShim ?? undefined});
   if (found.note != null) io.stderr.write(found.note);
-  const {text, note} = snippet(client, {node: io.node, launcher: launcherPath(io.env, io.homedir), home: h});
+  const {text, note} = snippet(client, {node: io.node, launcher: where.launcher, home: h});
   io.stdout.write(text);
   if (note != null) {
     io.stderr.write(note);
@@ -174,6 +183,11 @@ function snippetCommand(client, io) {
 }
 
 async function main(argv, io) {
+  // (a command outside FETCHES never makes a TLS call: its store may be one the environment shaped at launch)
+  if (argv.length > 0 && !FETCHES.has(argv[0])) {
+    const command = String(argv[0]).replace(/[^a-z-]/g, '').slice(0, 40) || 'this';
+    io.fetch = async () => { throw new Error(`the ${command} command makes no TLS call of its own; this one was refused (a bug)`); };
+  }
   if (!check(io.version).ok) {
     io.stderr.write(`ch-local: needs Node 22.16 or later; this is ${io.version}\n`);
     await offerNode(io);
@@ -209,8 +223,8 @@ async function main(argv, io) {
     if (command === 'snippet') return snippetCommand(p.client, io);
     if (command === 'install') {
       const code = await require('../lib/install').install({pack: p.pack, from: p.from, unreleasedPins: p.unreleasedPins}, io);
-      // asked once whether to turn automatic upgrades on (off with no
-      // terminal), and the last line, what to do next (A-firstrun d1): a
+      // the notice, once, that automatic upgrades are on by default
+      // (lib/auto-default.js), and the last line, what to do next (A-firstrun d1): a
       // first install's, never a reinstall's (the medium on the install
       // hints, 10). A reinstall at a terminal still asks for a credential
       // a module is missing, as every install does; with none, it names
@@ -229,9 +243,10 @@ async function main(argv, io) {
     if (command === 'remove-pack') return await require('../lib/packs-command').removePack({pack: p.pack}, io);
     if (command === 'add-module') return await require('../lib/own-command').addModule({dir: p.dir}, io);
     if (command === 'remove-module') return await require('../lib/own-command').removeModule({name: p.name}, io);
-    if (command === 'rollback') return await require('../lib/rollback').rollback({yes: p.yes}, io);
+    if (command === 'rollback') return await require('../lib/rollback').rollback({}, io);
     if (command === 'status') return await require('../lib/packs-command').status({}, io);
-    if (command === 'restart') return await require('../lib/restart-command').restart({}, io);
+    // (with no shared runtime running, restart starts one, as a session would: Matt, 12-01)
+    if (command === 'restart') return await require('../lib/restart-command').restart({}, Object.assign(io, {spawnDaemon: (args, {handoff}) => require('../lib/handoff-io').spawnDaemon(args[2], args, {handoff, env: process.env})}));
     if (command === 'add') return await require('../lib/clients').add(p.client, io);
     if (command === 'credentials') return await require('../lib/credentials-command').credentials({action: p.action, name: p.name, to: p.to}, io);
     if (command === 'uninstall') return await require('../lib/uninstall').uninstall({keepData: p.keepData}, io);
@@ -266,52 +281,22 @@ async function main(argv, io) {
         // (whose it is, and how open, is the session's choice to judge: a
         // home the shared runtime's daemon would refuse runs the session's
         // own runtime, said -- never a session that ends here)
-        home = fs.realpathSync(v);
+        // (the kernel's real path, as every home path here is taken: the JS one spells some Windows paths otherwise)
+        const r = kernelHome(v);
+        if (r.problem != null) { io.stderr.write(`ch-local session: ${r.problem}\n`); return 2; }
+        home = r.home;
       }
+      // (run from outside the home -- npx, as the MCP Registry's listing starts it, or a checkout: the home's own launcher
+      // takes the session, as the plugin's entry hands it over; the home decides from there)
+      const handed = await sessionFromOutside(home, io);
+      if (handed !== null) return handed;
       return await require('../lib/session').session({home}, io);
     }
     if (command === 'start') {
       const rest = p.rest;
-      // ch-local's own options, before any pass-through runtime flag: the
-      // native shim's hand-over is `start --stdio --own-runtime --home <abs>`
-      // (#236 section 5), so a client's COUNTINGHOUSE_HOME can't pick the home
-      let i = 1;
-      let home = null;
-      // the shim's hand-over says why the session can't share
-      // (--own-runtime-reason, a short token: token, credential,
-      // conditions-failed; --own-runtime-why: the conditions check's own
-      // words), told to the client in its first result's notice (#236
-      // section 5). An older shim sends neither: then only that it runs its own.
-      let ownRuntime = null;
-      for (;;) {
-        if (rest[i] === '--own-runtime') { i += 1; ownRuntime = ownRuntime || {}; continue; }
-        if (rest[i] === '--own-runtime-reason' || rest[i] === '--own-runtime-why') {
-          const v = rest[i + 1];
-          // only on the shim's hand-over, after --own-runtime, and never an option as its value
-          if (ownRuntime == null || typeof v !== 'string' || v.startsWith('--')) { io.stderr.write(`ch-local start: ${rest[i]} needs --own-runtime before it and a value\n`); return 2; }
-          if (rest[i] === '--own-runtime-reason') ownRuntime.reason = /^[a-z][a-z-]{0,31}$/.test(v) ? v : 'unknown';
-          // cut and cleaned at the source (lib/clean-text.js)
-          else ownRuntime.why = require('../lib/clean-text').cleanText(v, 200);
-          i += 2;
-          continue;
-        }
-        if (rest[i] === '--home') {
-          const v = rest[i + 1];
-          const {isFullPath} = require('../lib/home');
-          if (typeof v !== 'string' || !isFullPath(v)) { io.stderr.write('ch-local start: --home must be an absolute path\n'); return 2; }
-          let st = null;
-          const fs = require('node:fs');
-          try { st = fs.statSync(v); } catch (err) { st = null; }
-          if (st == null || !st.isDirectory()) { io.stderr.write(`ch-local start: --home ${v} is not a directory\n`); return 2; }
-          home = fs.realpathSync(v);
-          const owned = require('../lib/home').homeOwnershipProblem(home);
-          if (owned != null) { io.stderr.write(`ch-local start: --home ${v}: ${owned}\n`); return 2; }
-          i += 2;
-          continue;
-        }
-        break;
-      }
-      return await require('../lib/start').start({passThrough: rest.slice(i), home, ownRuntime}, io);
+      const o = startOptions(rest);
+      if (o.problem != null) { io.stderr.write(`ch-local start: ${o.problem}\n`); return 2; }
+      return await require('../lib/start').start({passThrough: rest.slice(o.next), home: o.home !== undefined ? o.home : null, ownRuntime: o.ownRuntime}, io);
     }
     if (command === 'settings') return await require('../lib/settings-command').settings({action: p.action, name: p.name, value: p.value}, io);
     if (command === 'upgrade') {
@@ -319,14 +304,19 @@ async function main(argv, io) {
       // environment (lib/auto-upgrade.js); it re-checks everything itself
       if (p.applyAuto) {
         const r = await require('../lib/auto-apply').autoApply({io});
+        // (the open sessions' line BEFORE the outcome's line: a start of an older release keeps only the last line, so it
+        // keeps the upgrade line and its way back; this release's start says the two in the passed order --
+        // lib/auto-upgrade.js, the Reviewer on #262)
+        for (const l of r.after || []) io.stdout.write(`${l}\n`);
         if (r.line != null) io.stdout.write(`${r.line}\n`);
         return 0;
       }
-      return await require('../lib/upgrade').upgrade({auto: p.auto, check: p.check}, io);
+      return await require('../lib/upgrade').upgrade({auto: p.auto, check: p.check, yes: p.yes}, io);
     }
   } catch (err) {
-    // (a home that can't be placed: COUNTINGHOUSE_HOME relative, or on Windows no absolute LOCALAPPDATA: one line, exit 2)
-    if (err.code === 'HOME_RELATIVE' || err.code === 'HOME_NO_LOCALAPPDATA') { io.stderr.write(`ch-local: ${err.message}\n`); return 2; }
+    // (a home that can't be placed: COUNTINGHOUSE_HOME relative; on Windows no absolute LOCALAPPDATA, a home on a network
+    // share (a mapped drive's too), or on a drive the kernel can't answer for: one line, exit 2)
+    if (err.code === 'HOME_RELATIVE' || err.code === 'HOME_NO_LOCALAPPDATA' || err.code === 'HOME_ON_SHARE' || err.code === 'HOME_UNRESOLVED') { io.stderr.write(`ch-local: ${err.message}\n`); return 2; }
     throw err;
   }
   return usage();
@@ -365,7 +355,7 @@ function realIo() {
     }),
     fetch: (url, options) => globalThis.fetch(url, options),
     pid: process.pid,
-    // A terminal to ask on: rollback over a security fix asks, or needs --yes.
+    // A terminal to ask on: where lib/confirm-rule.js confirms a change.
     get interactive() { return Boolean(process.stdin.isTTY); },
     // A terminal both ways (credentials add: the prompt seen, the typing not)
     get terminal() { return Boolean(process.stdin.isTTY && process.stderr.isTTY); },
@@ -373,6 +363,8 @@ function realIo() {
     get stdinIsTTY() { return Boolean(process.stdin.isTTY); },
     // (add-module's lines are seen: standard output a terminal too)
     get stdoutTTY() { return Boolean(process.stdout.isTTY); },
+    // (stderr's, for the language of what is said there: lib/locale.js)
+    get stderrTTY() { return Boolean(process.stderr.isTTY); },
     readHidden: (prompt) => require('../lib/hidden-input').readHidden(prompt),
     // standard input, read whole up to max bytes (credentials add --to: a
     // key piped in); more than max is cut there, and the caller refuses it
@@ -444,8 +436,15 @@ function realIo() {
       const out = output != null ? 'pipe' : 'inherit';
       const child = require('child_process').spawn(cmd, args, {stdio: control ? ['inherit', out, out, 'ipc'] : 'inherit', env, detached, windowsHide: true});
       if (output != null && control) { output.forward(child.stdout); output.forward(child.stderr); }
+      // (spawned: an 'error' after this is no failed start -- a control
+      // message sent once the channel closed (the Windows stop closes it
+      // while the runtime drains), a kill that failed: the runtime still
+      // runs, and its own exit answers; as lib/session.js takes it)
+      let spawned = false;
+      child.on('spawn', () => { spawned = true; });
       const exited = new Promise((resolve) => {
         child.on('error', (err) => {
+          if (spawned) return;
           const line = `ch-local: could not start the runtime (${err.code || err.message})\n`;
           process.stderr.write(line);
           // (a shared runtime's: in its log too)
@@ -455,13 +454,164 @@ function realIo() {
         child.on('exit', (code, signal) => resolve(code != null ? code : (signal != null ? 1 : 0)));
       });
       return {kill: (signal) => { try { child.kill(signal); } catch (err) { /* already gone */ } }, exited, pid: child.pid,
-        ...(control ? {send: (m) => child.send(m), onMessage: (fn) => child.on('message', fn)} : {})};
+        // (a send once the channel is closed answers false, never an 'error')
+        ...(control ? {send: (m) => (child.connected ? child.send(m, () => {}) : false), onMessage: (fn) => child.on('message', fn),
+          // (the control channel closed: a shared runtime takes that as its
+          // drain, then exits -- the Windows stop, lib/start.js)
+          disconnect: () => { try { if (child.connected) child.disconnect(); } catch (err) { /* already gone */ } }} : {})};
     }
   };
 }
 
+// start's own options, before any pass-through runtime flag: the native shim's hand-over is `start --stdio --own-runtime
+// --home <abs>` (#236 section 5), so a client's COUNTINGHOUSE_HOME can't pick the home. The shim's hand-over says why the
+// session can't share (--own-runtime-reason, a short token: token, credential, conditions-failed; --own-runtime-why: the
+// conditions check's own words), told to the client in its first result's notice (#236 section 5); an older shim sends
+// neither: then only that it runs its own. The one reading of them, for start and for the trust it runs under
+// (trustWhere): rest is what follows `start` (`--stdio`, then these). Each --home is checked as it is read
+// (startHome), the last one taken. -> {home (its real path; undefined when not given), ownRuntime, next: where the
+// pass-through begins, problem (the words a refusal says, or null)}
+function startOptions(rest) {
+  let i = 1;
+  let home;
+  let ownRuntime = null;
+  for (;;) {
+    if (rest[i] === '--own-runtime') { i += 1; ownRuntime = ownRuntime || {}; continue; }
+    if (rest[i] === '--own-runtime-reason' || rest[i] === '--own-runtime-why') {
+      const v = rest[i + 1];
+      // only on the shim's hand-over, after --own-runtime, and never an option as its value
+      if (ownRuntime == null || typeof v !== 'string' || v.startsWith('--')) return {problem: `${rest[i]} needs --own-runtime before it and a value`};
+      if (rest[i] === '--own-runtime-reason') ownRuntime.reason = /^[a-z][a-z-]{0,31}$/.test(v) ? v : 'unknown';
+      // cut and cleaned at the source (lib/clean-text.js)
+      else ownRuntime.why = require('../lib/clean-text').cleanText(v, 200);
+      i += 2;
+      continue;
+    }
+    if (rest[i] === '--home') {
+      const h = startHome(rest[i + 1]);
+      if (h.problem != null) return {problem: h.problem};
+      home = h.home;
+      i += 2;
+      continue;
+    }
+    break;
+  }
+  return {home, ownRuntime, next: i, problem: null};
+}
+// A --home folder (there, a directory) by the kernel's real path -> {home} | {problem}: a folder this user can't read
+// said so; a drive the kernel can't answer for, in lib/home.js's words
+function kernelHome(v) {
+  try { return {home: require('node:fs').realpathSync.native(v)}; } catch (e) {
+    const code = e.code || e.message;
+    if (e.code === 'EPERM' || e.code === 'EACCES') return {problem: `--home ${v} could not be read (${code})`};
+    return {problem: `the home folder (${v}) can't be resolved on this drive (${code}): install ch-local with its home on a local drive (set COUNTINGHOUSE_HOME to a folder there, then run install)`};
+  }
+}
+// start's --home value: an absolute path to a directory this user owns, as its real path by the kernel (never the JS
+// one, which spells some Windows paths otherwise) -> {home, problem}
+function startHome(v) {
+  const {isFullPath, homeOwnershipProblem} = require('../lib/home');
+  if (typeof v !== 'string' || !isFullPath(v)) return {problem: '--home must be an absolute path'};
+  const fs = require('node:fs');
+  let st = null;
+  try { st = fs.statSync(v); } catch (err) { st = null; }
+  if (st == null || !st.isDirectory()) return {problem: `--home ${v} is not a directory`};
+  const r = kernelHome(v);
+  if (r.problem != null) return {problem: r.problem};
+  const home = r.home;
+  const owned = homeOwnershipProblem(home);
+  if (owned != null) return {problem: `--home ${v}: ${owned}`};
+  return {home, problem: null};
+}
+
+// The home whose setting decides a fetching command's own TLS trust (only FETCHES take it): the command's own --home
+// where its syntax has one, else the environment's home rule; null when that is no home (no trust added; the command
+// itself then refuses it) -- trust follows the home the command acts on
+function trustWhere(argv, env) {
+  const {layout, isFullPath} = require('../lib/home');
+  let home;
+  const c = parseCommand(argv);
+  if (c != null && Object.prototype.hasOwnProperty.call(c, 'home') && c.home !== undefined) home = c.home;
+  else if (argv.includes('--home')) home = null;
+  if (home === null || (home !== undefined && (typeof home !== 'string' || !isFullPath(home)))) return null;
+  try { return layout(home !== undefined ? {...env, COUNTINGHOUSE_HOME: home} : env); } catch (err) { return null; }
+}
+
+// `session` from outside the home (npx, as the MCP Registry's listing starts it, or a checkout) -> null when this copy is
+// the home's own launcher or there is no home (today's path: the session says what to do), or an exit code: the home's
+// launcher refused in the plugin entry's words, or not there. Otherwise the home's launcher takes over this process
+// (clients/claude-code/bin/launch.js runHome: one rule for every way into a home from outside it -- the home, its bin/
+// and its launcher this user's and private, the launcher a file and no link), with `session --home <the home>`, stdio
+// as given, its exit code and a stop passed through: the home is the truth, even an older release than this copy.
+// home: --home's kernel path, or null for the environment's home rule (lib/home.js layout: its identity and its refusal
+// of a share, said by today's path).
+async function sessionFromOutside(home, io) {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const env = io.env || process.env;
+  // (handed this session by a launcher already, never handed on again, so no loop: "exec:<this pid>", as execve keeps
+  // it, or "spawn:<the parent's pid>", as a spawned child has it -- runHome's own two ways. A client can name either
+  // too, about itself; what that gets it is only this copy's own session, as before the hand-over existed: no check is
+  // skipped by it, and the home's code is never what it runs)
+  const launch = require('../clients/claude-code/bin/launch.js');
+  const handedBy = env[launch.HANDED];
+  delete env[launch.HANDED];
+  if (handedBy === `exec:${process.pid}` || handedBy === `spawn:${process.ppid}`) return null;
+  let where;
+  try { where = require('../lib/home').layout(home != null ? {...env, COUNTINGHOUSE_HOME: home} : env); } catch (err) { return null; }
+  if (require('../lib/packs').runsFromHome(where)) return null;
+  if (!fs.existsSync(where.home)) return null;
+  // (another user's home goes the way it went before: the session refuses it -- "owned by …; nothing was started",
+  // exit 2 -- before anything of it runs; never "not installed" from a launcher this user can't read)
+  if (require('../lib/session').ownerProblem(where.home, io.platform || process.platform) != null) return null;
+  const launcher = path.join(where.home, 'bin', 'ch-local.js');
+  let found = null;
+  try { found = fs.lstatSync(launcher); } catch (err) {
+    if (err.code !== 'ENOENT') { io.stderr.write(`ch-local session: ${launcher} could not be read (${err.code || err.message}); nothing was started\n`); return 2; }
+  }
+  // (a home with no launcher: never this copy run as if it were the home's; a link -- dangling or not -- goes to the
+  // checks, which refuse it)
+  if (found == null) {
+    // (the install's command for this home, its COUNTINGHOUSE_HOME included, as `ch-local clients` says it)
+    io.stderr.write(`ch-local session: the launcher is not installed at ${launcher}; install it with: ${require('../lib/command-line').hintCommand(where, 'install --pack ci-failure-triage', io.platform || process.platform)}\n`);
+    return 1;
+  }
+  const set = typeof env.COUNTINGHOUSE_HOME === 'string' && env.COUNTINGHOUSE_HOME !== '';
+  const named = home != null ? ['COUNTINGHOUSE_HOME', home] : set ? ['COUNTINGHOUSE_HOME', env.COUNTINGHOUSE_HOME] : ['LOCALAPPDATA', env.LOCALAPPDATA];
+  const failWith = (line) => { io.stderr.write(`ch-local session: ${line}\n`); process.exit(1); };
+  const dropped = io.extraCa != null && Array.isArray(io.extraCa.dropped) ? io.extraCa.dropped : [];
+  const r = launch.runHome(launcher, ['session', '--home', where.home], {named, dropped, failWith});
+  if (r != null && r.problem != null) {
+    io.stderr.write(`ch-local session: ${r.share === true ? r.problem : `${r.problem}; nothing was started`}\n`);
+    return 2;
+  }
+  return await r;
+}
+
 function run() {
-  main(process.argv.slice(2), realIo()).then((code) => { process.exitCode = code; }, (err) => {
+  // TLS trust from the setting extraCaCerts only, never this process's inherited environment (a client's or a
+  // terminal's): first, before any command and any TLS use (lib/extra-ca.js; 1.1). Every command drops the variables;
+  // a fetching one (FETCHES) also takes the setting's trust, and for a variable Node read at launch, on POSIX it
+  // becomes itself again without it (the same pid and stdio), and on Windows, where Node can't rebuild its store, it
+  // refuses to run. Any other command makes no TLS call of its own, so it neither restarts nor refuses.
+  const ca = require('../lib/extra-ca');
+  const extraCa = FETCHES.has(process.argv[2]) ? ca.applyAtStart(trustWhere(process.argv.slice(2), process.env)) : ca.dropAtStart();
+  if (extraCa.action === 'restart') {
+    try {
+      process.execve(process.execPath, [process.execPath, ...process.execArgv, ...process.argv.slice(1)], process.env);
+    } catch (err) {
+      process.stderr.write(`ch-local: ${ca.restartFailedLine(err.code || 'an error', extraCa.dropped)}\n`);
+      process.exitCode = 1;
+      return;
+    }
+  }
+  if (extraCa.action != null && extraCa.action.refuse != null) {
+    process.stderr.write(`ch-local: ${extraCa.action.refuse}\n`);
+    process.exitCode = 2;
+    return;
+  }
+  const io = Object.assign(realIo(), {extraCa});
+  main(process.argv.slice(2), io).then((code) => { process.exitCode = code; }, (err) => {
     process.stderr.write(`ch-local: ${err && err.message ? err.message : err}\n`);
     process.exitCode = 1;
   });
@@ -469,4 +619,4 @@ function run() {
 
 if (require.main === module) run();
 
-module.exports = {main, run, parseCommand, realIo};
+module.exports = {main, run, parseCommand, realIo, trustWhere, startOptions, FETCHES};

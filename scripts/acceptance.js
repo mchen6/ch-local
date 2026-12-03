@@ -16,7 +16,10 @@
 //      countinghouse_validate_module and countinghouse_validate_plan (the
 //      three for building your own module: countinghouse #499); one
 //      ci_failure_triage call answers with a receipt marked "(acceptance
-//      stand-in)", its standIn naming github; the
+//      stand-in)", its standIn naming github; countinghouse_settings'
+//      requestTimeout default is the installed ch-local's own default (what
+//      the settings tool tells the model is the default ch-local starts
+//      with); the
 //      usage report counts those calls in its standIn section, none as real;
 //      then the user's own module (A-own-skill; ch-local#113): added
 //      before the start -- through add-module's question answered y on a
@@ -76,27 +79,46 @@ const EXTRA_CANCELLED = '42954667398';
 // nothing more, so the fifth run is never listed.
 // (tied to the pack's recording, newest first: 43082260306, the extra
 // cancelled 42954667398, 42774486556, 42773488341, then 42772162587; and to its
-// four listings at once, so the first four make one batch)
+// four listings at once, so the first four make one batch. They are recorded
+// pull-request runs: they are in the window only because the stand-in serves
+// the recording's runs as pushes, runsOf below)
 const LIMITED_REPO = 'mchen6/countinghouse-limited';
+// A third triage, of a third name: the recording exactly as recorded, its
+// events untouched, so window trust is checked end to end as a user meets it
+// (the triaged run a pull request's, the other runs of its workflow that a
+// fork could start left out, and the summary saying so)
+const AS_RECORDED_REPO = 'mchen6/countinghouse-as-recorded';
+// the pack's own counted events (ch-pack-ci-failure-triage lib/chain.js OWN_EVENTS)
+const OWN_EVENTS = ['push', 'schedule', 'workflow_dispatch', 'merge_group', 'release', 'repository_dispatch'];
 const LIMITED_RUN = '42774486556';
 const NEVER_LISTED = '42772162587';
 function recordedAnswer(fixtures, tool, args) {
   const recorded = (name) => JSON.parse(fs.readFileSync(path.join(fixtures, `${name}.json`), 'utf8')).result;
-  const runsOf = () => JSON.parse(recorded('list_workflow_runs').content[0].text).workflow_runs
+  // (every run as a push: the pack counts only the runs a fork can't start,
+  // and the window's other runs these checks name are recorded pull-request
+  // runs, so as recorded its window would hold none of them; the triaged run
+  // counts whatever started it, and another workflow's runs are dropped by
+  // their workflow either way. The recording as recorded is checked too, by
+  // AS_RECORDED_REPO's triage.) body: the recording's parsed text, read once
+  const runsOf = (body) => body.workflow_runs
+    .map((r) => ({...r, event: 'push'}))
     .map((r) => (String(r.id) === EXTRA_CANCELLED ? {...r, conclusion: 'cancelled'} : r));
   if (tool === 'actions_list' && args.method === 'list_workflow_runs') {
-    // (the recording as it is, unless it holds the run answered as cancelled)
+    // (the recording as it is, unless a run of it is changed: an event made a
+    // push, or the run answered as cancelled; rebuilt, its other fields kept)
     const result = recorded('list_workflow_runs');
+    if (`${args.owner}/${args.repo}` === AS_RECORDED_REPO) return result;
     const body = JSON.parse(result.content[0].text);
-    if (!body.workflow_runs.some((r) => String(r.id) === EXTRA_CANCELLED)) return result;
-    return {content: [{type: 'text', text: JSON.stringify({...body, workflow_runs: runsOf()})}]};
+    const runs = runsOf(body);
+    if (JSON.stringify(runs) === JSON.stringify(body.workflow_runs)) return result;
+    return {...result, content: [{...result.content[0], text: JSON.stringify({...body, workflow_runs: runs})}, ...result.content.slice(1)]};
   }
   if (tool === 'actions_list' && args.method === 'list_workflow_jobs' && `${args.owner}/${args.repo}` === LIMITED_REPO && String(args.resource_id) === LIMITED_RUN) {
     return {isError: true, content: [{type: 'text', text: `failed to list workflow jobs: GET https://api.github.com/repos/${LIMITED_REPO}/actions/runs/${LIMITED_RUN}/jobs: 429 Too Many Requests []`}]};
   }
   if (tool === 'actions_list' && args.method === 'list_workflow_jobs' && String(args.resource_id) === '42775507169') return recorded('list_workflow_jobs');
   if (tool === 'actions_list' && args.method === 'list_workflow_jobs') {
-    const runs = runsOf();
+    const runs = runsOf(JSON.parse(recorded('list_workflow_runs').content[0].text));
     const run = runs.find((r) => String(r.id) === args.resource_id);
     return run != null && run.conclusion !== 'success' && !FAILED.includes(run.conclusion) ? {content: [{type: 'text', text: JSON.stringify({jobs: {total_count: 0, jobs: []}})}]} : null;
   }
@@ -384,7 +406,9 @@ function writeOwnModule(dir) {
   const svc = 'urn:ch-local-acceptance:serviceID:ownService';
   fs.mkdirSync(path.join(dir, 'handlers', 'ownService'), {recursive: true});
   fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({name: OWN_NAME, version: '1.0.0', private: true, countinghouse: {role: 'scenario',
-    remotes: [{name: 'github', transport: 'streamable-http', url: `${GITHUB}/mcp/`, headers: {[OWN_HEADER]: OWN_NAME}, credential: {env: 'OWN_GITHUB_TOKEN', header: 'Authorization', scheme: 'Bearer'}}]}}, null, 2));
+    remotes: [{name: 'github', transport: 'streamable-http', url: `${GITHUB}/mcp/`, headers: {[OWN_HEADER]: OWN_NAME}, credential: {env: 'OWN_GITHUB_TOKEN', header: 'Authorization', scheme: 'Bearer'},
+      // (the remote tools its one tool calls: every key is given for named tools)
+      tools: ['list_commits']}]}}, null, 2));
   fs.writeFileSync(path.join(dir, 'api.json'), JSON.stringify({device: {friendlyName: OWN_NAME, manufacturer: 'ch-local-acceptance', modelDescription: 'The acceptance run\'s own module: counts a repository\'s recent commits through GitHub\'s origin.',
     serviceList: {[svc]: {actionList: [{name: OWN_TOOL, description: 'Counts the recent commits of a repository (owner/name).', input: {schema: `/ownService/${OWN_TOOL}/input`}, output: {schema: `/ownService/${OWN_TOOL}/output`}}]}}}}, null, 2));
   fs.writeFileSync(path.join(dir, 'schema.json'), JSON.stringify({$schema: 'https://json-schema.org/draft/2020-12/schema', $id: '#/', type: 'object',
@@ -621,6 +645,27 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
     const packCalls = standIn.state.calls.length;
     check('install to first result in under 5 minutes', report.timings.firstResult - report.timings.built < LIMIT_MS, `${report.timings.firstResult - report.timings.built} ms`);
 
+    // The two requestTimeout defaults in step: ch-local passes its own (the
+    // stored value, else its default) at every start (lib/start.js
+    // settingArgs), and the runtime's settings tool shows its own default
+    // beside it. A fresh home stores none, so get's default must be the
+    // installed ch-local's, or the model is told a default ch-local doesn't
+    // start with (countinghouse #677). Only the default: the value is
+    // ch-local's by design, and a ceiling on the host may lower it. (After
+    // the first result, so its time isn't counted in it.)
+    let ownDefault;
+    try {
+      ownDefault = require(path.join(home, 'app', 'node_modules', '@countinghouse', 'ch-local', 'lib', 'settings.js')).ALLOWLIST.requestTimeout.default;
+    } catch (err) {
+      ownDefault = err;
+    }
+    const got = await mcp.request('tools/call', {name: 'countinghouse_settings', arguments: {action: 'get'}});
+    const timeoutRow = got.result != null && got.result.structuredContent != null && Array.isArray(got.result.structuredContent.settings)
+      ? got.result.structuredContent.settings.find((r) => r.name === 'requestTimeout') : undefined;
+    check('countinghouse_settings\' requestTimeout default is the installed ch-local\'s own',
+      Number.isInteger(ownDefault) && timeoutRow != null && timeoutRow.default === ownDefault,
+      `ch-local's: ${ownDefault instanceof Error ? ownDefault.message : ownDefault}; get's row: ${JSON.stringify(timeoutRow !== undefined ? timeoutRow : got).slice(0, 1000)}`);
+
     const usage = await mcp.request('tools/call', {name: 'countinghouse_usage_report', arguments: {}});
     // The stand-in's calls are no measurement: in no total, only in standIn (countinghouse #128).
     const report1 = usage.result && usage.result.structuredContent ? usage.result.structuredContent : null;
@@ -653,6 +698,21 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
       seenOwn.length > 0 && seenOwn.every((r) => r.who === 'own') && seenPack.length > 0 && seenPack.every((r) => r.who === 'pack') &&
       seenOwn.length + seenPack.length === standIn.state.seen.length && standIn.state.refused === 0 && standIn.state.unexpected.length === 0,
       JSON.stringify({calls: standIn.state.calls, by: standIn.state.by, seen: standIn.state.seen, unexpected: standIn.state.unexpected}));
+
+    // window trust end to end, on the recording as recorded: the triaged
+    // pull request's run still triages, the other runs of its workflow that a
+    // fork could start are left out (as many as the recording holds), and the
+    // summary says so
+    const raw = JSON.parse(JSON.parse(fs.readFileSync(path.join(fixtures, 'list_workflow_runs.json'), 'utf8')).result.content[0].text).workflow_runs;
+    const triagedRun = raw.find((r) => String(r.id) === '42775507169');
+    const leftOutWant = raw.filter((r) => String(r.id) !== '42775507169' && r.workflow_id === triagedRun.workflow_id && typeof r.event === 'string' && r.event !== '' && !OWN_EVENTS.includes(r.event)).length;
+    const asRecorded = await mcp.request('tools/call', {name: 'ci_failure_triage', arguments: {repo: AS_RECORDED_REPO}});
+    const ar = asRecorded.result && asRecorded.result.structuredContent ? asRecorded.result.structuredContent : null;
+    check('window trust on the recording as recorded: the triaged pull request\'s run triages, the other runs a fork could start are left out, and the summary says so',
+      asRecorded.result != null && asRecorded.result.isError !== true && ar != null && ar.run != null && ar.run.id === '42775507169' && triagedRun.event === 'pull_request' &&
+      leftOutWant > 0 && ar.coverage != null && ar.coverage.runsLeftOut === leftOutWant &&
+      typeof ar.summary === 'string' && ar.summary.includes('left out, started by a pull request or another event the pack doesn\'t count'),
+      JSON.stringify({want: leftOutWant, run: ar != null ? ar.run : null, coverage: ar != null ? ar.coverage : null, summary: ar != null ? ar.summary : asRecorded}).slice(0, 1500));
 
     // the own module's server calls, like the pack's: the stand-in's, none
     // as a real server call
@@ -704,9 +764,24 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
     const serverRecords = records.filter((r) => r.server != null && r.bytesIn !== undefined);
     check('every server-call usage record is marked mapped', serverRecords.length > 0 && serverRecords.every((r) => r.mapped === true), `${serverRecords.length} records`);
 
-    const un = spawnSync(node, [launcher, 'uninstall'], {env: launcherEnv(home), input: 'yes\n', encoding: 'utf8', timeout: 60000});
+    // uninstall is confirmed at a terminal (lib/confirm-rule.js): a yes piped in removes nothing
+    const piped = spawnSync(node, [launcher, 'uninstall'], {env: launcherEnv(home), input: 'yes\n', encoding: 'utf8', timeout: 60000});
+    check('a piped uninstall is refused, the home kept', piped.status === 2 && /uninstall is confirmed at a terminal/.test(piped.stderr) && fs.existsSync(home),
+      `${piped.status} ${piped.stderr.slice(-500)}`);
+    // (on Windows, the way out for Git Bash, whose window node doesn't see as a terminal, said under it)
+    if (process.platform === 'win32') {
+      check('on Windows, the refusal names the way out of Git Bash', /if this is Git Bash, which ch-local can't see as a terminal: run it in PowerShell or cmd, or with `winpty` in front/.test(piped.stderr),
+        piped.stderr.slice(-500));
+    }
+    // then at a terminal: the installed ch-local's own command, its io a terminal that answers yes (no pty here,
+    // the same on every OS; the refusal above is what a pipe gets)
+    const installedBin = path.join(home, 'app', 'node_modules', '@countinghouse', 'ch-local', 'bin', 'ch-local.js');
+    const atTerminal = `const b = require(${JSON.stringify(installedBin)}); const io = b.realIo();
+      Object.defineProperty(io, 'interactive', {get: () => true}); io.ask = async () => 'yes';
+      b.main(['uninstall'], io).then((c) => { process.exitCode = c; }, (e) => { console.error(e); process.exitCode = 1; });`;
+    const un = spawnSync(node, ['-e', atTerminal], {env: launcherEnv(home), encoding: 'utf8', timeout: 60000});
     mark('uninstalled');
-    check('uninstall leaves nothing', un.status === 0 && !fs.existsSync(home), `${un.status} ${un.stderr.slice(-500)}`);
+    check('uninstall at a terminal leaves nothing', un.status === 0 && !fs.existsSync(home), `${un.status} ${un.stderr.slice(-500)}`);
     return report.checks.every((c) => c.ok) ? 0 : 1;
   };
   let code = 1;

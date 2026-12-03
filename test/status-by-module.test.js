@@ -41,7 +41,7 @@ test('the modules first, then the packs: a header, each module with what it is, 
   assert.strictEqual(code, 0, err);
   const r = record(s.home);
   const versions = r.runtime.versions;
-  assert.match(out, new RegExp(`^ch-local ${versions['@countinghouse/ch-local'].replace(/\./g, '\\.')}, countinghouse ${versions.countinghouse.replace(/\./g, '\\.')}\nthe shared runtime's shim: none recorded \\(each session runs its own runtime\\)\nmodules:\n`));
+  assert.match(out, new RegExp(`^ch-local ${versions['@countinghouse/ch-local'].replace(/\./g, '\\.')}, countinghouse ${versions.countinghouse.replace(/\./g, '\\.')}\nthe shared runtime's shim: none recorded \\(each session runs its own runtime\\)\nconfirmations: a loosening, a rollback past a security fix and uninstall are confirmed at a terminal \\(the default\\)\nmodules:\n`));
   assert.strictEqual(lineOf(out, 'ch-pack-ci-failure-triage'), 'on; tools: ci_failure_triage');
   assert.strictEqual(lineOf(out, 'ch-access-github'), 'part; credential GITHUB_TOKEN -> https://api.githubcopilot.com (stored)');
   assert.strictEqual(lineOf(out, 'ch-step-redact'), 'part');
@@ -158,4 +158,37 @@ test('a module turned off still shows its stored credential', async () => {
   require('../lib/settings').setSetting(require('../lib/home').layout({COUNTINGHOUSE_HOME: s.home}, '/nonexistent'), 'enabled.@countinghouse/ch-pack-ci-failure-triage', 'off', {by: 'cli'});
   const {out} = await statusOf(s.io());
   assert.strictEqual(lineOf(out, 'ch-access-github'), 'part; credential GITHUB_TOKEN -> https://api.githubcopilot.com (stored)');
+});
+
+// Optional calls (pack 2's design, business's words, 11-30): a pack whose part it calls only optionally has no
+// credential is on, and its line says what it loses and the command that adds one; the part is still a part.
+test('a pack whose optional part has no credential is on, saying so, with the command that adds one', async () => {
+  const s = await installed();
+  const where = layout({COUNTINGHOUSE_HOME: s.home});
+  const scenario = '@countinghouse/ch-pack-ci-failure-triage';
+  const dir = require('../lib/store-paths').versionDir(where, scenario, record(s.home).modules[scenario].version);
+  const pj = path.join(dir, 'package.json');
+  const mode = fs.statSync(pj).mode;
+  fs.chmodSync(dir, 0o755); fs.chmodSync(pj, 0o644);
+  const pkg = JSON.parse(fs.readFileSync(pj, 'utf8'));
+  const toGithub = pkg.countinghouse.calls.filter((c) => c.startsWith('ch-access-github/'));
+  fs.writeFileSync(pj, JSON.stringify({...pkg, countinghouse: {...pkg.countinghouse, optionalCalls: toGithub, optionalWithout: {'ch-access-github': 'no run is read'}}}));
+  fs.chmodSync(pj, mode);
+  const {out} = await statusOf(s.io({GITHUB_TOKEN: 'secret'}));
+  assert.strictEqual(lineOf(out, 'ch-pack-ci-failure-triage'),
+    `on; tools: ci_failure_triage; no run is read, since its optional part ch-access-github has no credential: \`${said(s.home, 'credentials add ch-access-github')}\` adds one`);
+  assert.strictEqual(lineOf(out, 'ch-access-github'), 'part');
+  assert.ok(!out.includes('secret'));
+});
+
+// A client's environment that carried TLS variables is in status, from the once-per-home record: the shared route says
+// it only on a stderr most clients hide (the re-check of #260; business's words)
+test('status names the TLS variables a client\'s environment carried, from the record, never their values', async () => {
+  const s = await installed();
+  const before = (await statusOf(s.io())).out;
+  assert.doesNotMatch(before, /a client's environment carried/);
+  const where = require('../lib/home').layout({COUNTINGHOUSE_HOME: s.home});
+  require('../lib/extra-ca').tellIgnoredOnce(where, ['NODE_EXTRA_CA_CERTS', 'NODE_OPTIONS'], () => {});
+  const {out} = await statusOf(s.io());
+  assert.match(out, /^a client's environment carried NODE_EXTRA_CA_CERTS and NODE_OPTIONS' certificate flags, which countinghouse doesn't use \(seen [^)]+\): to trust extra certificate authorities, run `[^`]*settings set extraCaCerts <file>` at a terminal, or `[^`]*settings set extraCaCerts system` for the operating system's certificate store$/m);
 });

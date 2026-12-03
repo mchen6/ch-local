@@ -142,7 +142,7 @@ const pinOf = (name, version, n) => ({version, integrity: integrityOf(name, vers
 // (the shipped floors name the shipped pack's modules: a test release with
 // its own pack carries none)
 const ownDoc = () => {
-  const {floors, ...shipped} = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'lib', 'release-pins.json'), 'utf8'));
+  const {floors, ...shipped} = require('./release-base').releaseBase();
   void floors;
   return {...shipped, packs: {a: {modules: [A, P]}}, modules: {[A]: DA, [P]: DP}, pins: {[A]: pinOf(A, '1.0.0', 1), [P]: pinOf(P, '2.0.0', 2)}};
 };

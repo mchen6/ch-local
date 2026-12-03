@@ -13,13 +13,18 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {parseReleasePins, additions} = require('../lib/release-pins');
 
-const shipped = () => JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'lib', 'release-pins.json'), 'utf8'));
+// the shipped file itself, as lib/allowlist.js reads it; and the base a test builds its own release on (test/release-base.js:
+// what only a release writes cleared, so the cases hold on main and in the release commit alike)
+const shippedFile = () => JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'lib', 'release-pins.json'), 'utf8'));
+const shipped = require('./release-base').releaseBase;
 const SHA = `sha512-${'A'.repeat(86)}==`;
 const pin = (v = '1.2.3') => ({version: v, integrity: SHA, repository: 'mchen6/ch-pack-ci-failure-triage', repositoryId: 1000001, ownerId: 2000002, workflow: '.github/workflows/publish.yml', tag: `v${v}`});
 const problemOf = (doc) => parseReleasePins(doc).problem;
 
 test('the shipped file parses (version 2), and lib/allowlist.js reads its packs, descriptions, origins and pins from it, unchanged for its callers', () => {
-  const r = parseReleasePins(shipped());
+  const r = parseReleasePins(shippedFile());
+  // (and as an upgrade reads it, from its bytes: JSON only, within the size bound)
+  assert.strictEqual(parseReleasePins(fs.readFileSync(path.join(__dirname, '..', 'lib', 'release-pins.json'))).problem, undefined, 'the shipped bytes parse');
   assert.strictEqual(r.problem, undefined, r.problem);
   const {ALLOWLIST, ALLOWED_ORIGINS, originsOf} = require('../lib/allowlist');
   assert.deepStrictEqual(ALLOWLIST.packs, r.pins.packs);
@@ -250,11 +255,13 @@ test('floors: optional; each a strict version of a module some pack lists, or of
   // the shipped floors: the redaction and GitHub fixes (A-redact), the
   // credential-leak fixes of 11-21 (report's userinfo, pack 1's step names),
   // the runs list that was lost (access-github), pack 1's fixes of 0.7.2 and
-  // 0.7.3 with the parts' fixes they need, 0.7.4's README of its known
-  // limits, and every part's README true of the release; and the runtime
+  // 0.7.3 with the parts' fixes they need, the known limits in pack 1's
+  // README (0.7.4's of the verdict, 0.7.5's of text outside ASCII in
+  // assertion values, 0.7.6's intro of one call's GitHub reading); every
+  // part's README true of the release; and the runtime
   // whose store refuses a corrupt file it never saw whole, which status's
   // store lines describe (countinghouse 8.0.0)
-  assert.deepStrictEqual(d.floors, {countinghouse: '8.0.0', '@countinghouse/ch-access-github': '0.3.2', '@countinghouse/ch-pack-ci-failure-triage': '0.7.4', '@countinghouse/ch-step-dedupe': '0.1.3',
+  assert.deepStrictEqual(d.floors, {countinghouse: '8.0.0', '@countinghouse/ch-access-github': '0.3.2', '@countinghouse/ch-pack-ci-failure-triage': '0.7.6', '@countinghouse/ch-step-dedupe': '0.1.3',
     '@countinghouse/ch-step-error-patterns': '0.3.1', '@countinghouse/ch-step-failure-signature': '0.2.2', '@countinghouse/ch-step-log-clean': '0.2.5',
     '@countinghouse/ch-step-owner-hint': '0.1.3', '@countinghouse/ch-step-redact': '0.2.5', '@countinghouse/ch-step-report': '0.4.6'});
   assert.strictEqual(problemOf(d), undefined);
@@ -269,8 +276,8 @@ test('floors: optional; each a strict version of a module some pack lists, or of
     // (the runtime has a floor too: its store's refusal of a corrupt file)
     [(x) => { x.pins.countinghouse = Object.assign(pin('7.1.2'), {repository: 'mchen6/countinghouse'}); }, /countinghouse 7\.1\.2 is below its floor 8\.0\.0/],
     [(x) => { x.floors['@countinghouse/ch-shim-linux-x64'] = '1.0.0'; }, /floor for @countinghouse\/ch-shim-linux-x64 names no module/],
-    // (a pack's own module has a floor too: pack 1's README of 0.7.4)
-    [(x) => { x.pins['@countinghouse/ch-pack-ci-failure-triage'] = Object.assign(pin('0.7.3'), {repository: 'mchen6/ch-pack-ci-failure-triage'}); }, /ch-pack-ci-failure-triage 0\.7\.3 is below its floor 0\.7\.4/]
+    // (a pack's own module has a floor too: pack 1's README of 0.7.6)
+    [(x) => { x.pins['@countinghouse/ch-pack-ci-failure-triage'] = Object.assign(pin('0.7.5'), {repository: 'mchen6/ch-pack-ci-failure-triage'}); }, /ch-pack-ci-failure-triage 0\.7\.5 is below its floor 0\.7\.6/]
   ]) {
     const x = shipped();
     mutate(x);
@@ -294,15 +301,46 @@ test('belowFloor: semver precedence, pre-releases below their version, a non-ver
   assert.strictEqual(belowFloor('0.10.0', '0.2.3'), false);
   assert.strictEqual(belowFloor('0.2.2', '0.2.3'), true);
   for (const v of ['0.2.3-rc.1', '0.2.2-rc.1', '0.2', 'x', '', undefined]) assert.strictEqual(belowFloor(v, '0.2.3'), true, String(v));
-  assert.deepStrictEqual(require('../lib/allowlist').ALLOWLIST.floors, shipped().floors, 'the allowlist carries the floors');
+  assert.deepStrictEqual(require('../lib/allowlist').ALLOWLIST.floors, shippedFile().floors, 'the allowlist carries the floors');
 });
 
 // (the medium on the docs PR: a key of release this ch-local doesn't read
 // marks a later format, as a top-level one does)
 test('an unknown key in release is a later format', () => {
   const {parseReleasePins} = require('../lib/release-pins');
-  const base = JSON.parse(require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'lib', 'release-pins.json'), 'utf8'));
+  const base = shipped();
   const r = parseReleasePins({...base, release: {...base.release, later: 1}});
   assert.ok(r.problem != null);
   assert.strictEqual(r.later, true);
+});
+
+// Every ch-local released so far (1.0.1 included) refuses a whole release whose release-pins.json breaks one of its own
+// rules: it installs nothing (the 1.0.1 -> 1.1 gate run, 11-30: a note of 223 characters). This ch-local's validator
+// (the first test here) could loosen a rule a later release relies on while 1.0.1 still refuses it, so the shipped
+// bytes go through 1.0.1's own validator too: test/fixtures/v1.0.1-release-pins (its README says what each file is).
+// Each vendored file's sha256, so the claim that they are 1.0.1's holds without the tag in the checkout: the five whole
+// files' as `git show v1.0.1:lib/<f>.js | sha256sum` gives them, the two trimmed ones' as they are (the README).
+const V101_SHA256 = {
+  'release-pins.js': 'b18d3d0f3e781ebfc41c842e530ceb20357dce762d143b492e1592b94766ff39',
+  'names.js': '7cb2f7375ef72529042f4f1de87e2e84a4e58e003c0aaf9f41b8741a465b76d0',
+  'release-tags.js': '6c2eb25e4360d4af343bf16c663297fdc612fc47a55881dbc9952f02df76713d',
+  'semver-order.js': 'd30826e27032ec9d2dc1e3d57a98c51bab6a2f72358afba40f7b7326587bff69',
+  'clean-text.js': '02a58a60e664d5830f7e6122299118fc7256f4bd693ac11b393357e01f6ac7a0',
+  'credential-store.js': '4898802520b3a2b2a51a83e68b90a7fef661a89f4dfad4f25cc3d856f52acd58',
+  'describe-module.js': '917ce2bd21372b50ccc1bd1592e321c762d273afdcee2bfaec27aee86ee2cc0b'
+};
+test('the vendored 1.0.1 validator is the one pinned: every file, and nothing else, by its sha256', () => {
+  const dir = path.join(__dirname, 'fixtures', 'v1.0.1-release-pins', 'lib');
+  assert.deepStrictEqual(fs.readdirSync(dir).sort(), Object.keys(V101_SHA256).sort());
+  for (const [f, sha] of Object.entries(V101_SHA256)) {
+    assert.strictEqual(require('node:crypto').createHash('sha256').update(fs.readFileSync(path.join(dir, f))).digest('hex'), sha, f);
+  }
+});
+
+test('the shipped release-pins.json passes 1.0.1\'s own validator, so a 1.0.1 home can take this release', () => {
+  const bytes = fs.readFileSync(path.join(__dirname, '..', 'lib', 'release-pins.json'));
+  const r = require('./fixtures/v1.0.1-release-pins/lib/release-pins').parseReleasePins(bytes);
+  assert.strictEqual(r.problem, undefined, r.problem);
+  assert.notStrictEqual(r.later, true, 'a format 1.0.1 takes for a later one');
+  assert.ok(r.pins != null && r.pins.v === 2);
 });

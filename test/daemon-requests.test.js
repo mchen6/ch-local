@@ -12,7 +12,7 @@ const path = require('node:path');
 const {requestUpgrade, requestRestart, readRequests} = require('../lib/daemon-requests');
 
 const home = () => {
-  const h = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-rq-')));
+  const h = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-rq-')));
   fs.mkdirSync(path.join(h, 'run', 'daemon'), {recursive: true, mode: 0o700});
   fs.chmodSync(path.join(h, 'run'), 0o700);
   fs.chmodSync(path.join(h, 'run', 'daemon'), 0o700);
@@ -112,9 +112,9 @@ test('Windows (injected): a daemon directory whose DACL is not private gets no r
   try {
     const dir = path.join(h, 'run', 'daemon');
     const user = 'S-1-5-21-1-2-3-1001';
-    const priv = () => ({user, owner: user, otherAces: false, rules: [{sid: user, rights: 2032127, type: 'Allow', inheritOnly: false}]});
-    const open = () => ({user, owner: user, otherAces: false, rules: [{sid: 'S-1-1-0', rights: 2032127, type: 'Allow', inheritOnly: false}]});
-    const flows = () => ({user, owner: user, otherAces: false, rules: [{sid: 'S-1-1-0', rights: 2032127, type: 'Allow', inheritOnly: true}]});
+    const priv = () => ({user, owner: user, otherAces: false, reader: 'directory', rules: [{sid: user, rights: 2032127, type: 'Allow', inheritOnly: false}]});
+    const open = () => ({user, owner: user, otherAces: false, reader: 'directory', rules: [{sid: 'S-1-1-0', rights: 2032127, type: 'Allow', inheritOnly: false}]});
+    const flows = () => ({user, owner: user, otherAces: false, reader: 'directory', rules: [{sid: 'S-1-1-0', rights: 2032127, type: 'Allow', inheritOnly: true}]});
     for (const acl of [open, flows, () => { throw new Error('denied'); }]) {
       assert.strictEqual(await requestUpgrade(h, {platform: 'win32', fileAcl: acl}), false);
       assert.ok(!fs.existsSync(path.join(dir, 'requests')));

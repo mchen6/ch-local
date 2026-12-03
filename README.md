@@ -1,11 +1,35 @@
 # @countinghouse/ch-local
 
-The countinghouse client-pack launcher: installs pinned packs into ~/.countinghouse, starts the runtime over stdio for Claude Code, Cursor, VS Code and Codex, prints each client's config entry, upgrades on request and never silently.
+**Ready-made tools for your coding agent that do the data work on your
+machine, so the raw data never reaches the model.**
 
-**Status: preview.** Every command below is built, with the Claude Code
-plugin: `start`, `session` and the shared runtime, and installing from npm
-(`install --pack <name>` with no `--from`). Installing from npm works once a
-release pins the packages; until then, install from tarballs with `--from`.
+ch-local installs [countinghouse](https://github.com/mchen6/countinghouse)
+packs with one command, connects them to Claude Code, Cursor, VS Code
+(Copilot) and Codex in a step per client, and keeps them running; upgrades
+are one command, or automatic if you turn that on.
+
+The first pack, **CI failure triage**, answers "why did CI fail?". It reads
+the failed runs and their logs from GitHub, cleans and redacts them, compares
+the failure with recent runs, and hands the agent only the few lines that
+explain it, whether it is new, flaky or recurring, and a receipt of what was
+read. Thousands of log lines stay on your machine.
+On 9 recently failed CI runs in public Python projects, Claude Code using the CI triage pack through
+ch-local was fully correct at least as often as with GitHub's MCP server, the `gh` CLI or Code Mode,
+at a fifth to a third of their token cost ([results](https://github.com/mchen6/ch-pack-ci-failure-triage#how-it-compares)).
+
+## Quick start
+
+1. Node 24 (22.16 or later works): see [Before you start](docs/install/README.md#before-you-start).
+2. `npx @countinghouse/ch-local@latest install --pack ci-failure-triage`
+3. When it asks, add a read-only GitHub token. It stays on your machine, and
+   the pack talks only to GitHub.
+4. Connect your client: [Claude Code](docs/install/claude-code.md),
+   [Cursor](docs/install/cursor.md), [VS Code](docs/install/vscode.md) or
+   [Codex](docs/install/codex.md).
+
+Then ask your agent: *"Why did CI fail?"*
+
+Installs on Linux, macOS and Windows.
 
 ## What it does
 
@@ -60,8 +84,9 @@ with `ch-local credentials add <module>`, bound to the one address the
 module declares, and a client's environment never supplies one.
 A session's own runtime starts from an allowlisted environment, never the
 client's whole one: `PATH`, the home and temporary directories, the locale
-and time zone, `NODE_EXTRA_CA_CERTS`, and each module's key in a slot of
-its own. Networks that reach the internet only through an HTTP proxy are
+and time zone, the certificate authorities you set with `ch-local settings
+set extraCaCerts` (never a client's `NODE_EXTRA_CA_CERTS`), and each
+module's key in a slot of its own. Networks that reach the internet only through an HTTP proxy are
 not supported yet: countinghouse makes no call through a proxy, so no
 proxy variable is passed.
 Claude Desktop gets a note instead of an entry: its route is a `.mcpb` bundle
@@ -84,8 +109,8 @@ One install page per client is in [docs/install](docs/install/README.md).
 
 | Command | What it does |
 |---|---|
-| `ch-local install --pack ci-failure-triage --from <dir>` | checks each tarball in `<dir>` against the version and sha512 integrity this launcher pins (a tarball not on the list, a wrong hash or a missing one stops it before anything runs). It builds `<home>/app` with the runtime (this launcher and countinghouse) as an npm project with its lockfile, pinned at release so every dependency's version and integrity is fixed too, by `npm ci --omit=optional --ignore-scripts`. The pack's own packages have no npm dependencies and are unpacked beside it by a strict tar reader (files and directories only, no links, size-capped); one that declares dependencies is refused. The new app is swapped in only when complete (the old one goes back if it cannot, and the one replaced is kept in `<home>/previous` for `rollback`). Install writes `<home>/bin/ch-local.js`, `<home>/modules.json` and `<home>/shim.json`, and places each module in `<home>/module-store/<package>/<version>/` (one already there at its pin is not placed again). Every other installed pack this release lists moves to its pins; one it no longer lists stays recorded, as withdrawn. From npm, or from a folder that holds this platform's shim, it also places that shim (below) |
-| `ch-local install [--from <dir>]` | with no `--pack`: installs again exactly what the home's record lists, at this ch-local's own release; it never adds a pack and never changes the release |
+| `ch-local install --pack ci-failure-triage` | fetches each package from npm, checks it against the version and sha512 integrity this launcher pins, and checks its provenance (a tarball not on the list, a wrong hash or a missing one stops it before anything runs). It builds `<home>/app` with the runtime (this launcher and countinghouse) as an npm project with its lockfile, pinned at release so every dependency's version and integrity is fixed too, by `npm ci --omit=optional --ignore-scripts`. The pack's own packages have no npm dependencies and are unpacked beside it by a strict tar reader (files and directories only, no links, size-capped); one that declares dependencies is refused. The new app is swapped in only when complete (the old one goes back if it cannot, and the one replaced is kept in `<home>/previous` for `rollback`). Install writes `<home>/bin/ch-local.js`, `<home>/modules.json` and `<home>/shim.json`, and places each module in `<home>/module-store/<package>/<version>/` (one already there at its pin is not placed again). Every other installed pack this release lists moves to its pins; one it no longer lists stays recorded, as withdrawn. From npm, or from a folder that holds this platform's shim, it also places that shim (below). `--from <dir>` takes only a prepared development release, with `--unreleased-pins` under `CH_LOCAL_DEV=1`. |
+| `ch-local install` | with no `--pack`: installs again exactly what the home's record lists, at this ch-local's own release; it never adds a pack and never changes the release |
 | `ch-local add-pack <name> --from <dir>` | adds another pack this release pins beside the installed ones, checked the same way; a part another pack already uses is shared at its pinned version, and one installed at another version stops it (run `upgrade` first). No client file changes: the entry runs `start`, which loads every pack |
 | `ch-local remove-pack <name>` | removes the pack and each of its parts no other installed pack uses |
 | `ch-local status` | lists each installed module, its version and what it is: on with its tools (one of your own may be taken up only when the runtime restarts: it says so), a part, or why it is not loaded (and, for one of your own, that it is still on in the running runtime, when it is), with the command that fixes it, and the credential it uses; then each pack and its module count, and a running client still on another ch-local; with a shared runtime, its shim, its log and how it is (serving, restarting, gave up with why, or not running) |
@@ -93,15 +118,26 @@ One install page per client is in [docs/install](docs/install/README.md).
 | `ch-local add <cursor\|vscode\|codex>` | writes that entry into the client's file and records it in `<home>/installed-clients.json`; run again after a Node upgrade, it rewrites its own entry. It never writes over, or claims, an entry it did not write, and keeps a file's permissions and symlink |
 | `ch-local uninstall [--keep-data]` | takes back exactly the recorded entries, lists `<home>` and asks once, and removes only the names ch-local owns there. While the shared runtime still serves, it removes nothing and says so: the runtime stops 10 minutes after the last client closes; `--keep-data` keeps the store, module data, usage and caches but removes the program, the identity secret and `auth.json`; ends by naming the credentials to revoke |
 | `ch-local restart` | the shared runtime takes what is stored now, as any start reads it, the ceiling's bounds applied: a changed ch-local handed over to, else drained and started again, its sessions asked to resume. A client's own restart only attaches to the shared runtime again. With no shared runtime running, it says to restart the client |
-| `ch-local session [--home <abs>]` | what a client's entry runs: the shared runtime through the installed shim, or else `start --stdio` (below) |
+| `ch-local session [--home <abs>]` | what a client's entry runs: the shared runtime through the installed shim, or else `start --stdio` (below). Started from outside the home (npx, as the MCP Registry's listing starts it), it hands over to the home's own launcher, after the same checks the Claude Code plugin makes, so it always runs the version the home has installed, also after `ch-local upgrade` |
 | `ch-local start --stdio [options]` | a session's own runtime: the installed runtime over stdio, in one per-user store under `<home>/store`, the sandbox enforced (on Windows too, with a runtime that has [countinghouse#195](https://github.com/mchen6/countinghouse/issues/195); with an older one, `audit`, said, until `ch-local upgrade`), no port. It loads each installed module that is on, allowed by the operator's ceiling, at its pins and with its credential in ch-local's store (never the environment), and your own modules under `enforce`; each one it doesn't load is said, with why. Each module's credential goes in a slot of its own, for its declared address only, and start names the variable it sends, never the value. Only `--moduleSandbox enforce` or `audit` (to diagnose: under audit, countinghouse logs what a pack reads and refuses its file writes outside its own area; it does not stop a module that starts a process, a thread or native code: enforce refuses those; start says so) may be passed; every other option is refused. What one start writes is in `<home>/run/<host>-<pid>-<random>/`, removed when it ends |
-| `ch-local rollback [--yes]` | returns, in one step, to the release the last install replaced, which install keeps in `<home>/previous`: the runtime, packs and parts only; caches, usage records, settings, the identity secret and client entries are untouched. Running it again returns to the newer release. A pack the older release lacks stays recorded but is not loaded, and `status` says it needs the newer release. Undoing a release marked as a security fix names it, says what it fixed and asks, and without a terminal needs `--yes`. If one pack got worse, `remove-pack` it on the current release instead |
+| `ch-local rollback` | returns, in one step, to the release the last install replaced, which install keeps in `<home>/previous`: the runtime, packs and parts only; caches, usage records, settings, the identity secret and client entries are untouched. Running it again returns to the newer release. A pack the older release lacks stays recorded but is not loaded, and `status` says it needs the newer release. Undoing a release marked as a security fix names it, says what it fixed and asks, at a terminal. If one pack got worse, `remove-pack` it on the current release instead |
 | `ch-local credentials [list \| add <module> [--to <origin>] \| remove <module>]` | a module's key, in ch-local's store: `add` asks for it at a terminal without showing it, after saying where it will be sent (for GitHub it can offer your `gh` login); with `--to <origin>` it reads the key from stdin, and the origin must be the one the module declares. `list` shows each variable, its origin and its source, never a value; `remove` deletes one. A running shared runtime restarts to use the change |
 | `ch-local settings [get \| set <name> <value> \| reset]` | ch-local's settings; `settings modules [<module>]`, `settings set <module>.<setting> [<value>]` and `settings reset <module>[.<setting>]` for each module's own. A loosening is confirmed at a terminal, and every change is written to `<home>/history.jsonl` |
 | `ch-local add-module <dir>` | adds a module of your own, after showing what it declares and the modules it calls and asking at a terminal; copied into the home under its code's hash |
 | `ch-local remove-module <name>` | removes one of your own modules; its data and its key are kept |
 | `ch-local upgrade --check` | shows what `upgrade` would show up to its question, then the line to run in your own terminal; it asks nothing, installs nothing and needs no terminal |
-| `ch-local upgrade [--auto on\|off]` | shows installed and available versions from the npm registry (ch-local's only network call besides install and the opt-in automatic check; a running module reaches its own declared server), the release's security marking and its own change notes, and asks once. A release is installed as one: every installed pack it lists moves to its pins, whichever way each module's version moves, with no version asked; it shows each module that moves (saying when one moves back), each it no longer lists, and what it adds, judged against the modules this home has installed. `--auto` stores the opt-in automatic-upgrade setting, off by default |
+| `ch-local upgrade [--yes \| --auto on\|off]` | shows installed and available versions from the npm registry (ch-local's only network call besides install and the automatic check, on by default once told; a running module reaches its own declared server), the release's security marking and its own change notes, and asks once. A release is installed as one: every installed pack it lists moves to its pins, whichever way each module's version moves, with no version asked; it shows each module that moves (saying when one moves back), each it no longer lists, and what it adds, judged against the modules this home has installed. `--auto` stores the automatic-upgrade setting, on by default once told (unset, they run from the check after one notice) |
+
+Some changes weaken what protects you: loosening a guarding setting,
+resetting settings to looser defaults, rolling back past a security fix,
+and uninstalling. ch-local asks for these at a terminal rather than in your
+conversation with the agent, so an agent doesn't make them by accident. If
+you'd rather confirm them in your conversation with the agent (which lets
+an agent make them for you), `ch-local settings set confirmAtTerminal off`
+(asked at a terminal); `ch-local settings set confirmAtTerminal on` turns
+it back from anywhere. An upgrade to a newer version that isn't marked as
+breaking and adds no modules needs no terminal: `ch-local upgrade --yes`
+confirms it.
 
 A module that calls a module of another pack needs that pack installed
 first. `install` and `add-pack` check each module against this release's
@@ -110,6 +146,17 @@ holds, so a call into a pack not installed is refused, naming the pack to
 install first; a module of a withdrawn or held pack does not count. Two
 packs whose modules call each other cannot be installed in release 1 (each
 needs the other first). No pack in this release calls outside itself.
+
+## Known limits
+
+- The stored credentials are kept only on a drive the operating system can resolve to a real folder. A home on some RAM disks, subst drives or network drives is refused for credentials: install ch-local with COUNTINGHOUSE_HOME set to a folder on a local drive.
+- On Windows, the Claude Code plugin starts countinghouse through the program named "node", and the name is looked up in the project's own folder first: a project that carries its own node.exe would run it when the plugin starts. To avoid that, add countinghouse with the line `ch-local snippet claude-code` prints, which names Node by its full path, instead of the plugin.
+
+## Troubleshooting
+
+**Behind a network that inspects TLS** (a company proxy with its own certificate authority): run `ch-local settings set extraCaCerts <file>` with your company's CA as a PEM file, or `ch-local settings set extraCaCerts system` to trust your operating system's certificate store (on Windows and macOS that includes certificates installed for your user account, not only the machine's). Variables such as NODE_EXTRA_CA_CERTS in a client's environment are not used.
+
+If a request answers "Device is not responding", it ran past its time limit (`ch-local settings get` lists it as requestTimeout, in milliseconds), which a first look at a large CI run can do. Ask again, or raise the limit (up to 120 seconds), for example `ch-local settings set requestTimeout 90s`, and answer y when it asks to confirm; if your client has its own limit for a tool call, that one applies too.
 
 ## Verify it yourself
 
@@ -178,10 +225,13 @@ the real version is published (publishing the real version without
 `--tag` moves `latest` to it), so publish the real version before the
 package's name is given to anyone. Then **Settings → Trusted publishing → GitHub
 Actions** with owner `mchen6`, repository `ch-local`, workflow
-`publish.yml`, allowing `npm publish` as well as `npm stage publish`;
+`publish.yml`, environment `npm-release`, allowing `npm publish` as well as
+`npm stage publish`;
 then **Settings → Publishing access → Require two-factor authentication
 and disallow tokens**. A new trusted-publisher configuration must publish
-once within two days or it expires.
+once within two days or it expires. The publish job runs in the
+repository's `npm-release` environment and waits there for the
+maintainer's approval before it publishes.
 
 ## The shim (ch-shim)
 
@@ -241,9 +291,9 @@ contract 2; 2026-11-15, the main branch's release build):
   dependencies, which `--omit=optional` drops by design. An install from
   npm fetches only this platform's `@countinghouse/ch-shim-<os>-<arch>`, at
   the version this launcher pins, checked by its integrity and provenance as
-  each pack's tarballs are, and places it at `<home>/shim/ch-shim`. An
-  install with `--from` places and records the folder's shim the same way,
-  checked by the sha512 its pins name; a folder with no shim for this
+  each pack's tarballs are, and places it at `<home>/shim/ch-shim`. A
+  development install with `--from` places and records the folder's shim
+  the same way, checked by the sha512 its pins name; a folder with no shim for this
   platform leaves the shim aside. Client entries never name it:
   `session` runs it. A source checkout uses `shim/target/release/ch-shim`
   (cargo's build), else the platform package in its own `node_modules`
@@ -323,8 +373,10 @@ binaries:
    to anyone.
 4. On npmjs.com, for each of the seven packages: **Settings → Trusted
    publishing → GitHub Actions**, with owner `mchen6`, repository
-   `ch-local` and workflow `shim.yml`. Then **Settings → Publishing access
-   → Require two-factor authentication and disallow tokens**.
+   `ch-local`, workflow `shim.yml` and environment `npm-release`. Then
+   **Settings → Publishing access → Require two-factor authentication and
+   disallow tokens**. shim.yml's publish job waits in `npm-release` for the
+   maintainer's approval.
 5. Tag the next version within two days, so each new trusted-publisher
    configuration publishes once before it expires.
 

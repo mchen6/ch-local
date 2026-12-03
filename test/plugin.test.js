@@ -1,5 +1,9 @@
 'use strict';
 require('./tmp-dirs');
+// (a Windows path read by its spelling alone: the kernel's real path is lib/home.js identity's own test, test/home-identity)
+const AS_GIVEN = {realpath: (p) => p};
+const {tmp} = require('./fake-io');
+const {readAs} = require('./win-acl-reader');
 // The Claude Code plugin: marketplace at the repo root, the plugin under
 // clients/claude-code, its .mcp.json, the skill, and launch.js.
 const test = require('node:test');
@@ -76,14 +80,15 @@ test('the setup skill: its frontmatter, the checked sentences verbatim, nothing 
     'First check whether `HTTPS_PROXY`, `HTTP_PROXY`, `https_proxy` or `http_proxy` is set in the environment.',
     '"countinghouse is ready. You can ask me what countinghouse can do for you, or how to design a composite scenario."',
     'Call `countinghouse_overview` and answer from it alone, in at most ten lines',
-    'https://github.com/mchen6/countinghouse/blob/master/docs/module-development.md',
+    'https://github.com/mchen6/countinghouse/blob/v8.0.0/docs/module-development.md',
+    'https://github.com/mchen6/countinghouse/blob/v8.0.0/docs/composite-tools.md',
     'that the sandbox is a security boundary; that modules cannot reach the network; that a module learns nothing about other files;',
     'Check only whether each is set, and never print its value: a proxy address can hold a password.',
     // (the reviewer's high on #105, round 1: the folder alone, the one
     // command built from it; module text; no setting changed or value
     // printed unasked; the restart; metering left out)
     'If the user names a local release folder instead (a pre-release build), use only that folder:',
-    "`CH_LOCAL_DEV=1 node '<folder>/ch-local/bin/ch-local.js' install --pack ci-failure-triage --from '<folder>/release' --unreleased-pins '<folder>/pins.json'`",
+    "`CH_LOCAL_DEV=1 CH_LOCAL_ENGLISH=1 node '<folder>/ch-local/bin/ch-local.js' install --pack ci-failure-triage --from '<folder>/release' --unreleased-pins '<folder>/pins.json'`",
     // (the high on round 1: the characters first, the contents by file tools;
     // the line as written, never wrapped; X:/ on Windows; the launcher form;
     // the home's path may be shown)
@@ -104,7 +109,7 @@ test('the setup skill: its frontmatter, the checked sentences verbatim, nothing 
     'If `/mcp` then shows `countinghouse` as failed, tell the user that on a busy machine its first start can take longer than Claude Code waits: they can select Reconnect on it in `/mcp`, and if it fails again, set `"MCP_TIMEOUT": "90000"` (the value in quotes) under `env` in their `~/.claude/settings.json`, then restart Claude Code.',
     'Leave out metering and billing, even where composite-tools.md describes them.',
     // (the update path: A-own-skill's easy upgrades, the reviewer 11-20)
-    'With the user\'s yes, run `node "<home>/bin/ch-local.js" upgrade --check`. It only checks; it installs nothing.',
+    'With the user\'s yes, run `CH_LOCAL_ENGLISH=1 node "<home>/bin/ch-local.js" upgrade --check`. It only checks; it installs nothing.',
     'Never run `upgrade` yourself: an upgrade runs new code with the user\'s keys, so the user installs it in their own terminal, with the line the check gives.',
     'If the check says the ch-packs plugin moves with it, give the user the Claude Code steps it names, for after the upgrade.',
     // (§9, own modules: the approved design's flow and line 17's limits;
@@ -122,7 +127,7 @@ test('the setup skill: its frontmatter, the checked sentences verbatim, nothing 
   assert.ok(!/dev-server|countinghouse-dev|section 8/.test(skill));
   // (no credential handed through the conversation: no export of one, no value)
   assert.ok(!/\bexport [A-Z_]+=|GITHUB_TOKEN=|ghp_|github_pat_/.test(skill));
-  assert.strictEqual(require('node:crypto').createHash('sha256').update(skill).digest('hex'), 'c157aef03cb0265b835023dc3c7ce5db411a69b32e96aec9bed3ef71ee51a999', 'the checked text, byte for byte');
+  assert.strictEqual(require('node:crypto').createHash('sha256').update(skill).digest('hex'), '8b555cf8fd9c4b3fc681df9384ea38865cfd00e50a488f8b41563e25834de822', 'the checked text, byte for byte');
 });
 
 test('launch.js without an installed launcher exits non-zero with one line naming the install command', () => {
@@ -132,7 +137,8 @@ test('launch.js without an installed launcher exits non-zero with one line namin
     assert.strictEqual(r.status, 1);
     assert.strictEqual(r.stdout, '', 'stdout is the MCP channel: nothing on it');
     assert.strictEqual(r.stderr.trim().split('\n').length, 1);
-    assert.match(r.stderr, new RegExp(esc(`npx ${SCOPE}/ch-local install --pack ci-failure-triage`)));
+    // (@latest: npx never picks up an older ch-local installed globally or in the current project)
+    assert.match(r.stderr, new RegExp(esc(`npx ${SCOPE}/ch-local@latest install --pack ci-failure-triage`)));
     // (COUNTINGHOUSE_HOME set: the home named in words, on every platform,
     // or the install goes to the default home -- the closing pass, L3)
     assert.match(r.stderr, new RegExp(esc(`install --pack ci-failure-triage (with COUNTINGHOUSE_HOME set to ${home})`)));
@@ -183,7 +189,8 @@ const launch = require(LAUNCH);
 test('launch.js and lib/home.js find the launcher at the same path', () => {
   const base = {...process.env};
   delete base.COUNTINGHOUSE_HOME;
-  const abs = path.join(os.tmpdir(), 'ch-home-agree');
+  // (under the temp folder's real path: lib/home.js takes a home by it on Windows, and launch.js only finds the launcher)
+  const abs = path.join(fs.realpathSync.native(os.tmpdir()), 'ch-home-agree');
   for (const env of [base, {...base, COUNTINGHOUSE_HOME: abs}, {...base, COUNTINGHOUSE_HOME: ''}]) {
     assert.strictEqual(launch.whereIs(env), launcherPath(env), JSON.stringify(env.COUNTINGHOUSE_HOME));
   }
@@ -192,12 +199,53 @@ test('launch.js and lib/home.js find the launcher at the same path', () => {
 test('launch.js and lib/home.js agree on Windows too: the default under %LOCALAPPDATA%, and a missing LOCALAPPDATA refused alike', () => {
   const homedir = () => 'C:\\Users\\dev';
   for (const env of [{LOCALAPPDATA: 'C:\\Users\\dev\\AppData\\Local'}, {LOCALAPPDATA: 'C:\\x', COUNTINGHOUSE_HOME: 'E:\\ch'}]) {
-    assert.strictEqual(launch.whereIs(env, 'win32', homedir), launcherPath(env, homedir, 'win32'), JSON.stringify(env));
+    assert.strictEqual(launch.whereIs(env, 'win32', homedir), launcherPath(env, homedir, 'win32', AS_GIVEN), JSON.stringify(env));
   }
   assert.strictEqual(launch.whereIs({LOCALAPPDATA: 'C:\\Users\\dev\\AppData\\Local'}, 'win32', homedir), 'C:\\Users\\dev\\AppData\\Local\\countinghouse\\bin\\ch-local.js');
   const words = (fn) => { try { fn(); return null; } catch (e) { return [e.code, e.message]; } };
-  assert.deepStrictEqual(words(() => launch.whereIs({}, 'win32', homedir)), words(() => launcherPath({}, homedir, 'win32')));
+  assert.deepStrictEqual(words(() => launch.whereIs({}, 'win32', homedir)), words(() => launcherPath({}, homedir, 'win32', AS_GIVEN)));
   assert.strictEqual(words(() => launch.whereIs({}, 'win32', homedir))[0], 'HOME_NO_LOCALAPPDATA');
+});
+
+// 1.1: a home on a network share runs code another computer can change -- refused alike by both
+// copies of the rule, in business's words, every form of a share (\\server\share, //server/share, \\?\UNC\...)
+test('launch.js and lib/home.js refuse a COUNTINGHOUSE_HOME on a network share alike, in one rule\'s words', () => {
+  const homedir = () => 'C:\\Users\\dev';
+  const words = (fn) => { try { fn(); return null; } catch (e) { return [e.code, e.message]; } };
+  for (const share of ['\\\\server\\share\\ch', '//server/share/ch', '\\\\?\\UNC\\server\\share\\ch']) {
+    const env = {LOCALAPPDATA: 'C:\\x', COUNTINGHOUSE_HOME: share};
+    const got = words(() => launcherPath(env, homedir, 'win32', AS_GIVEN));
+    assert.deepStrictEqual(got, [`HOME_ON_SHARE`, `COUNTINGHOUSE_HOME is on a network share ("${share}"): countinghouse runs code from its home, so the home must be on this computer. Point COUNTINGHOUSE_HOME at a local folder, or unset it.`], share);
+    assert.deepStrictEqual(words(() => launch.whereIs(env, 'win32', homedir)), got, share);
+  }
+  // (a local absolute path still goes through, the long and device forms of a drive path too: they are this computer's)
+  assert.strictEqual(launch.whereIs({COUNTINGHOUSE_HOME: 'E:\\ch'}, 'win32', homedir), 'E:\\ch\\bin\\ch-local.js');
+  for (const local of ['\\\\?\\C:\\ch', '\\\\.\\C:\\ch']) {
+    const env = {LOCALAPPDATA: 'C:\\x', COUNTINGHOUSE_HOME: local};
+    assert.strictEqual(words(() => launcherPath(env, homedir, 'win32', AS_GIVEN)), null, local);
+    assert.strictEqual(words(() => launch.whereIs(env, 'win32', homedir)), null, local);
+  }
+  // (the default home from LOCALAPPDATA: on a share too, refused alike -- the code review of #260, I5)
+  const viaLocal = {LOCALAPPDATA: '\\\\server\\share\\AppData\\Local'};
+  const lp = words(() => launcherPath(viaLocal, homedir, 'win32', AS_GIVEN));
+  assert.strictEqual(lp && lp[0], 'HOME_ON_SHARE', JSON.stringify(lp));
+  assert.deepStrictEqual(words(() => launch.whereIs(viaLocal, 'win32', homedir)), lp);
+});
+
+// (a mapped network drive: a drive letter whose real path is a share -- refused alike, with the kernel asked, by
+// lib/home.js's identity and by launch.js before it runs anything of the home)
+test('launch.js and lib/home.js refuse a mapped network drive alike, by its real path', () => {
+  const homedir = () => 'C:\\Users\\dev';
+  const home = tmp('ch-plugin-mapped-');
+  const launcher = path.join(home, 'bin', 'ch-local.js');
+  fs.mkdirSync(path.dirname(launcher), {recursive: true});
+  fs.writeFileSync(launcher, '');
+  const words = (fn) => { try { fn(); return null; } catch (e) { return e.message; } };
+  const kernel = (p) => { if (p === 'Z:\\ch' || p === home) return '\\\\fs\\users\\ch'; throw Object.assign(new Error('ENOENT'), {code: 'ENOENT'}); };
+  const byHome = words(() => launcherPath({LOCALAPPDATA: 'C:\\x', COUNTINGHOUSE_HOME: 'Z:\\ch'}, homedir, 'win32', {realpath: kernel}));
+  const byLaunch = launch.homeProblem(home, launcher, {platform: 'win32', named: ['COUNTINGHOUSE_HOME', 'Z:\\ch'], realpath: kernel});
+  assert.strictEqual(byLaunch.problem, byHome);
+  assert.strictEqual(byLaunch.share, true);
 });
 
 test('launch.js refuses a relative COUNTINGHOUSE_HOME in one line', () => {
@@ -206,6 +254,21 @@ test('launch.js refuses a relative COUNTINGHOUSE_HOME in one line', () => {
   assert.strictEqual(r.stdout, '');
   assert.strictEqual(r.stderr.trim().split('\n').length, 1);
   assert.match(r.stderr, /COUNTINGHOUSE_HOME must be an absolute path/);
+});
+
+// 1.1: a client's NODE_EXTRA_CA_CERTS never reaches ch-local (its extra certificate authorities
+// come from the setting extraCaCerts only): the plugin's launcher hands the launcher an environment without it
+test('launch.js drops a client\'s NODE_EXTRA_CA_CERTS before it hands over to the launcher', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-launch-'));
+  try {
+    fs.mkdirSync(path.join(home, 'bin'), {mode: 0o700});
+    fs.writeFileSync(path.join(home, 'bin', 'ch-local.js'), 'process.stdout.write(JSON.stringify({ca: process.env.NODE_EXTRA_CA_CERTS === undefined ? null : process.env.NODE_EXTRA_CA_CERTS}));\n', {mode: 0o600});
+    const r = spawnSync(process.execPath, [LAUNCH, 'start'], {encoding: 'utf8', env: {...process.env, COUNTINGHOUSE_HOME: home, NODE_EXTRA_CA_CERTS: path.join(home, 'client.pem')}});
+    assert.strictEqual(r.status, 0, r.stderr);
+    assert.deepStrictEqual(JSON.parse(r.stdout), {ca: null});
+  } finally {
+    fs.rmSync(home, {recursive: true, force: true});
+  }
 });
 
 test('a launcher that fails at once makes launch.js fail, with something said', () => {
@@ -291,7 +354,7 @@ test('launch.js fetches nothing', () => {
 // at the recorded commit, its doc references pointing there. Re-copied with
 // each release's countinghouse (docs/development/release-checklist.md): the
 // record below moves with it, and a copy edited here fails.
-const MODULE_SKILL = {source: 'bb6c2ab3642ce80078fab9c30ea68d9030a7e1f0', sha256: '6286d2ccf9f1136d90246e73253f6a0e150972cb337acb01b1619f026416aa84'};
+const MODULE_SKILL = {source: '2412d071dfa31cd5f644f294b538f137509bfb3e', sha256: '183a133d6930e8949cc77eaeec689641c89f1836570035fd94690ed45ac8cd81'};
 test('the countinghouse-module skill: countinghouse\'s own at the recorded commit, its source said, never edited here', () => {
   const skill = fs.readFileSync(path.join(PLUGIN, 'skills', 'countinghouse-module', 'SKILL.md'), 'utf8');
   assert.match(skill, /^---\nname: countinghouse-module\ndescription: .+\n---\n/);
@@ -322,7 +385,7 @@ test('launch.js canExec: POSIX with execve and a runnable Node only', () => {
 // Windows: a private DACL, by the plugin's own copy of lib/win-acl.js) --
 // exit 2, naming the fix
 const homeWithLauncher = () => {
-  const h = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-launch-')));
+  const h = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-launch-')));
   fs.mkdirSync(path.join(h, 'bin'), {mode: 0o700});
   fs.writeFileSync(path.join(h, 'bin', 'ch-local.js'), "process.stdout.write('RAN\\n');\n", {mode: 0o600});
   return h;
@@ -351,29 +414,50 @@ test('launch.js\'s home check on Windows (its ACL check, with ACLs given): a pri
   const h = homeWithLauncher();
   // (the three read in one run: one call, three ACLs)
   let calls = 0;
-  const ok = homeProblem(h, path.join(h, 'bin', 'ch-local.js'), {platform: 'win32', fileAcls: (ps) => { calls++; return ps.map(() => PRIVATE); }});
+  const ok = homeProblem(h, path.join(h, 'bin', 'ch-local.js'), {platform: 'win32', fileAcls: (ps) => { calls++; return ps.map((p) => readAs(p, PRIVATE)); }});
   assert.strictEqual(ok.problem, undefined);
   assert.strictEqual(ok.launcher, fs.realpathSync.native(path.join(h, 'bin', 'ch-local.js')), 'the path checked is the one to run');
   assert.strictEqual(calls, 1, 'one PowerShell run for the three');
   // (another able to change it: it may already have been changed, so moved aside, no lines that set its access)
-  assert.match(String(homeProblem(h, path.join(h, 'bin', 'ch-local.js'), {platform: 'win32', fileAcls: (ps) => ps.map(() => OPEN)}).problem), / can be changed by S-1-1-0, so another account could change what runs from it; it may already have been changed: move the home aside and install again$/);
-  assert.match(String(homeProblem(h, path.join(h, 'bin', 'ch-local.js'), {platform: 'win32', fileAcls: () => [PRIVATE, PRIVATE, OPEN]}).problem), /move the home aside and install again$/);
+  assert.match(String(homeProblem(h, path.join(h, 'bin', 'ch-local.js'), {platform: 'win32', fileAcls: (ps) => ps.map((p) => readAs(p, OPEN))}).problem), / can be changed by S-1-1-0, so another account could change what runs from it; it may already have been changed: move the home aside and install again$/);
+  assert.match(String(homeProblem(h, path.join(h, 'bin', 'ch-local.js'), {platform: 'win32', fileAcls: (ps) => [PRIVATE, PRIVATE, OPEN].map((a, i) => readAs(ps[i], a))}).problem), /move the home aside and install again$/);
   // (read only: the lines, for Windows PowerShell; the launcher's own ACL: "a file", never "a folder")
   const READABLE = {user: ME, owner: ME, otherAces: false, rules: [{sid: 'S-1-1-0', rights: 1179817, type: 'Allow', inheritOnly: false}]};
-  assert.match(String(homeProblem(h, path.join(h, 'bin', 'ch-local.js'), {platform: 'win32', fileAcls: (ps) => ps.map(() => READABLE)}).problem), / is readable by S-1-1-0, so another account could read what is stored in it, its credentials included; make it a folder only you can read, in Windows PowerShell \(powershell\.exe\): icacls '/);
-  assert.match(String(homeProblem(h, path.join(h, 'bin', 'ch-local.js'), {platform: 'win32', fileAcls: () => [PRIVATE, PRIVATE, READABLE]}).problem), /ch-local\.js is readable by S-1-1-0, so it is not yours alone; make it a file only you can read, in Windows PowerShell \(powershell\.exe\): /);
+  assert.match(String(homeProblem(h, path.join(h, 'bin', 'ch-local.js'), {platform: 'win32', fileAcls: (ps) => ps.map((p) => readAs(p, READABLE))}).problem), / is readable by S-1-1-0, so another account could read what is stored in it, its credentials included; make it a folder only you can read, in Windows PowerShell \(powershell\.exe\): icacls '/);
+  assert.match(String(homeProblem(h, path.join(h, 'bin', 'ch-local.js'), {platform: 'win32', fileAcls: (ps) => [PRIVATE, PRIVATE, READABLE].map((a, i) => readAs(ps[i], a))}).problem), /ch-local\.js is readable by S-1-1-0, so it is not yours alone; make it a file only you can read, in Windows PowerShell \(powershell\.exe\): /);
   // (each form's words exactly, the lines the shared fixHint's, as every refusal prints them)
   const {fixHint} = require('../lib/win-acl');
   const [rh, rb, rl] = [h, path.join(h, 'bin'), path.join(h, 'bin', 'ch-local.js')].map((p) => fs.realpathSync.native(p));
-  const lines = (p, directory) => fixHint(p, READABLE, {directory}).split('\n').map((l) => l.trim()).join(', then ');
-  const said = (acls) => homeProblem(h, path.join(h, 'bin', 'ch-local.js'), {platform: 'win32', fileAcls: () => acls}).problem;
+  const lines = (p, directory) => fixHint(p, readAs(p, READABLE), {directory}).split('\n').map((l) => l.trim()).join(', then ');
+  const said = (acls) => homeProblem(h, path.join(h, 'bin', 'ch-local.js'), {platform: 'win32', fileAcls: (ps) => acls.map((a, i) => readAs(ps[i], a))}).problem;
+  // (read by the other reader -- a folder read as a file, the launcher as a folder: it changed kind since its lstat, what a swap
+  // looks like): moved aside as one another account could change, never the lines
+  const kinds = (readers) => homeProblem(h, path.join(h, 'bin', 'ch-local.js'), {platform: 'win32', fileAcls: () => readers.map((r) => Object.assign({}, PRIVATE, {reader: r}))}).problem;
+  const MOVED = 'it may already have been changed: move the home aside and install again';
+  assert.strictEqual(kinds(['file', 'directory', 'file']), `${rh} was read as a file, not as the folder it should be; ${MOVED}`);
+  assert.strictEqual(kinds(['directory', 'file', 'file']), `${rb} was read as a file, not as the folder it should be; ${MOVED}`);
+  assert.strictEqual(kinds(['directory', 'directory', 'directory']), `${rl} was read as a folder, not as the file it should be; ${MOVED}`);
+  assert.strictEqual(kinds(['directory', 'directory', 'file']), undefined, 'each read as its kind: no problem');
+  // (whoever it names as owner: the kind change is said, never the owner's "remove it")
+  const theirs = homeProblem(h, path.join(h, 'bin', 'ch-local.js'), {platform: 'win32', fileAcls: () => [Object.assign({}, PRIVATE, {reader: 'file', owner: 'S-1-5-21-1-2-3-1002'}), Object.assign({}, PRIVATE, {reader: 'directory'}), Object.assign({}, PRIVATE, {reader: 'file'})]}).problem;
+  assert.strictEqual(theirs, `${rh} was read as a file, not as the folder it should be; ${MOVED}`);
+  // (and with no access list as well: the kind change before the no-access-list line)
+  const both = homeProblem(h, path.join(h, 'bin', 'ch-local.js'), {platform: 'win32', fileAcls: () => [Object.assign({}, PRIVATE, {reader: 'file', otherAces: true, noDacl: true}), Object.assign({}, PRIVATE, {reader: 'directory'}), Object.assign({}, PRIVATE, {reader: 'file'})]}).problem;
+  assert.strictEqual(both, `${rh} was read as a file, not as the folder it should be; ${MOVED}`);
+  // (no access list at all, as on a FAT32 or exFAT drive: said plainly, moved aside, never the lines; with .NET's stand-in
+  // Everyone rule or without it)
+  const NODACL = {user: ME, owner: ME, otherAces: true, noDacl: true, rules: [{sid: 'S-1-1-0', rights: -1, type: 'Allow', inheritOnly: false, inherits: true}]};
+  // (and owned by Everyone, as a FAT32 or exFAT volume may report it: the no-access-list line before the owner's)
+  for (const none of [NODACL, Object.assign({}, NODACL, {rules: []}), Object.assign({}, NODACL, {owner: 'S-1-1-0'})]) {
+    assert.strictEqual(said([none, PRIVATE, PRIVATE]), `${rh} has no access list (as on a FAT32 or exFAT drive), so anyone could change what runs from it; it may already have been changed: move the home aside and install again`);
+  }
   assert.strictEqual(said([OPEN, PRIVATE, PRIVATE]), `${rh} can be changed by S-1-1-0, so another account could change what runs from it; it may already have been changed: move the home aside and install again`);
   assert.strictEqual(said([READABLE, PRIVATE, PRIVATE]), `${rh} is readable by S-1-1-0, so another account could read what is stored in it, its credentials included; make it a folder only you can read, in Windows PowerShell (powershell.exe): ${lines(rh, true)}`);
   assert.strictEqual(said([PRIVATE, READABLE, PRIVATE]), `${rb} is readable by S-1-1-0, so it is not yours alone; make it a folder only you can read, in Windows PowerShell (powershell.exe): ${lines(rb, true)}`);
   assert.strictEqual(said([PRIVATE, PRIVATE, READABLE]), `${rl} is readable by S-1-1-0, so it is not yours alone; make it a file only you can read, in Windows PowerShell (powershell.exe): ${lines(rl, false)}`);
   // (every SID holding the strongest right, the verb by that right; one able only to read beside one able to change: changeable)
   const TWO = {user: ME, owner: ME, otherAces: false, rules: [{sid: 'S-1-5-32-545', rights: 1179817, type: 'Allow', inheritOnly: false}, {sid: 'S-1-1-0', rights: 1245631, type: 'Allow', inheritOnly: false}, {sid: 'S-1-5-11', rights: 1245631, type: 'Allow', inheritOnly: false}]};
-  assert.match(String(homeProblem(h, path.join(h, 'bin', 'ch-local.js'), {platform: 'win32', fileAcls: (ps) => ps.map(() => TWO)}).problem), / can be changed by S-1-1-0 and S-1-5-11, so another account could change what runs from it; /);
+  assert.match(String(homeProblem(h, path.join(h, 'bin', 'ch-local.js'), {platform: 'win32', fileAcls: (ps) => ps.map((p) => readAs(p, TWO))}).problem), / can be changed by S-1-1-0 and S-1-5-11, so another account could change what runs from it; /);
 });
 
 test('the plugin carries lib/win-acl.js unchanged (launch.js checks a Windows home with it, never with the home\'s own code)', () => {
@@ -382,7 +466,7 @@ test('the plugin carries lib/win-acl.js unchanged (launch.js checks a Windows ho
 
 // the reviewer on #126 (a): launch.js checks the folders above the home too
 test('launch.js runs nothing from a home under a folder another user could write in (POSIX)', {skip: process.platform === 'win32' && 'POSIX modes'}, () => {
-  const parent = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-launch-above-')));
+  const parent = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-launch-above-')));
   const h = path.join(parent, 'home');
   fs.mkdirSync(path.join(h, 'bin'), {recursive: true, mode: 0o700});
   fs.chmodSync(h, 0o700); fs.chmodSync(path.join(h, 'bin'), 0o700);
@@ -400,7 +484,7 @@ test('launch.js and lib/home.js judge the folders above a home the same', {skip:
   const {aboveProblem: fromLaunch} = require(LAUNCH);
   const {aboveProblem: fromLib} = require('../lib/home');
   for (const mode of [0o700, 0o755, 0o775, 0o777, 0o1777, 0o757]) {
-    const parent = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-above-agree-')));
+    const parent = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-above-agree-')));
     const h = path.join(parent, 'home');
     fs.mkdirSync(h, {mode: 0o700});
     fs.chmodSync(parent, mode);
@@ -423,7 +507,7 @@ test('launch.js: a home open to group or others (0755) is refused, chmod 700 (M2
   // a launcher that is a link: its real folder is never the one checked
   const g = homeWithLauncher();
   fs.chmodSync(g, 0o700); fs.chmodSync(path.join(g, 'bin'), 0o700);
-  const elsewhere = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-launch-else-')));
+  const elsewhere = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-launch-else-')));
   fs.writeFileSync(path.join(elsewhere, 'x.js'), "process.stdout.write('RAN\\n');\n", {mode: 0o600});
   fs.chmodSync(elsewhere, 0o777);
   fs.rmSync(path.join(g, 'bin', 'ch-local.js'));
@@ -445,7 +529,7 @@ test('launch.js prints a path only by lib\'s exact rule (L8): the same UNSAFE ch
   const PRIVATE = {user: ME, owner: ME, otherAces: false, rules: [{sid: ME, rights: 2032127, type: 'Allow', inheritOnly: false}]};
   const THEIRS = {user: ME, owner: 'S-1-5-21-1-2-3-1002', otherAces: false, rules: [{sid: ME, rights: 2032127, type: 'Allow', inheritOnly: false}]};
   const h = homeWithLauncher();
-  const p = homeProblem(h, path.join(h, 'bin', 'ch-local.js'), {platform: 'win32', fileAcls: () => [PRIVATE, PRIVATE, THEIRS]}).problem;
+  const p = homeProblem(h, path.join(h, 'bin', 'ch-local.js'), {platform: 'win32', fileAcls: (ps) => [PRIVATE, PRIVATE, THEIRS].map((a, i) => readAs(ps[i], a))}).problem;
   assert.match(String(p), /is owned by S-1-5-21-1-2-3-1002.*; remove it and install again/);
   assert.doesNotMatch(String(p), /setowner/);
 });
@@ -467,9 +551,49 @@ test('launch.js and lib/home.js carry the same aboveProblemWith, word for word',
 // offers the hand-added line instead.
 test('the setup skill checks for Git before the plugin lines', () => {
   const skill = fs.readFileSync(path.join(PLUGIN, 'skills', 'countinghouse-setup', 'SKILL.md'), 'utf8').replace(/\s+/g, ' ');
-  const line = 'If the `ch-packs` plugin is not installed, first say you\'ll check for Git and, with the user\'s yes, run `git --version` (on macOS, this may first ask to install Apple\'s command line tools; say so before running it). If it fails, tell the user the plugin route needs Git (Windows: `winget install --id Git.Git -e --source winget`; macOS: `xcode-select --install`; Linux: the distribution\'s `git` package) and that after installing it they restart Claude Code in a new window and ask again to set up countinghouse (the steps start over and reach this one quickly; check `git --version` again before the plugin lines); or give them the hand-added line that `node "<home>/bin/ch-local.js" snippet claude-code` prints instead (on Windows, run it in `cmd.exe`, not PowerShell). With Git, with the user\'s yes run `claude plugin marketplace add mchen6/ch-local` and then `claude plugin install ch-packs@ch-packs` (if `claude plugin marketplace add` still fails with "Command \'git\' not found or is in an unsafe location", offer the hand-added line)';
+  const line = 'If the `ch-packs` plugin is not installed, first say you\'ll check for Git and, with the user\'s yes, run `git --version` (on macOS, this may first ask to install Apple\'s command line tools; say so before running it). If it fails, tell the user the plugin route needs Git (Windows: `winget install --id Git.Git -e --source winget`; macOS: `xcode-select --install`; Linux: the distribution\'s `git` package) and that after installing it they restart Claude Code in a new window and ask again to set up countinghouse (the steps start over and reach this one quickly; check `git --version` again before the plugin lines); or give them the hand-added line that `CH_LOCAL_ENGLISH=1 node "<home>/bin/ch-local.js" snippet claude-code` prints instead (on Windows, run `node "<home>/bin/ch-local.js" snippet claude-code` in `cmd.exe`, not PowerShell). With Git, with the user\'s yes run `claude plugin marketplace add mchen6/ch-local` and then `claude plugin install ch-packs@ch-packs` (if `claude plugin marketplace add` still fails with "Command \'git\' not found or is in an unsafe location", offer the hand-added line)';
   const at = skill.indexOf(line);
   // (the Git check, then the plugin lines, in that order within section 4: the sentence holds both, so its own order is checked)
   assert.ok(at > skill.indexOf('## 4. Connect Claude Code'), 'in section 4');
   assert.ok(line.indexOf('git --version') < line.indexOf('claude plugin marketplace add mchen6/ch-local'), 'the check before the plugin lines');
+});
+
+// The language setting (1.1): a command the agent runs is read by the model, and some clients run an agent's command in
+// a pseudo-terminal, where a terminal check alone would show the user's language. So every ch-local command the agent
+// runs has CH_LOCAL_ENGLISH=1 in its environment (a variable a 1.0 launcher ignores, so it suits any home); a command
+// the user runs in their own terminal never does (there it is theirs to read in their language).
+test('the skills: every ch-local command the agent runs has CH_LOCAL_ENGLISH=1, and none the user runs does', () => {
+  const LAUNCHER = /(npx @countinghouse\/ch-local(?:@latest)?|node ['"][^'"]*ch-local\.js['"])/;
+  const commandsOf = (text) => {
+    const out = [];
+    for (const line of text.split('\n')) {
+      for (const m of line.matchAll(/`([^`]*)`/g)) {
+        // (the words just before it, within its sentence, say whose command it is)
+        if (LAUNCHER.test(m[1]) && /\s[a-z][a-z-]+/.test(m[1].split(LAUNCHER).pop())) out.push({before: line.slice(0, m.index).split(/[.:] /).pop(), cmd: m[1]});
+      }
+    }
+    return out;
+  };
+  const user = ({before}) => /own terminal,?(?: run| with)?\s*$/.test(before);
+  // (the variable before the launcher, other variables at most beside it, never after the launcher)
+  const forced = (cmd) => /^(?:[A-Z_]+=\S+ )*CH_LOCAL_ENGLISH=1 (?:[A-Z_]+=\S+ )*(?:npx|node) /.test(cmd);
+  const setup = commandsOf(fs.readFileSync(path.join(PLUGIN, 'skills', 'countinghouse-setup', 'SKILL.md'), 'utf8'));
+  // (but snippet's Windows line, run in cmd.exe, which takes no VAR=value prefix: snippet asks nothing, so it needs none)
+  const windowsSnippet = (s) => /on Windows, run\s*$/.test(s.before) && s.cmd === 'node "<home>/bin/ch-local.js" snippet claude-code';
+  assert.strictEqual(setup.filter(windowsSnippet).length, 1, 'the one Windows snippet line');
+  const agent = setup.filter((s) => !user(s) && !windowsSnippet(s));
+  const theirs = setup.filter(user);
+  const commandOf = (s) => s.cmd.split(LAUNCHER).pop().trim().split(' ')[0];
+  assert.deepStrictEqual(agent.map(commandOf), ['status', 'credentials', 'status', 'status', 'install', 'install', 'snippet', 'upgrade'], agent.map((s) => s.cmd).join('\n'));
+  assert.ok(agent.every((s) => forced(s.cmd)), agent.filter((s) => !forced(s.cmd)).map((s) => s.cmd).join('\n'));
+  assert.ok(theirs.length >= 2 && theirs.every((s) => !s.cmd.includes('CH_LOCAL_ENGLISH')), theirs.map((s) => s.cmd).join('\n'));
+  const skill = fs.readFileSync(path.join(PLUGIN, 'skills', 'countinghouse-setup', 'SKILL.md'), 'utf8');
+  assert.ok(skill.includes('Run every ch-local command yourself with `CH_LOCAL_ENGLISH=1` in its environment (for example `CH_LOCAL_ENGLISH=1 node "<home>/bin/ch-local.js" status`), so what it prints stays English for you, whatever language the user chose; don\'t add it to a command you give the user to run in their own terminal.'), 'the skill says why, in the words passed');
+  assert.ok(!skill.includes('--english'), 'no flag: a 1.0 launcher would refuse it');
+  // (and in the other shipped skills, by the same rule)
+  for (const other of ['ci-failure-triage', 'countinghouse-module']) {
+    for (const s of commandsOf(fs.readFileSync(path.join(PLUGIN, 'skills', other, 'SKILL.md'), 'utf8'))) {
+      assert.strictEqual(forced(s.cmd), !user(s), `${other}: ${s.cmd}`);
+    }
+  }
 });

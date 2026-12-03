@@ -18,7 +18,7 @@ const fakeExec = (seen) => async (cmd, args, opts) => { seen.push({cmd, args, cw
 test('Windows: gh runs from the Windows system folder, never the home', async () => {
   const home = tmp('ch-ghtoken-');
   const seen = [];
-  const r = await ghToken({env: {SystemRoot: 'C:\\Windows'}, platform: 'win32', exec: fakeExec(seen)}, home);
+  const r = await ghToken({env: {SystemRoot: 'C:\\Windows'}, platform: 'win32', ghPath: () => 'gh', exec: fakeExec(seen)}, home);
   assert.strictEqual(r.token, TOKEN);
   assert.strictEqual(seen.length, 1);
   assert.strictEqual(seen[0].cwd, 'C:\\Windows\\System32');
@@ -50,7 +50,7 @@ test('Windows: a system folder that can\'t be named is said, never thrown', asyn
     // start either: refused there, said; elsewhere the home passes and the
     // system folder is the step that refuses. Either way: a reason, gh never
     // run, nothing thrown)
-    assert.match(String(r.why), process.platform === 'win32' ? /could not be found|ACL could not be read/ : /could not be found/);
+    assert.match(String(r.why), process.platform === 'win32' ? /could not be found|access list could not be read/ : /could not be found/);
   } finally {
     if (saved === undefined) delete process.env.SystemRoot; else process.env.SystemRoot = saved;
   }
