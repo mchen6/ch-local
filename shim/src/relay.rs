@@ -997,13 +997,14 @@ impl Relay {
                 // replay is judged, so an empty one is how it learns it may replace)
                 let frame = self.records.replay_frame();
                 self.control(&frame);
-                if !self.records.is_empty() {
+                if self.records.holds_any() {
                     // the client's lines wait for the runtime's answer
                     // (`tightenings`): kept, they go; not kept, or none
-                    // within TIGHTENINGS_WAIT, the session is refused. (An
-                    // empty replay is answered too, but nothing waits on it:
-                    // a session holding no tightening has none to lose, and
-                    // a runtime that doesn't answer never stops it.)
+                    // within TIGHTENINGS_WAIT, the session is refused. A
+                    // lost record counts, its replay empty or not: the
+                    // session holds a tightening. (A session holding none
+                    // waits for nothing: it has none to lose, and a runtime
+                    // that doesn't answer never stops it.)
                     let (tx, generation, wait) = (self.tx.clone(), self.generation, self.setup.timing.tightenings_wait);
                     self.answer_wait = Some(generation);
                     thread::spawn(move || {
@@ -2699,6 +2700,41 @@ mod tests {
         assert!(nothing_within(&mut s3, 300), "a kept answer in a drain sends nothing");
         drop(s3);
         reattached_and_kept(&listener, client_in, &sink, done);
+    }
+
+    // (a resumed session whose only tightening is a lost record, no entry
+    // kept: its replay is empty, but it holds a tightening, so its lines
+    // wait for the runtime's answer as any session holding records does)
+    #[test]
+    fn a_resumed_session_holding_only_a_lost_record_waits_for_the_answer() {
+        let (home, sock) = home();
+        let listener = UnixListener::bind(&sock).unwrap();
+        let (mut client_in, sink, done) = start_with(home, fast());
+        let (mut s, _) = listener.accept().unwrap();
+        welcome(&mut s, "rt1");
+        until_op(&mut s, "client");
+        settled(&mut s);
+        // an entry too big to keep: lost, nothing kept
+        let big = format!(r#"{{"op":"record","entry":{{"x":"{}"}}}}"#, "y".repeat(crate::records::MAX_BYTES + 1));
+        frame::write_frame(&mut s, Kind::Control, big.as_bytes(), BIG).unwrap();
+        frame::write_frame(&mut s, Kind::Control, br#"{"op":"conditions?","seq":1}"#, BIG).unwrap();
+        until_op(&mut s, "client");
+        drop(s);
+        let mut s2 = next_connection(&listener);
+        assert_eq!(welcome(&mut s2, "rt2").as_deref(), Some("rt1"), "resumed");
+        until_op(&mut s2, "client");
+        held(&mut client_in, &sink, b"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/list\"}\n");
+        assert_eq!(settled(&mut s2)["entries"].as_array().map(Vec::len), Some(0), "nothing kept to replay");
+        assert!(nothing_within(&mut s2, 300), "the held line waits for the answer");
+        answer(&mut s2, true, "replay");
+        let (kind, _, seq, line) = next_frame(&mut s2);
+        assert_eq!(kind, Kind::Message, "then the held line");
+        assert!(String::from_utf8_lossy(&line).contains("\"id\":7"));
+        reply(&mut s2, seq.unwrap(), r#"{"jsonrpc":"2.0","id":7,"result":{}}"#);
+        drop(client_in);
+        until_op(&mut s2, "bye");
+        drop(s2);
+        assert!(matches!(done.join().unwrap(), Exit::Done));
     }
 
     // (any answer not kept is about this connection's session, the only one
