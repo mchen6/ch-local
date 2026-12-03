@@ -1991,19 +1991,8 @@ mod tests {
     }
 
     fn start(home: Home) -> (UnixStream, Sink, thread::JoinHandle<Exit>) {
-        let (client_in, input) = UnixStream::pair().unwrap();
-        let sink = Sink::default();
-        let relay = Relay::new(
-            Setup {
-                home,
-                rest: vec![],
-                client_env: vec![],
-                parent: crate::process::Parent::Pid(1),
-                timing: Timing::default(),
-            },
-            Out::new(Box::new(sink.clone())),
-        );
-        (client_in, sink, thread::spawn(move || relay.run(input)))
+        let (client_in, sink, done, _) = start_with_limit(home);
+        (client_in, sink, done)
     }
 
     fn control_payload(s: &mut UnixStream) -> Value {
@@ -3875,32 +3864,104 @@ printf '{{"status":"ok","conditions":"no","repo":"run-%s","token":null}}\n' "$((
         assert_eq!(sink.lines(), [r#"{"jsonrpc":"2.0","id":6,"result":{}}"#]);
     }
 
-    // The ordering CI hit: the line too large for this connection arrives
-    // after WELCOME, while unsettled. It is refused as too large (-32600,
-    // its own id), never held and answered as a held line that "did not run".
+    /// The relay as `start` makes it, and its stdin bound, shared: a test
+    /// orders a WELCOME after the reader's read has begun (Limit::begun).
+    fn start_with_limit(home: Home) -> (UnixStream, Sink, thread::JoinHandle<Exit>, Limit) {
+        let (client_in, input) = UnixStream::pair().unwrap();
+        let sink = Sink::default();
+        let relay = Relay::new(
+            Setup {
+                home,
+                rest: vec![],
+                client_env: vec![],
+                parent: crate::process::Parent::Pid(1),
+                timing: Timing::default(),
+            },
+            Out::new(Box::new(sink.clone())),
+        );
+        let limit = relay.limit.clone();
+        (client_in, sink, thread::spawn(move || relay.run(input)), limit)
+    }
+
+    /// Waits, at most 2 s, until a read has begun `n` times.
+    fn until_begun(limit: &Limit, n: usize) {
+        for _ in 0..200 {
+            if limit.begun() >= n {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the reader began {} reads, not {n}", limit.begun());
+    }
+
+    /// The client's first line that `pick` takes, waited for at most 2 s.
+    fn until_line(sink: &Sink, pick: impl Fn(&Value) -> bool) -> Value {
+        for _ in 0..200 {
+            let lines = sink.lines();
+            if let Some(v) = lines.iter().map(|l| serde_json::from_str::<Value>(l).unwrap()).find(|v| pick(v)) {
+                return v;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("no such line in {:?}", sink.lines());
+    }
+
+    // A line too large for this connection whose read began before the
+    // WELCOME lowered the bound: read whole, then, unsettled, refused as too
+    // large (-32600, its own id), never held and answered as a held line that
+    // "did not run". (The read is ordered first by Limit::begun: a reader
+    // that began after the WELCOME is the next test's case, which CI hit.)
     #[test]
-    fn a_line_too_large_for_the_connection_arriving_unsettled_is_refused_as_too_large() {
+    fn a_line_too_large_for_the_connection_read_before_welcome_is_refused_with_its_id() {
         let (home, sock) = home();
         let listener = UnixListener::bind(&sock).unwrap();
-        let (mut client_in, sink, done) = start(home);
+        let (mut client_in, sink, done, limit) = start_with_limit(home);
         let (mut s, _) = listener.accept().unwrap();
+        until_begun(&limit, 1);
         welcome(&mut s, "rt1"); // maxToRuntime 65536
         until_op(&mut s, "client");
         let big = format!("{{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"a\",\"params\":\"{}\"}}\n", "x".repeat(70_000));
         client_in.write_all(big.as_bytes()).unwrap();
-        for _ in 0..200 {
-            if !sink.lines().is_empty() {
-                break;
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
-        let a: Value = serde_json::from_str(&sink.lines()[0]).unwrap();
-        assert_eq!((a["id"].as_u64(), a["error"]["code"].as_i64()), (Some(9), Some(-32600)), "{a}");
+        let a = until_line(&sink, |v| v["id"].as_u64() == Some(9));
+        assert_eq!(a["error"]["code"].as_i64(), Some(-32600), "{a}");
+        // (the connection's bound: maxToRuntime less 4096)
+        assert!(a["error"]["message"].as_str().unwrap().contains("(61440 bytes)"), "{a}");
         settled(&mut s);
         drop(client_in);
         until_op(&mut s, "bye");
         drop(s);
         done.join().unwrap();
+        assert_eq!(sink.lines().len(), 1, "id 9's refusal is the only line: {:?}", sink.lines());
+    }
+
+    // The same line whose read began after the WELCOME (a blank line first,
+    // so the next read takes the lowered bound; on CI, a reader thread that
+    // started late): discarded unread, so answered with no id
+    // (vectors.json tooLongLineAnswer), -32600, never held.
+    #[test]
+    fn a_line_too_large_for_the_connection_read_after_welcome_is_refused_with_no_id() {
+        let (home, sock) = home();
+        let listener = UnixListener::bind(&sock).unwrap();
+        let (mut client_in, sink, done, limit) = start_with_limit(home);
+        let (mut s, _) = listener.accept().unwrap();
+        welcome(&mut s, "rt1"); // maxToRuntime 65536
+        until_op(&mut s, "client");
+        // (the bound is lowered before the "client" op goes out; a blank line
+        // is no message, and the read after it begins under the new bound)
+        let before = limit.begun();
+        client_in.write_all(b"\n").unwrap();
+        until_begun(&limit, before + 1);
+        let big = format!("{{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"a\",\"params\":\"{}\"}}\n", "x".repeat(70_000));
+        client_in.write_all(big.as_bytes()).unwrap();
+        let a = until_line(&sink, |_| true);
+        assert_eq!((a["id"].is_null(), a["error"]["code"].as_i64()), (true, Some(-32600)), "{a}");
+        assert!(a["error"]["message"].as_str().unwrap().contains("(61440 bytes)"), "{a}");
+        settled(&mut s);
+        drop(client_in);
+        until_op(&mut s, "bye");
+        drop(s);
+        done.join().unwrap();
+        assert_eq!(sink.lines().len(), 1, "the refusal is the only line: {:?}", sink.lines());
     }
 
     /// An M frame's head and header for `seq`, with a body of `len` bytes to
