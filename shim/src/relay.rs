@@ -997,9 +997,11 @@ impl Relay {
                 // entry only if it is tighter than the value in effect, so
                 // a replay of the session's latest snapshot changes nothing,
                 // and a stale one (a later change not yet read here) can
-                // only tighten again. On a resumed session, whose values the
-                // runtime still holds, records partly lost replay what is
-                // kept, which can only tighten too. It is ahead of every
+                // only tighten again. On a resumed session, records partly
+                // lost replay what is kept and say one was lost: a runtime
+                // that has kept a replay of the session holds its values and
+                // judges it as any; one that hasn't (restarted, resumed from
+                // the daemon's row) refuses it. It is ahead of every
                 // held line on this one connection, and the runtime applies
                 // it as it reads it, before the next frame
                 // (protocol 2: after EVERY settle, an empty list when none are held -- the runtime only adds until a
@@ -3035,6 +3037,35 @@ mod tests {
         done.join().unwrap();
     }
 
+    // a record the shim couldn't keep -- one it can't read, one too big -- and then a resume the runtime accepts (not a
+    // new session, so not refused here): the replay says a record was lost, for the runtime to judge (a restarted one
+    // that hasn't kept a replay of the session refuses it)
+    #[test]
+    fn a_record_lost_then_a_resumed_session_replays_saying_so() {
+        let big = format!(r#"{{"op":"record","entry":"{}"}}"#, "x".repeat(crate::records::MAX_BYTES));
+        for lost in [&br#"{"op":"record","entri":{"tighten":"x"}}"#[..], big.as_bytes()] {
+            let (home, sock) = home();
+            let listener = UnixListener::bind(&sock).unwrap();
+            let (client_in, _sink, done) = start(home);
+            let (mut s, _) = listener.accept().unwrap();
+            welcome(&mut s, "rt1");
+            until_op(&mut s, "client");
+            settled(&mut s);
+            frame::write_frame(&mut s, Kind::Control, lost, BIG).unwrap();
+            thread::sleep(Duration::from_millis(100));
+            drop(s);
+            let (mut s2, _) = listener.accept().unwrap();
+            assert_eq!(welcome(&mut s2, "rt2").as_deref(), Some("rt1"), "a resume, accepted");
+            until_op(&mut s2, "client");
+            let replay = settled(&mut s2);
+            assert_eq!(replay["lost"], true, "{replay}");
+            assert_eq!(replay["entries"], serde_json::json!([]), "{replay}");
+            drop(s2);
+            drop(client_in);
+            let _ = done.join();
+        }
+    }
+
     // a replace that can't be read -- no entries, or entries not a list -- keeps what was held, marked lost: replayed as it
     // was on a resumed session, and a new session is refused rather than given less (the Reviewer's M1 on #255)
     #[test]
@@ -3051,12 +3082,14 @@ mod tests {
             frame::write_frame(&mut s, Kind::Control, bad, BIG).unwrap();
             thread::sleep(Duration::from_millis(100));
             drop(s);
-            // resumed: the set as it was before the unreadable replace
+            // resumed: the set as it was before the unreadable replace, saying a
+            // record was lost (a restarted runtime that hasn't kept a replay of
+            // the session refuses it; the one that has judges it as any)
             let (mut s2, _) = listener.accept().unwrap();
             assert_eq!(welcome(&mut s2, "rt2").as_deref(), Some("rt1"));
             until_op(&mut s2, "client");
             frame::write_frame(&mut s2, Kind::Control, br#"{"op":"settled"}"#, BIG).unwrap();
-            assert_eq!(raw_control(&mut s2), vector_frame("replay"), "{}", String::from_utf8_lossy(bad));
+            assert_eq!(raw_control(&mut s2), vector_frame("replayLost"), "{}", String::from_utf8_lossy(bad));
             drop(s2);
             // a new session: refused, its request answered tightenings lost
             let (mut s3, _) = listener.accept().unwrap();

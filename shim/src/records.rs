@@ -80,7 +80,10 @@ impl Records {
         self.lost
     }
 
-    /// The `replay` control frame's payload: the entries as received.
+    /// The `replay` control frame's payload: the entries as received, and
+    /// `"lost":true` when one was lost since the last `replace` that fit (the
+    /// entries are not all the runtime sent: a runtime that hasn't kept a
+    /// replay of the session refuses it rather than resume it looser).
     pub fn replay_frame(&self) -> Vec<u8> {
         let mut out = b"{\"op\":\"replay\",\"entries\":[".to_vec();
         for (i, e) in self.entries.iter().enumerate() {
@@ -89,7 +92,11 @@ impl Records {
             }
             out.extend_from_slice(e.get().as_bytes());
         }
-        out.extend_from_slice(b"]}");
+        out.push(b']');
+        if self.lost {
+            out.extend_from_slice(b",\"lost\":true");
+        }
+        out.push(b'}');
         out
     }
 }
@@ -108,6 +115,20 @@ mod tests {
         let mut r = Records::default();
         let record: serde_json::Value = serde_json::from_str(v["control"]["record"]["json"].as_str().unwrap()).unwrap();
         r.record(raw(&record["entry"].to_string()));
+        assert_eq!(r.replay_frame(), v["control"]["replay"]["json"].as_str().unwrap().as_bytes());
+    }
+
+    // a set that lost an entry says so: the vectors' replayLost, byte for byte; a
+    // replace that fits clears it, and the replay is the plain one again
+    #[test]
+    fn a_replay_after_a_loss_is_the_vectors_replay_lost_frame_until_a_replace_that_fits() {
+        let v: serde_json::Value = serde_json::from_str(include_str!("../tests/vectors/contract-2.json")).unwrap();
+        let mut r = Records::default();
+        let record: serde_json::Value = serde_json::from_str(v["control"]["record"]["json"].as_str().unwrap()).unwrap();
+        r.record(raw(&record["entry"].to_string()));
+        r.lose();
+        assert_eq!(r.replay_frame(), v["control"]["replayLost"]["json"].as_str().unwrap().as_bytes());
+        assert!(r.replace(vec![raw(&record["entry"].to_string())]));
         assert_eq!(r.replay_frame(), v["control"]["replay"]["json"].as_str().unwrap().as_bytes());
     }
 
