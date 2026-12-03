@@ -36,7 +36,7 @@ const CLOSING_GRACE: Duration = Duration::from_secs(10);
 const TIGHTENINGS_WAIT: Duration = Duration::from_secs(10);
 /// A session the runtime says it couldn't keep the tightenings of (after a
 /// replay, or after a runtime restart's restore) is refused with this, as a
-/// record it lost is (business's words).
+/// record it lost is.
 const TIGHTENINGS_NOT_KEPT: &str = "ch-shim: after a restart, the runtime could not keep the settings this session tightened, so the session stops: restart it";
 /// The same, when no answer to its replay came within TIGHTENINGS_WAIT.
 const TIGHTENINGS_UNANSWERED: &str = "ch-shim: after a restart, the runtime did not say whether it kept the settings this session tightened, so the session stops: restart it";
@@ -526,6 +526,7 @@ impl Relay {
                 // no answer to this connection's replay in time: not kept
                 if self.answer_wait == Some(generation) && generation == self.generation && self.state == State::Live {
                     self.answer_wait = None;
+                    self.refused_with = answer::tightenings_lost;
                     return self.refuse_session(TIGHTENINGS_UNANSWERED);
                 }
             }
@@ -1021,6 +1022,9 @@ impl Relay {
                     // or a restore's after a runtime restart): refused, as a
                     // record lost is, rather than run looser in silence
                     self.answer_wait = None;
+                    // (its own answer for the client: a tightening lost, as
+                    // the lost record's, not the shared runtime failing)
+                    self.refused_with = answer::tightenings_lost;
                     return self.refuse_session(TIGHTENINGS_NOT_KEPT);
                 }
                 if replay && self.answer_wait == Some(self.generation) && self.state == State::Live {
@@ -2498,7 +2502,7 @@ mod tests {
         (s3, client_in, sink, done)
     }
 
-    // (business's words for the two refusals; the refusal itself is pinned
+    // (the words for the two refusals; the refusal itself is pinned
     // below by Exit::Refused and the client's answers)
     #[test]
     fn the_answers_refusals_are_in_these_words() {
@@ -2533,7 +2537,7 @@ mod tests {
         answer(&mut s, false, "replay");
         let lines = lines_at_least(&sink, 2);
         assert!(
-            lines.iter().any(|l| l.contains("\"id\":7") && l.contains("SESSION_CANT_FALL_BACK")),
+            lines.iter().any(|l| l.contains("\"id\":7") && l.contains("SESSION_TIGHTENINGS_LOST")),
             "the held request refused: {lines:?}"
         );
         // (the connection closed: of what the shim sent after the replay,
@@ -2555,7 +2559,7 @@ mod tests {
         let (s, client_in, sink, done) = awaiting_the_answer(timing);
         let lines = lines_at_least(&sink, 2);
         assert!(
-            lines.iter().any(|l| l.contains("\"id\":7") && l.contains("SESSION_CANT_FALL_BACK")),
+            lines.iter().any(|l| l.contains("\"id\":7") && l.contains("SESSION_TIGHTENINGS_LOST")),
             "refused at the bound: {lines:?}"
         );
         drop(s);
@@ -2586,7 +2590,7 @@ mod tests {
         client_in.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/list\"}\n").unwrap();
         let lines = lines_at_least(&sink, 2);
         assert!(
-            lines.iter().any(|l| l.contains("\"id\":4") && l.contains("SESSION_CANT_FALL_BACK")),
+            lines.iter().any(|l| l.contains("\"id\":4") && l.contains("SESSION_TIGHTENINGS_LOST")),
             "a later request refused: {lines:?}"
         );
         drop(client_in);
