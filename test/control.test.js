@@ -185,7 +185,7 @@ test('speaks: the codes of this runtime\'s ready, a bounded list of CONTROL_ nam
 test('a request given as a function is built when it goes, after ready: it sees the runtime\'s restoreReads', async () => {
   const rt = fakeRuntime();
   const c = controlClient(rt.child, {readyMs: 5000});
-  assert.deepStrictEqual(c.reads(), [], 'none before ready');
+  assert.strictEqual(c.reads(), null, 'unknown before ready');
   const p = c.request(() => ({type: 'restore', reads: c.reads()}));
   await tick();
   rt.say({type: 'ready', codes: ['CONTROL_BAD_RESTORE'], restoreReads: ['tighteningsLost', 'aKeyOfLater']});
@@ -200,11 +200,12 @@ test('restoreReads: an older runtime\'s ready (none), or one not a bounded list 
     rt.say(restoreReads === undefined ? {type: 'ready'} : {type: 'ready', restoreReads});
     assert.deepStrictEqual(c.reads(), [], JSON.stringify(restoreReads));
   }
-  // and the ready's wait running out (a runtime that never said it): none
+  // and the ready's wait running out (a runtime that never said it, or one
+  // slow to): unknown, never none -- what a slow runtime reads is not known
   const rt = fakeRuntime();
   const c = controlClient(rt.child, {readyMs: 0});
   await c.request({type: 'notice', text: 'a'});
-  assert.deepStrictEqual(c.reads(), []);
+  assert.strictEqual(c.reads(), null);
 });
 
 test('restoreReads: a name not of a key\'s shape is ignored, the others kept', () => {

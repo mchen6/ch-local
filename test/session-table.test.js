@@ -346,3 +346,37 @@ test('a full table of marked rows a runtime can\'t read: its restore frees them,
   assert.strictEqual(t.size(), 0);
   assert.strictEqual(t.told({type: 'session-resume', session: id(MAX_ROWS + 1), hash: HASH}), true);
 });
+
+test('restore with reads unknown (no ready: its wait ran out): marked rows held back, and kept for a later restore', () => {
+  const t = createSessionTable();
+  t.told({type: 'session-resume', session: ID(1), hash: HASH});
+  t.told({type: 'session-state', session: ID(1), state: MARKED});
+  for (const reads of [null, undefined]) {
+    const r = t.restore(reads);
+    assert.deepStrictEqual(r.sessions, []);
+    assert.strictEqual('tells' in r, false);
+    assert.strictEqual(t.size(), 1, String(reads));
+  }
+  assert.deepStrictEqual(t.restore(KEEPS).sessions.map((x) => x.session), [ID(1)]);
+});
+
+test('a bad state told for a marked row never unmarks it: the row stays as it was, and a later unmarked state keeps the mark', () => {
+  const t = createSessionTable();
+  t.told({type: 'session-resume', session: ID(1), hash: HASH});
+  t.told({type: 'session-state', session: ID(1), state: MARKED});
+  assert.strictEqual(t.told({type: 'session-state', session: ID(1), state: {overrides: 'x', locks: [], formsLeft: 3}}), false);
+  assert.strictEqual(t.size(), 1);
+  const later = {overrides: [], locks: [], formsLeft: 3};
+  t.told({type: 'session-state', session: ID(1), state: later});
+  assert.deepStrictEqual(t.restore(KEEPS).sessions, [{session: ID(1), resume: HASH, state: Object.assign({}, later, {tighteningsLost: true})}]);
+});
+
+test('a bad state told for an unmarked row drops it with its reset entry', () => {
+  const t = createSessionTable();
+  const loose = {name: 'maxOutputBytes', value: 268435456, loosening: true, over: 1048576, version: null};
+  t.seed({sessions: [{session: ID(1), resume: HASH, state: {overrides: [loose], locks: [], formsLeft: 3}}], declines: []});
+  t.told({type: 'session-state', session: ID(1), state: {overrides: 'x', locks: [], formsLeft: 3}});
+  t.told({type: 'session-resume', session: ID(1), hash: HASH});
+  t.told({type: 'session-state', session: ID(1), state: EMPTY_STATE});
+  assert.deepStrictEqual(t.restore(KEEPS).reset, []);
+});
