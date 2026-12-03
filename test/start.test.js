@@ -1282,6 +1282,29 @@ test('start in session mode sends the daemon\'s restore first, passes the table\
   assert.strictEqual(answer.ok, true);
 });
 
+// The restore is built when it goes, after the runtime's ready, with the
+// optional row keys that ready names (restoreReads): the table sends its
+// lost mark only to a runtime that reads it.
+test('start in session mode builds the restore after the runtime\'s ready, with the keys it reads', async () => {
+  const home = installedHome();
+  const f = ghLoggedIn(io(home));
+  const sent = [];
+  let deliver = null;
+  f.spawn = (cmd, args) => {
+    f.spawned.push({cmd, args});
+    return {kill: () => {}, exited: new Promise(() => {}), send: (m) => { sent.push(m); if (m.type === 'restore') deliver({id: m.id, ok: true}); }, onMessage: (fn) => { deliver = fn; }};
+  };
+  const asked = [];
+  start({passThrough: [], session: {socket: path.join(home, 'run', 'daemon', 'sessions.sock'), home,
+    restore: (reads) => { asked.push(reads); return {type: 'restore', sessions: [], declines: [], reset: []}; }}}, f);
+  for (let i = 0; i < 100 && deliver == null; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.deepStrictEqual(asked, [], 'not built before the ready');
+  deliver({type: 'ready', restoreReads: ['tighteningsLost']});
+  for (let i = 0; i < 100 && sent.length === 0; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.deepStrictEqual(asked, [['tighteningsLost']]);
+  assert.strictEqual(sent[0].type, 'restore');
+});
+
 // #54's diagnosis: with gh not logged in and no token, the daemon's shared
 // runtime ended before it listened, and every client got only "no answer".
 // Now it starts with no pack (ch-local's own tools), its restore first as

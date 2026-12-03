@@ -1942,3 +1942,30 @@ test('a final stop\'s drain waits as long as a call may run (the requestTimeout 
   assert.ok(d.stopDrainBoundMs() >= max, `${d.stopDrainBoundMs()} < ${max}`);
   assert.ok(d.stopDrainBoundMs() > d.drainBoundMs(), 'longer than a restart\'s');
 });
+
+test('the handoff carries every key the table keeps: a refused session\'s marked row goes to the new daemon', async() => {
+  const {home, io, self, set} = setup();
+  try {
+    const s = scripted(home);
+    let spawned = null;
+    io.spawnDaemon = (args, {handoff}) => {
+      spawned = {handoff};
+      setTimeout(() => fs.writeFileSync(daemonJson(home), JSON.stringify({pid: 999999, socket: 'x', runtimeVersion: 'y', daemonVersion: '2.0.0', started: 'z'}), {mode: 0o600}), 100);
+      return true;
+    };
+    const done = daemon({home}, io, {run: s.run});
+    const one = await s.nth(0);
+    await adopted(home);
+    const marked = {overrides: [], locks: [], formsLeft: 3, tighteningsLost: true};
+    one.tell({type: 'session-resume', session: ID(7), hash: HASH});
+    one.tell({type: 'session-state', session: ID(7), state: marked});
+    set(self, '2.0.0');
+    await requestUpgrade(home);
+    assert.strictEqual(await done, 0, io.err);
+    const n = spawned.handoff.readUInt32BE(0);
+    const body = JSON.parse(spawned.handoff.subarray(4, 4 + n).toString('utf8'));
+    assert.deepStrictEqual(body.sessions, [{session: ID(7), resume: HASH, state: marked}]);
+  } finally {
+    fs.rmSync(home, {recursive: true, force: true});
+  }
+});
