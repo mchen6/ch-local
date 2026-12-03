@@ -686,15 +686,14 @@ mod tests {
                 format!(r#"{{"v":1,"at":{at},"exit":null,"signal":null,"reason":"never-listened"}}"#).as_bytes(),
             );
         });
-        let started = Instant::now();
-        let r = attach_within(&t.home, None, Instant::now() + Duration::from_secs(15), COLD_BUDGET);
+        // (the attach's clock held until the file is there: a slow spawn runs no deadline out first)
+        let (_clock, clock) = clock_from(t.home.run_dir().join("failed.json"));
+        let at = clock.now();
+        let r = attach_within(&t.home, None, at + Duration::from_secs(15), COLD_BUDGET);
+        let took = clock.now().saturating_duration_since(at);
         writer.join().unwrap();
         assert!(matches!(r, Err(AttachError::SharedFailed(_))), "{:?}", r.as_ref().err());
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "seen at the next poll, not the budget's end: {:?}",
-            started.elapsed()
-        );
+        assert!(took < Duration::from_secs(5), "seen at the next poll, not the budget's end: {took:?}");
     }
 
     // The cold start (the dry run, 11-22): only the FIRST attach of a shim that
@@ -717,8 +716,9 @@ mod tests {
         fs::write(
             &script,
             format!(
-                "{before}\numask 077\nmkdir -p '{run}'\nprintf '{{\"pid\":%s,\"host\":\"{host}\",\"at\":\"a\"}}\\n' {holder} > '{lock}'\ntouch '{spawned}'\n{after}\n",
-                run = run.display(),
+                "{before}\ncd '{root}' || exit 0\numask 077\nmkdir -p '{run}'\nprintf '{{\"pid\":%s,\"host\":\"{host}\",\"at\":\"a\"}}\\n' {holder} > '{lock}'\ntouch '{spawned}'\n{after}\n",
+                root = t.home.root().display(),
+                run = run.strip_prefix(t.home.root()).unwrap().display(),
                 lock = t.home.start_lock().display(),
                 spawned = spawned.display(),
             ),
@@ -728,42 +728,107 @@ mod tests {
         private(&t.home.shim_json(), shim.to_string().as_bytes());
         spawned
     }
-    /// A clock that holds still until `mark` exists (a stand-in writes it right after it takes the lock), then runs:
-    /// a machine slow to run the stand-in at all never runs the deadlines out before the stand-in is there. The moment
-    /// the mark is first seen, by any thread that reads the clock, is the one moment both sides count from. If the
-    /// mark never appears, the clock starts anyway a minute after it was made: the test then fails, never hangs.
-    /// Set for this thread (crate::clock) until the guard drops. -> (the guard, the clock, to read on any thread)
-    fn clock_from(mark: std::path::PathBuf) -> (impl Drop, impl Fn() -> Instant + Clone + Send + 'static) {
-        let start = Instant::now();
-        let seen = std::sync::Arc::new(std::sync::Mutex::new(None::<Instant>));
-        let read = move || {
-            let mut at = seen.lock().unwrap();
-            if at.is_none() {
-                if mark.exists() {
-                    *at = Some(Instant::now());
-                } else if Instant::now() >= start + Duration::from_secs(60) {
-                    *at = Some(start + Duration::from_secs(60));
+    /// The attach's clock in a test (crate::clock): real time, but held still from each `hold_until` until its mark
+    /// exists, so a machine slow to run a stand-in's step never runs a deadline out meanwhile. The moment a mark is
+    /// first seen, by any thread that reads the clock, is the one moment both sides count from. A mark that never
+    /// appears lets the clock go a minute after its hold: the test then fails, never hangs.
+    #[derive(Clone)]
+    struct TestClock(std::sync::Arc<std::sync::Mutex<Held>>);
+    struct Held {
+        // (when the clock was made: it reads this, plus the real time since, less the time held)
+        base: Instant,
+        // (the real time the clock has been held, in all)
+        skipped: Duration,
+        // (since when, real, and until what: the hold in force)
+        hold: Option<(Instant, std::sync::Arc<dyn Fn() -> bool + Send + Sync>)>,
+    }
+    impl Held {
+        /// Ends a hold whose mark is there (or whose minute is up), then reads the clock.
+        fn read(&mut self) -> Instant {
+            let real = Instant::now();
+            if let Some((since, there)) = self.hold.clone() {
+                let ends =
+                    if there() { Some(real) } else { Some(since + Duration::from_secs(60)).filter(|e| real >= *e) };
+                if let Some(e) = ends {
+                    self.skipped += e.saturating_duration_since(since);
+                    self.hold = None;
                 }
             }
-            match *at {
-                Some(t) => start + Instant::now().saturating_duration_since(t),
-                None => start,
-            }
-        };
-        let set = read.clone();
-        crate::clock::TEST.with(|c| *c.borrow_mut() = Some(Box::new(set)));
+            let upto = self.hold.as_ref().map_or(real, |(since, _)| *since);
+            self.base + upto.saturating_duration_since(self.base).saturating_sub(self.skipped)
+        }
+    }
+    impl TestClock {
+        fn new() -> Self {
+            let held = Held { base: Instant::now(), skipped: Duration::ZERO, hold: None };
+            TestClock(std::sync::Arc::new(std::sync::Mutex::new(held)))
+        }
+        fn now(&self) -> Instant {
+            self.0.lock().unwrap().read()
+        }
+        /// Holds the clock still from now until `mark` exists.
+        fn hold_until(&self, mark: PathBuf) {
+            self.hold_until_that(move || mark.exists());
+        }
+        /// Holds the clock still from now until `there()`.
+        fn hold_until_that(&self, there: impl Fn() -> bool + Send + Sync + 'static) {
+            let mut h = self.0.lock().unwrap();
+            let _ = h.read();
+            assert!(h.hold.is_none(), "one hold at a time");
+            h.hold = Some((Instant::now(), std::sync::Arc::new(there)));
+        }
+    }
+    /// A clock held still until `mark` exists (a stand-in writes `spawned` right after it takes the lock), then run:
+    /// a machine slow to run the stand-in at all never runs the deadlines out before the stand-in is there. Set for
+    /// this thread (crate::clock) until the guard drops. -> (the guard, the clock, to read on any thread)
+    fn clock_from(mark: PathBuf) -> (impl Drop, TestClock) {
+        let clock = TestClock::new();
+        clock.hold_until(mark);
+        (installed(clock.clone()), clock)
+    }
+    /// `clock` set as this thread's (crate::clock) until the guard drops.
+    fn installed(clock: TestClock) -> impl Drop {
+        crate::clock::TEST.with(|c| *c.borrow_mut() = Some(Box::new(move || clock.now())));
         struct Unset;
         impl Drop for Unset {
             fn drop(&mut self) {
                 crate::clock::TEST.with(|c| *c.borrow_mut() = None);
             }
         }
-        (Unset, read)
+        Unset
     }
-    /// The plain deadline of a test that needs the extension to start: seconds
-    /// for a loaded machine to run the stand-in, which takes the lock only
-    /// then. A stand-in's next step is timed from after it took the lock, so a
-    /// slow spawn only moves that step later.
+    /// The shell that waits until `path` exists, while the test's home does, for a minute at most.
+    fn wait_for(t: &TestHome, path: &Path) -> String {
+        format!(
+            "n=0; while [ ! -e '{p}' ] && [ -d '{root}' ] && [ $n -lt 1200 ]; do sleep 0.05; n=$((n+1)); done",
+            p = path.display(),
+            root = t.home.root().display()
+        )
+    }
+    /// The shell of a stand-in that lives on (holding start.lock, if it took it) as long as the test's home: no sleep
+    /// for a slow machine to outrun.
+    fn lives(t: &TestHome) -> String {
+        wait_for(t, &t.home.root().join("never"))
+    }
+    /// The shell of a stand-in's step: it waits for the test's word (go_at), runs `step`, then marks it done.
+    fn on_go(t: &TestHome, step: &str) -> String {
+        format!("{}\n{step}\ntouch '{}'", wait_for(t, &t.home.root().join("go")), t.home.root().join("done").display())
+    }
+    /// Lets the stand-in's step (on_go) run once the attach's clock reaches `at`, the clock held from then until the
+    /// step is done: the step happens at `at` on that clock, however long the machine takes to run it.
+    fn go_at(t: &TestHome, clock: &TestClock, at: Instant) -> thread::JoinHandle<()> {
+        let (clock, go, done) = (clock.clone(), t.home.root().join("go"), t.home.root().join("done"));
+        thread::spawn(move || {
+            let until = Instant::now() + Duration::from_secs(120);
+            while clock.now() < at && Instant::now() < until {
+                thread::sleep(Duration::from_millis(20));
+            }
+            clock.hold_until(done);
+            fs::write(&go, b"").unwrap();
+        })
+    }
+    /// The plain deadline of a test that needs the extension to start, on the attach's clock (clock_from: held still
+    /// until the stand-in has taken the lock, so a slow spawn never runs it out first).
     const PLAIN: Duration = Duration::from_secs(3);
     /// The stand-in's own mark, given time to appear: on a loaded machine it
     /// can run after the attach under test has given up.
@@ -775,7 +840,7 @@ mod tests {
         path.exists()
     }
     fn stand_in_daemon(t: &TestHome) -> std::path::PathBuf {
-        stand_in(t, "$$", "sleep 4")
+        stand_in(t, "$$", &lives(t))
     }
 
     /// A daemon that lost the race (the first shim released start.lock before
@@ -784,17 +849,15 @@ mod tests {
     #[test]
     fn a_first_attach_whose_daemon_does_not_hold_the_lock_keeps_its_deadline() {
         let t = home();
-        let spawned = stand_in(&t, "1", "sleep 4");
-        let now = Instant::now();
-        let r = attach_first(
-            &t.home,
-            None,
-            now + Duration::from_millis(500),
-            now + Duration::from_millis(3000),
-            COLD_BUDGET,
-        );
+        let spawned = stand_in(&t, "1", &lives(&t));
+        // (deadlines from the stand-in's lock, on the attach's clock: the lock is there to be judged before the plain one)
+        let (_clock, clock) = clock_from(spawned.clone());
+        let at = clock.now();
+        let r =
+            attach_first(&t.home, None, at + Duration::from_millis(500), at + Duration::from_millis(3000), COLD_BUDGET);
+        let took = clock.now().saturating_duration_since(at);
         assert!(matches!(r, Err(AttachError::GaveUp(_))), "{:?}", r.as_ref().err());
-        assert!(now.elapsed() < Duration::from_millis(2500), "the plain deadline: {:?}", now.elapsed());
+        assert!(took < Duration::from_millis(2500), "the plain deadline: {took:?}");
         assert!(appears(&spawned), "it did spawn one");
         assert!(r.err().unwrap().to_string().starts_with(&format!("no answer within {} s", BUDGET.as_secs())));
     }
@@ -804,17 +867,14 @@ mod tests {
     #[test]
     fn a_holder_with_the_same_pid_on_another_host_is_not_this_shims_daemon() {
         let t = home();
-        let spawned = stand_in_on(&t, "$$", "another-host#pid:[1]", "sleep 4");
-        let now = Instant::now();
-        let r = attach_first(
-            &t.home,
-            None,
-            now + Duration::from_millis(500),
-            now + Duration::from_millis(3000),
-            COLD_BUDGET,
-        );
+        let spawned = stand_in_on(&t, "$$", "another-host#pid:[1]", &lives(&t));
+        let (_clock, clock) = clock_from(spawned.clone());
+        let at = clock.now();
+        let r =
+            attach_first(&t.home, None, at + Duration::from_millis(500), at + Duration::from_millis(3000), COLD_BUDGET);
+        let took = clock.now().saturating_duration_since(at);
         assert!(matches!(r, Err(AttachError::GaveUp(_))), "{:?}", r.as_ref().err());
-        assert!(now.elapsed() < Duration::from_millis(2500), "the plain deadline: {:?}", now.elapsed());
+        assert!(took < Duration::from_millis(2500), "the plain deadline: {took:?}");
         assert!(appears(&spawned));
     }
 
@@ -877,22 +937,31 @@ mod tests {
         fs::create_dir_all(t.home.run_dir()).unwrap();
         fs::set_permissions(t.home.run_dir(), fs::Permissions::from_mode(0o700)).unwrap();
         let held = crate::lock::acquire(&t.home.start_lock(), Instant::now() + Duration::from_secs(2)).unwrap();
+        // (the attach's clock runs past the spawn window, then holds still from the release until the stand-in has
+        // the lock: it spawns late, and holds the lock well before the plain deadline, however slow the machine)
+        let clock = TestClock::new();
+        let _clock = installed(clock.clone());
+        let at = clock.now();
+        let (theirs, mark) = (clock.clone(), spawned.clone());
         let release = std::thread::spawn(move || {
-            std::thread::sleep(SPAWN_WINDOW + Duration::from_millis(300));
+            while theirs.now() < at + SPAWN_WINDOW + Duration::from_millis(300) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            theirs.hold_until(mark);
             drop(held);
         });
-        let now = Instant::now();
         let r = attach_first(
             &t.home,
             None,
-            now + Duration::from_millis(2600),
-            now + Duration::from_millis(6000),
+            at + Duration::from_millis(2600),
+            at + Duration::from_millis(6000),
             COLD_BUDGET,
         );
+        let took = clock.now().saturating_duration_since(at);
         release.join().unwrap();
         assert!(matches!(r, Err(AttachError::GaveUp(_))), "{:?}", r.as_ref().err());
         assert!(appears(&spawned), "it spawned once the lock was free");
-        assert!(now.elapsed() < Duration::from_millis(4500), "the plain deadline: {:?}", now.elapsed());
+        assert!(took < Duration::from_millis(4500), "the plain deadline: {took:?}");
     }
 
     /// The longer budget ends with the start it was for: once the daemon has
@@ -902,10 +971,15 @@ mod tests {
     fn the_extension_ends_when_the_daemon_releases_the_lock() {
         let t = home();
         let lock = t.home.start_lock();
-        let spawned = stand_in(&t, "$$", &format!("sleep 3.2; rm -f '{}'; sleep 12", lock.display()));
-        let now = Instant::now();
-        let r = attach_first(&t.home, None, now + PLAIN, now + Duration::from_secs(14), COLD_BUDGET);
-        let waited = now.elapsed();
+        let after = format!("{}\n{}", on_go(&t, &format!("rm -f '{}'", lock.display())), lives(&t));
+        let spawned = stand_in(&t, "$$", &after);
+        // (on the attach's clock: the lock taken at its start, released 3.2 s on)
+        let (_clock, clock) = clock_from(spawned.clone());
+        let at = clock.now();
+        let release = go_at(&t, &clock, at + PLAIN + Duration::from_millis(200));
+        let r = attach_first(&t.home, None, at + PLAIN, at + Duration::from_secs(14), COLD_BUDGET);
+        let waited = clock.now().saturating_duration_since(at);
+        release.join().unwrap();
         assert!(matches!(r, Err(AttachError::GaveUp(_))), "{:?}", r.as_ref().err());
         assert!(waited >= PLAIN + RELEASE_GRACE, "it saw the lock held, then released: {waited:?}");
         assert!(waited < Duration::from_secs(12), "not to the cold deadline: {waited:?}");
@@ -925,15 +999,46 @@ mod tests {
     #[test]
     fn a_daemon_that_gave_up_past_the_plain_deadline_is_seen() {
         let t = home();
+        let after = gave_up(&t);
+        let spawned = stand_in(&t, "$$", &after);
+        let _ = gave_up_past_the_plain_deadline_is_seen(&t, spawned);
+    }
+    /// The stand-in's give-up: failed.json written at the test's word (go_at), then its exit.
+    fn gave_up(t: &TestHome) -> String {
         let failed = t.home.run_dir().join("failed.json");
-        let after = format!(
-            "sleep 3.4; printf '{{\"v\":1,\"at\":%s000,\"exit\":null,\"signal\":null,\"reason\":\"never-listened\"}}' \"$(date +%s)\" > '{}'; exit 1",
+        let write = format!(
+            "printf '{{\"v\":1,\"at\":%s000,\"exit\":null,\"signal\":null,\"reason\":\"never-listened\"}}' \"$(date +%s)\" > '{}'",
             failed.display()
         );
-        stand_in(&t, "$$", &after);
-        let now = Instant::now();
-        let r = attach_first(&t.home, None, now + PLAIN, now + Duration::from_secs(10), COLD_BUDGET);
+        format!("{}\nexit 1", on_go(t, &write))
+    }
+    /// The stand-in's lock, then the plain deadline and 400 ms more, on the attach's clock (held still until the lock,
+    /// and while the stand-in writes failed.json): the give-up comes past the plain deadline, the extension in force.
+    /// -> the real time the attach took
+    fn gave_up_past_the_plain_deadline_is_seen(t: &TestHome, spawned: PathBuf) -> Duration {
+        let (_clock, clock) = clock_from(spawned);
+        let at = clock.now();
+        let give_up = go_at(t, &clock, at + PLAIN + Duration::from_millis(400));
+        let real = Instant::now();
+        let r = attach_first(&t.home, None, at + PLAIN, at + Duration::from_secs(10), COLD_BUDGET);
+        let took = clock.now().saturating_duration_since(at);
+        give_up.join().unwrap();
         assert!(matches!(r, Err(AttachError::SharedFailed(_))), "{:?}", r.as_ref().err());
+        assert!(took >= PLAIN + Duration::from_millis(400), "past the plain deadline, on the attach's clock: {took:?}");
+        real.elapsed()
+    }
+    /// The same on a machine that takes the lock only after the plain deadline has passed in REAL time (4 s, as the
+    /// emulated aarch64-linux-musl leg did): the session falls back there too.
+    #[test]
+    fn a_daemon_that_gave_up_past_the_plain_deadline_is_seen_on_a_slow_machine() {
+        let t = home();
+        let after = gave_up(&t);
+        let spawned = stand_in_after(&t, "$$", &crate::lock::this_host(), "sleep 4", &after);
+        let real = gave_up_past_the_plain_deadline_is_seen(&t, spawned);
+        assert!(
+            real > Duration::from_secs(4) + PLAIN,
+            "the lock was taken past the plain deadline in real time: {real:?}"
+        );
     }
 
     /// A daemon that held the lock and ended (with no failed.json) ends the
@@ -941,32 +1046,47 @@ mod tests {
     #[test]
     fn a_first_attach_whose_daemon_ended_goes_back_to_its_deadline() {
         let t = home();
-        let spawned = stand_in(&t, "$$", "sleep 0.3; exit 2");
-        let now = Instant::now();
-        let r = attach_first(
-            &t.home,
-            None,
-            now + Duration::from_millis(900),
-            now + Duration::from_millis(4000),
-            COLD_BUDGET,
-        );
+        let after = format!("{}\nexit 2", wait_for(&t, &t.home.root().join("go")));
+        let spawned = stand_in(&t, "$$", &after);
+        // (on the attach's clock: the lock held from its start; past the plain deadline the daemon is told to end, and
+        // the clock holds still until it has ended (reaped: its pid gone), so the extension was in force until then)
+        let (_clock, clock) = clock_from(spawned.clone());
+        let at = clock.now();
+        let (theirs, lock, go) = (clock.clone(), t.home.start_lock(), t.home.root().join("go"));
+        let ends = thread::spawn(move || {
+            while theirs.now() < at + PLAIN + Duration::from_millis(400) {
+                thread::sleep(Duration::from_millis(20));
+            }
+            let holder: Value = serde_json::from_slice(&fs::read(&lock).unwrap()).unwrap();
+            let pid = holder["pid"].as_i64().unwrap();
+            theirs.hold_until_that(move || !crate::lock::alive(pid));
+            fs::write(&go, b"").unwrap();
+        });
+        let r = attach_first(&t.home, None, at + PLAIN, at + Duration::from_secs(12), COLD_BUDGET);
+        let took = clock.now().saturating_duration_since(at);
+        ends.join().unwrap();
         assert!(matches!(r, Err(AttachError::GaveUp(_))), "{:?}", r.as_ref().err());
-        assert!(now.elapsed() < Duration::from_millis(3000), "not to the cold deadline: {:?}", now.elapsed());
+        assert!(
+            took >= PLAIN + Duration::from_millis(400),
+            "it waited for the daemon past the plain deadline, to its end: {took:?}"
+        );
+        assert!(
+            took < PLAIN + Duration::from_millis(400) + RELEASE_GRACE,
+            "soon after its end, not to the cold deadline: {took:?}"
+        );
         assert!(appears(&spawned));
     }
 
     #[test]
     fn the_first_attach_of_a_shim_that_started_the_daemon_waits_to_the_cold_deadline() {
         let t = home();
-        let spawned = stand_in(&t, "$$", "sleep 12");
-        let now = Instant::now();
-        let r = attach_first(&t.home, None, now + PLAIN, now + PLAIN + Duration::from_secs(1), COLD_BUDGET);
+        let spawned = stand_in(&t, "$$", &lives(&t));
+        let (_clock, clock) = clock_from(spawned.clone());
+        let at = clock.now();
+        let r = attach_first(&t.home, None, at + PLAIN, at + PLAIN + Duration::from_secs(1), COLD_BUDGET);
+        let took = clock.now().saturating_duration_since(at);
         assert!(matches!(r, Err(AttachError::GaveUp(_))), "{:?}", r.as_ref().err());
-        assert!(
-            now.elapsed() >= PLAIN + Duration::from_millis(900),
-            "it waited past the plain deadline: {:?}",
-            now.elapsed()
-        );
+        assert!(took >= PLAIN + Duration::from_millis(900), "it waited past the plain deadline: {took:?}");
         assert!(appears(&spawned), "it started the daemon");
         assert!(r.err().unwrap().to_string().starts_with(&format!("no answer within {} s", COLD_BUDGET.as_secs())));
     }
@@ -976,10 +1096,10 @@ mod tests {
     #[test]
     fn a_daemon_that_listens_after_the_plain_deadline_is_attached_to() {
         let t = home();
-        // (the stand-in holds start.lock as the daemon this shim started for as long as the cold deadline: a loaded
+        // (the stand-in holds start.lock as the daemon this shim started for as long as the test runs: a loaded
         // machine's slow spawn, or a slow write of the runtime's files, never runs past either; the test's only timing
         // claim is "after the plain deadline", which a slower machine makes truer, never false)
-        let spawned = stand_in(&t, "$$", "sleep 30");
+        let spawned = stand_in(&t, "$$", &lives(&t));
         let _ = late_daemon_is_attached_to(&t, spawned);
     }
     /// The stand-in's mark, then the plain deadline and 400 ms more, both counted on the attach's own clock (held still
@@ -989,11 +1109,11 @@ mod tests {
         let (_clock, clock) = clock_from(spawned);
         let key = [7u8; 32];
         let root = t.home.clone();
-        let at = clock();
+        let at = clock.now();
         let theirs = clock.clone();
         let late = std::thread::spawn(move || {
             let until = Instant::now() + Duration::from_secs(120);
-            while theirs() < at + PLAIN + Duration::from_millis(400) && Instant::now() < until {
+            while theirs.now() < at + PLAIN + Duration::from_millis(400) && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(20));
             }
             write_secret(&root, &key);
@@ -1004,7 +1124,7 @@ mod tests {
         let r = attach_first(&t.home, None, at + PLAIN, at + Duration::from_secs(30), COLD_BUDGET);
         let _rx = late.join().unwrap();
         assert!(r.is_ok(), "{:?}", r.as_ref().err());
-        let took = clock().saturating_duration_since(at);
+        let took = clock.now().saturating_duration_since(at);
         assert!(took > PLAIN, "past the plain deadline, on the attach's clock: {took:?}");
         real.elapsed()
     }
@@ -1016,7 +1136,7 @@ mod tests {
     #[test]
     fn a_daemon_that_listens_after_the_plain_deadline_is_attached_to_on_a_slow_machine() {
         let t = home();
-        let spawned = stand_in_after(&t, "$$", &crate::lock::this_host(), "sleep 4", "sleep 30");
+        let spawned = stand_in_after(&t, "$$", &crate::lock::this_host(), "sleep 4", &lives(&t));
         let real = late_daemon_is_attached_to(&t, spawned);
         assert!(
             real > Duration::from_secs(4) + PLAIN,
@@ -1279,10 +1399,12 @@ mod tests {
     fn a_re_attach_that_happens_to_start_a_daemon_keeps_its_deadline() {
         let t = home();
         let spawned = stand_in_daemon(&t);
-        let now = Instant::now();
-        let r = attach_within(&t.home, None, now + Duration::from_millis(500), COLD_BUDGET);
+        let (_clock, clock) = clock_from(spawned.clone());
+        let at = clock.now();
+        let r = attach_within(&t.home, None, at + Duration::from_millis(500), COLD_BUDGET);
+        let took = clock.now().saturating_duration_since(at);
         assert!(matches!(r, Err(AttachError::GaveUp(_))), "{:?}", r.as_ref().err());
-        assert!(now.elapsed() < Duration::from_millis(1400), "its own deadline: {:?}", now.elapsed());
+        assert!(took < Duration::from_millis(1400), "its own deadline: {took:?}");
         assert!(appears(&spawned), "it did start one");
         assert!(r.err().unwrap().to_string().starts_with(&format!("no answer within {} s", BUDGET.as_secs())));
     }
