@@ -9,7 +9,11 @@ name: latest-smoke
 # secret of anyone's. Then one ci_failure_triage call over `start --stdio`,
 # against a failed run of this repository. It passes only on the tool's own
 # answer: no error, a summary and its coverage, and a receipt that counts
-# real calls to GitHub's server (never the acceptance stand-in's).
+# real calls to GitHub's server (never the acceptance stand-in's). On
+# Windows, then, the README's connect lines as a user runs them: `add
+# cursor|vscode|codex` through npx, and Claude Code's entry from the line
+# `snippet claude-code` prints, run in cmd.exe; each entry must run the
+# home's own launcher.
 
 on:
   workflow_dispatch:
@@ -167,3 +171,91 @@ jobs:
           if (require.main === module) main(process.argv.slice(2)).then((code) => process.exit(code));
           EOF
           node "$RUNNER_TEMP/smoke.js" "$COUNTINGHOUSE_HOME" "$GITHUB_REPOSITORY" "$RUN_ID"
+      # Windows only: the Quick start's connect lines as a user runs them,
+      # each through npx against the home just installed. `add` writes each
+      # client's entry, and every entry must run the home's own launcher
+      # (`<node> <home>\bin\ch-local.js session --home <home>`).
+      - name: The client entries `add` writes, through npx (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          for c in cursor vscode codex; do npx -y "@countinghouse/ch-local@$VERSION" add "$c" < /dev/null; done
+          node - <<'EOF'
+          'use strict';
+          const fs = require('node:fs');
+          const os = require('node:os');
+          const path = require('node:path');
+          const home = process.env.COUNTINGHOUSE_HOME;
+          const {FILES} = require(path.join(home, 'app', 'node_modules', '@countinghouse', 'ch-local', 'lib', 'clients.js'));
+          // (compared resolved: the home is given as the runner gives it)
+          const launcher = path.resolve(home, 'bin', 'ch-local.js');
+          const fail = (m) => { console.error(`FAIL: ${m}`); process.exit(1); };
+          const runsHome = (c, command, args) => {
+            if (typeof command !== 'string' || !path.isAbsolute(command)) fail(`${c}: the entry's command is not an absolute path: ${JSON.stringify(command)}`);
+            const ok = Array.isArray(args) && args.length >= 2 && path.resolve(String(args[0])) === launcher && args[1] === 'session' &&
+              args.some((a) => path.resolve(String(a)) === path.resolve(home));
+            if (!ok) fail(`${c}: the entry does not run ${launcher} session --home ${home}: ${JSON.stringify(args)}`);
+          };
+          for (const c of ['cursor', 'vscode']) {
+            const file = FILES[c](os.homedir(), process.env);
+            const j = JSON.parse(fs.readFileSync(file, 'utf8'));
+            const e = j.mcpServers && j.mcpServers.countinghouse;
+            if (e == null) fail(`${c}: no countinghouse entry in ${file}`);
+            runsHome(c, e.command, e.args);
+            console.log(`${c}: ${file}: runs ${e.args.slice(0, 2).join(' ')}`);
+          }
+          // (Codex: the table ch-local writes, its strings JSON's: lib/snippets.js)
+          const codex = FILES.codex(os.homedir(), process.env);
+          const lines = fs.readFileSync(codex, 'utf8').split(/\r?\n/);
+          const at = lines.findIndex((l) => /^\s*\[mcp_servers\.countinghouse\]\s*$/.test(l));
+          if (at < 0) fail(`codex: no [mcp_servers.countinghouse] table in ${codex}`);
+          const next = lines.findIndex((l, i) => i > at && /^\s*\[/.test(l));
+          const table = lines.slice(at + 1, next < 0 ? lines.length : next);
+          const value = (k) => { const l = table.find((x) => new RegExp(`^\\s*${k}\\s*=`).test(x)); return l == null ? undefined : JSON.parse(l.slice(l.indexOf('=') + 1)); };
+          runsHome('codex', value('command'), value('args'));
+          console.log(`codex: ${codex}: runs ${value('args').slice(0, 2).join(' ')}`);
+          EOF
+      # Windows only: Claude Code by hand, as the Quick start's Windows line
+      # says: the line `snippet claude-code` prints, run in cmd.exe. Claude
+      # Code at a fixed version (windows-client.yml's), into a folder of this
+      # run's, its updater off; no sign-in: `claude mcp add` writes its own
+      # config, which is read back here. (Here, not in
+      # windows-client.yml: that job builds from the mains and its acceptance
+      # run uninstalls the home; this one has the npm install the line names.)
+      - name: Claude Code's entry from the snippet line, in cmd.exe (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          CLAUDE_CODE_VERSION: '2.1.332'
+          DISABLE_AUTOUPDATER: '1'
+        run: |
+          cc="$RUNNER_TEMP/claude-code"
+          npm install --prefix "$cc" --no-audit --no-fund "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
+          export PATH="$cc/node_modules/.bin:$PATH"
+          npx -y "@countinghouse/ch-local@$VERSION" snippet claude-code < /dev/null > "$RUNNER_TEMP/snippet.txt"
+          line=$(tr -d '\r' < "$RUNNER_TEMP/snippet.txt")
+          case "$line" in "claude mcp add --scope user countinghouse -- "*) ;; *) echo "FAIL: the snippet line: $line"; exit 1;; esac
+          printf '@echo off\r\n%s\r\n' "$line" > "$RUNNER_TEMP/snippet.cmd"
+          cmd.exe //d //c "$(cygpath -w "$RUNNER_TEMP/snippet.cmd")"
+          # the entry as Claude Code stored it (--scope user: ~/.claude.json),
+          # compared resolved, as the other clients' are
+          node - <<'EOF'
+          'use strict';
+          const fs = require('node:fs');
+          const os = require('node:os');
+          const path = require('node:path');
+          const home = process.env.COUNTINGHOUSE_HOME;
+          const file = path.join(os.homedir(), '.claude.json');
+          const j = JSON.parse(fs.readFileSync(file, 'utf8'));
+          const e = j.mcpServers && j.mcpServers.countinghouse;
+          const fail = (m) => { console.error(`FAIL: ${m}`); process.exit(1); };
+          if (e == null) fail(`no countinghouse server in ${file}`);
+          if (typeof e.command !== 'string' || !path.isAbsolute(e.command)) fail(`the command is not an absolute path: ${JSON.stringify(e.command)}`);
+          const args = e.args;
+          if (!Array.isArray(args) || path.resolve(String(args[0])) !== path.resolve(home, 'bin', 'ch-local.js') || args[1] !== 'session' ||
+            !args.some((a) => path.resolve(String(a)) === path.resolve(home))) fail(`the entry does not run the home's launcher: ${JSON.stringify(e)}`);
+          console.log(`claude-code: ${file}: runs ${args.slice(0, 2).join(' ')}`);
+          EOF
+          # what Claude Code itself says of it (shown, not judged: no sign-in here)
+          claude mcp get countinghouse || echo "(claude mcp get: exit $?)"
+          claude mcp list || echo "(claude mcp list: exit $?)"
