@@ -206,3 +206,23 @@ test('restoreReads: an older runtime\'s ready (none), or one not a bounded list 
   await c.request({type: 'notice', text: 'a'});
   assert.deepStrictEqual(c.reads(), []);
 });
+
+test('restoreReads: a name not of a key\'s shape is ignored, the others kept', () => {
+  const rt = fakeRuntime();
+  const c = controlClient(rt.child, {readyMs: 5000});
+  rt.say({type: 'ready', restoreReads: ['tighteningsLost', 'packs_dropped', 7]});
+  assert.deepStrictEqual(c.reads(), ['tighteningsLost']);
+});
+
+test('a request\'s builder never runs for a runtime that has ended: CONTROL_GONE, nothing built', async () => {
+  const rt = fakeRuntime();
+  const c = controlClient(rt.child, {readyMs: 30});
+  let built = 0;
+  const p = c.request(() => { built++; return {type: 'restore'}; });
+  c.close();
+  const answer = await p;
+  await tick(60);
+  assert.strictEqual(answer.code, 'CONTROL_GONE');
+  assert.strictEqual(built, 0);
+  assert.deepStrictEqual(rt.sent, []);
+});
