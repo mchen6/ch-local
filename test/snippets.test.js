@@ -26,7 +26,10 @@ test('JSON snippets parse and name the pinned node and the launcher', () => {
   // (session: the home's launcher decides, at each start, between the
   // shared runtime's shim and the session's own runtime: lib/session.js, #120)
   assert.deepStrictEqual(cursor.args, [POSIX.launcher, 'session', '--home', POSIX.home]);
-  assert.ok(!('type' in cursor), 'Cursor\'s entry has no type');
+  // (Cursor, now Grok Build: its MCP page's STDIO table marks `type` Required, "stdio";
+  // docs.grok.com/build/agents-window/mcp, read 2026-12-02)
+  assert.strictEqual(cursor.type, 'stdio');
+  assert.ok(!('env' in cursor), 'Cursor\'s entry has no env block');
   const vscode = JSON.parse(snippet('vscode', POSIX).text).mcpServers['countinghouse'];
   assert.strictEqual(vscode.type, 'stdio');
   assert.ok(!('env' in vscode), 'VS Code inherits the environment: no env block');

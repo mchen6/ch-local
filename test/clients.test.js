@@ -279,6 +279,53 @@ test('an entry the user pasted is never adopted, so uninstall cannot take it', a
   }
 });
 
+// (Cursor's entry before it carried "type": "stdio": ch-local 1.0's snippet and add)
+const untypedCursorOf = (s) => {
+  const {type, ...rest} = JSON.parse(entryFor(s, 'cursor')).mcpServers['countinghouse'];
+  assert.strictEqual(type, 'stdio');
+  return rest;
+};
+
+test('an earlier Cursor entry pasted by hand (no type) counts as written by hand, as before', async () => {
+  const s = setup();
+  try {
+    const file = path.join(s.user, '.cursor', 'mcp.json');
+    fs.mkdirSync(path.dirname(file), {recursive: true});
+    const bytes = JSON.stringify({mcpServers: {countinghouse: untypedCursorOf(s)}}, null, 2) + '\n';
+    fs.writeFileSync(file, bytes);
+    const a = io(s);
+    assert.strictEqual(await add('cursor', a), 0, a.err);
+    assert.match(a.out, /already there in .*mcp\.json; written by hand, so ch-local does not record it/);
+    assert.strictEqual(fs.readFileSync(file, 'utf8'), bytes, 'the pasted entry is left as it is');
+  } finally {
+    s.done();
+  }
+});
+
+test('a Cursor entry an earlier ch-local added (no type) is rewritten with the type when added again', async () => {
+  const s = setup();
+  try {
+    const file = path.join(s.user, '.cursor', 'mcp.json');
+    assert.strictEqual(await add('cursor', io(s)), 0);
+    // (as an earlier ch-local left it: no type, in the file and in its record)
+    const old = untypedCursorOf(s);
+    fs.writeFileSync(file, JSON.stringify({mcpServers: {countinghouse: old}}, null, 2) + '\n');
+    const where = path.join(s.home, 'installed-clients.json');
+    const rec = readJson(where);
+    rec.entries = rec.entries.map((e) => ({...e, entry: old}));
+    fs.writeFileSync(where, JSON.stringify(rec));
+    const a = io(s);
+    assert.strictEqual(await add('cursor', a), 0, a.err);
+    const now = JSON.parse(entryFor(s, 'cursor')).mcpServers['countinghouse'];
+    assert.deepStrictEqual(readJson(file).mcpServers['countinghouse'], now);
+    assert.deepStrictEqual(readJson(where).entries.map((e) => e.entry), [now]);
+    assert.strictEqual(await uninstall({}, Object.assign(io(s, ['yes']), {interactive: true})), 0);
+    assert.deepStrictEqual(readJson(file).mcpServers, {});
+  } finally {
+    s.done();
+  }
+});
+
 test('an equivalent TOML table header is recognised, never duplicated', async () => {
   const s = setup();
   try {

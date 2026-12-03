@@ -1,6 +1,7 @@
 {
   "mcpServers": {
     "countinghouse": {
+      "type": "stdio",
       "command": "/usr/local/bin/node",
       "args": [
         "/home/dev/.countinghouse/bin/ch-local.js",

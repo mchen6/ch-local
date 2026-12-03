@@ -80,7 +80,7 @@ test('a client\'s entry never names the shim: it runs the home\'s launcher\'s se
   const home = '/home/dev/.countinghouse';
   const launcher = `${home}/bin/ch-local.js`;
   const cursor = JSON.parse(snippet('cursor', {node: '/n', launcher, home}).text).mcpServers.countinghouse;
-  assert.deepStrictEqual(cursor, {command: '/n', args: [launcher, 'session', '--home', home]});
+  assert.deepStrictEqual(cursor, {type: 'stdio', command: '/n', args: [launcher, 'session', '--home', home]});
   const vscode = JSON.parse(snippet('vscode', {node: '/n', launcher, home}).text).mcpServers.countinghouse;
   assert.deepStrictEqual(vscode, {type: 'stdio', command: '/n', args: [launcher, 'session', '--home', home]});
   assert.match(snippet('codex', {node: '/n', launcher, home}).text, /command = "\/n"\nargs = \["\/home\/dev\/\.countinghouse\/bin\/ch-local\.js", "session", "--home", "\/home\/dev\/\.countinghouse"\]/);
