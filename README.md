@@ -34,7 +34,7 @@ It will ask to run each command, and Codex and Grok Build also ask to reach the 
 |---|---|
 | Claude Code | type `/reload-plugins --force`; if countinghouse doesn't show in `/mcp`, quit and run `claude --continue` |
 | Grok Build | quit and reopen it, every window |
-| VS Code (Copilot) | start a new chat; if countinghouse isn't there, run **Developer: Reload Window** |
+| VS Code (Copilot) or Copilot CLI | start a new chat; if countinghouse isn't there, run **Developer: Reload Window** |
 | Codex | quit and run `codex` again |
 
 Then ask: *"Use countinghouse to find out why CI failed."*
@@ -52,7 +52,7 @@ For an agent that can't run commands:
 |---|---|
 | Claude Code | `claude plugin marketplace add mchen6/ch-local`<br>`claude plugin install ch-packs@ch-packs` |
 | Cursor (now Grok Build) | `npx @countinghouse/ch-local@latest add cursor` |
-| VS Code (Copilot) | `npx @countinghouse/ch-local@latest add vscode` |
+| VS Code (Copilot) or Copilot CLI | `npx @countinghouse/ch-local@latest add vscode`. Copilot CLI reads the same file; start a new Copilot CLI session afterwards. |
 | Codex | `npx @countinghouse/ch-local@latest add codex` |
 
 On Windows, add Claude Code with the line `npx @countinghouse/ch-local@latest snippet claude-code` prints, run in `cmd.exe`, instead of the plugin ([why](docs/install/claude-code.md)).
@@ -96,7 +96,7 @@ Cursor (now Grok Build):
 npx @countinghouse/ch-local@latest add cursor
 ```
 
-VS Code (Copilot):
+VS Code (Copilot) or Copilot CLI:
 
 ```
 npx @countinghouse/ch-local@latest add vscode
@@ -160,7 +160,7 @@ needs the other first). No pack in this release calls outside itself.
 
 **What does the first pack do?** It answers "why did CI fail?" for GitHub Actions. It reads the failed run and its logs with a read-only token, finds the failing job, step and first error, compares the failure with recent runs, and says whether it is new, flaky or recurring.
 
-**Which clients work?** Claude Code, Cursor (now Grok Build), VS Code (Copilot) and Codex, on Linux, macOS and Windows.
+**Which clients work?** Claude Code, Cursor (now Grok Build), VS Code (Copilot), Copilot CLI and Codex, on Linux, macOS and Windows.
 
 **How do I install it?** `npx @countinghouse/ch-local@latest install --pack ci-failure-triage`, then add a read-only GitHub token when it asks. You need Node 24 (22.16 or later works).
 
