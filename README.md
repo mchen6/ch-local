@@ -21,7 +21,7 @@ at a fifth to a third of their token cost ([results](https://github.com/mchen6/c
 
 You need Node 24 (22.16 or later works): see [Before you start](docs/install/README.md#before-you-start).
 
-Tell your agent (Claude Code, Cursor (now Grok Build), VS Code, Copilot CLI or Codex; start Codex in a git folder):
+Tell your agent (Claude Code, Cursor (now Grok Build), VS Code (Copilot), Copilot CLI or Codex; start Codex in a git folder):
 
 > Install the countinghouse CI failure triage pack, following https://github.com/mchen6/ch-local
 
@@ -57,7 +57,7 @@ For an agent that can't run commands:
 
 On Windows, add Claude Code with the line `npx @countinghouse/ch-local@latest snippet claude-code` prints, run in `cmd.exe`, instead of the plugin ([why](docs/install/claude-code.md)).
 
-Installs on Linux, macOS and Windows. If something doesn't work, each agent has its own page: [Claude Code](docs/install/claude-code.md), [Grok Build](docs/install/cursor.md), [VS Code](docs/install/vscode.md), [Codex](docs/install/codex.md).
+Installs on Linux, macOS and Windows. If something doesn't work, each agent has its own page: [Claude Code](docs/install/claude-code.md), [Grok Build](docs/install/cursor.md), [VS Code or Copilot CLI](docs/install/vscode.md), [Codex](docs/install/codex.md).
 
 ## If you are an agent installing this
 

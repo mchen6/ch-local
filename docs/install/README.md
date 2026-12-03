@@ -44,7 +44,7 @@ One page per client:
 
 - [Claude Code](claude-code.md)
 - [Cursor](cursor.md)
-- [VS Code (Copilot)](vscode.md)
+- [VS Code (Copilot) or Copilot CLI](vscode.md)
 - [Codex CLI](codex.md)
 - [Claude Desktop](claude-desktop.md)
 
