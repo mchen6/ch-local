@@ -3037,32 +3037,64 @@ mod tests {
         done.join().unwrap();
     }
 
-    // a record the shim couldn't keep -- one it can't read, one too big -- and then a resume the runtime accepts (not a
-    // new session, so not refused here): the replay says a record was lost, for the runtime to judge (a restarted one
-    // that hasn't kept a replay of the session refuses it)
+    // a record the shim couldn't keep -- one it can't read, one too big, the first of 65 pushed out by the bound -- and
+    // then a resume the runtime accepts (not a new session, so not refused here): the replay says a record was lost,
+    // byte for byte the vectors' frame when none is left. It goes ahead of a client line held before the settle: a
+    // restarted runtime serves a message before the session's first replay is judged, so the replay must come first
+    // for its refusal to stop anything. Answered not kept (a restarted runtime that hasn't kept a replay of the
+    // session), the held request is refused and the shim exits refused
     #[test]
-    fn a_record_lost_then_a_resumed_session_replays_saying_so() {
+    fn a_record_lost_then_a_resumed_session_replays_saying_so_ahead_of_its_held_lines() {
         let big = format!(r#"{{"op":"record","entry":"{}"}}"#, "x".repeat(crate::records::MAX_BYTES));
-        for lost in [&br#"{"op":"record","entri":{"tighten":"x"}}"#[..], big.as_bytes()] {
+        let unreadable = br#"{"op":"record","entri":{"tighten":"x"}}"#.to_vec();
+        let pushed_out: Vec<Vec<u8>> =
+            (0..65).map(|i| format!(r#"{{"op":"record","entry":{{"n":{i}}}}}"#).into_bytes()).collect();
+        for (case, frames) in
+            [("unreadable", vec![unreadable]), ("too big", vec![big.into_bytes()]), ("pushed out", pushed_out)]
+        {
             let (home, sock) = home();
             let listener = UnixListener::bind(&sock).unwrap();
-            let (client_in, _sink, done) = start(home);
+            let (mut client_in, sink, done) = start(home);
             let (mut s, _) = listener.accept().unwrap();
             welcome(&mut s, "rt1");
             until_op(&mut s, "client");
             settled(&mut s);
-            frame::write_frame(&mut s, Kind::Control, lost, BIG).unwrap();
-            thread::sleep(Duration::from_millis(100));
+            for f in &frames {
+                frame::write_frame(&mut s, Kind::Control, f, BIG).unwrap();
+            }
+            // (the records taken: the connection ends after a frame the shim answers)
+            frame::write_frame(&mut s, Kind::Control, br#"{"op":"conditions?","seq":1}"#, BIG).unwrap();
+            until_op(&mut s, "client");
             drop(s);
             let (mut s2, _) = listener.accept().unwrap();
-            assert_eq!(welcome(&mut s2, "rt2").as_deref(), Some("rt1"), "a resume, accepted");
+            assert_eq!(welcome(&mut s2, "rt2").as_deref(), Some("rt1"), "{case}: a resume, accepted");
             until_op(&mut s2, "client");
-            let replay = settled(&mut s2);
-            assert_eq!(replay["lost"], true, "{replay}");
-            assert_eq!(replay["entries"], serde_json::json!([]), "{replay}");
+            held(&mut client_in, &sink, b"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/list\"}\n");
+            frame::write_frame(&mut s2, Kind::Control, br#"{"op":"settled"}"#, BIG).unwrap();
+            let (kind, len) = frame::read_head(&mut s2, BIG).unwrap();
+            let mut p = vec![0u8; len as usize];
+            s2.read_exact(&mut p).unwrap();
+            assert_eq!(kind, Kind::Control, "{case}: the replay first, ahead of the held line");
+            let replay: Value = serde_json::from_slice(&p).unwrap();
+            assert_eq!(
+                (replay["op"].as_str(), &replay["lost"]),
+                (Some("replay"), &Value::Bool(true)),
+                "{case}: {replay}"
+            );
+            if frames.len() == 1 {
+                assert_eq!(&p[..], &vector_frame("replayLostNone")[5..], "{case}");
+            } else {
+                assert_eq!(replay["entries"].as_array().map(Vec::len), Some(crate::records::MAX_ENTRIES), "{case}");
+            }
+            s2.write_all(&vector_frame("tighteningsLostReplay")).unwrap();
+            let lines = lines_at_least(&sink, 2);
+            assert!(
+                lines.iter().any(|l| l.contains("\"id\":7") && l.contains("SESSION_TIGHTENINGS_LOST")),
+                "{case}: the held request refused: {lines:?}"
+            );
             drop(s2);
             drop(client_in);
-            let _ = done.join();
+            assert!(matches!(done.join().unwrap(), Exit::Refused), "{case}");
         }
     }
 

@@ -74,8 +74,10 @@ impl Records {
         !self.entries.is_empty() || self.lost
     }
 
-    /// An entry too big to keep came since the last `replace` that fit: a replay
-    /// would give back less than the runtime was told.
+    /// A record was lost since the last `replace` that fit (one too big to keep,
+    /// one pushed out by the bounds, a record or replace frame that couldn't be
+    /// read, a replace that didn't fit): a replay would give back less than the
+    /// runtime was told, and says so (`"lost":true`).
     pub fn lost(&self) -> bool {
         self.lost
     }
