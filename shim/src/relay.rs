@@ -1876,19 +1876,8 @@ mod tests {
     }
 
     fn start(home: Home) -> (UnixStream, Sink, thread::JoinHandle<Exit>) {
-        let (client_in, input) = UnixStream::pair().unwrap();
-        let sink = Sink::default();
-        let relay = Relay::new(
-            Setup {
-                home,
-                rest: vec![],
-                client_env: vec![],
-                parent: crate::process::Parent::Pid(1),
-                timing: Timing::default(),
-            },
-            Out::new(Box::new(sink.clone())),
-        );
-        (client_in, sink, thread::spawn(move || relay.run(input)))
+        let (client_in, sink, done, _) = start_with_limit(home);
+        (client_in, sink, done)
     }
 
     fn control_payload(s: &mut UnixStream) -> Value {
@@ -3410,6 +3399,8 @@ printf '{{"status":"ok","conditions":"no","repo":"run-%s","token":null}}\n' "$((
         client_in.write_all(big.as_bytes()).unwrap();
         let a = until_line(&sink, |v| v["id"].as_u64() == Some(9));
         assert_eq!(a["error"]["code"].as_i64(), Some(-32600), "{a}");
+        // (the connection's bound: maxToRuntime less 4096)
+        assert!(a["error"]["message"].as_str().unwrap().contains("(61440 bytes)"), "{a}");
         settled(&mut s);
         drop(client_in);
         until_op(&mut s, "bye");
@@ -3439,6 +3430,7 @@ printf '{{"status":"ok","conditions":"no","repo":"run-%s","token":null}}\n' "$((
         client_in.write_all(big.as_bytes()).unwrap();
         let a = until_line(&sink, |_| true);
         assert_eq!((a["id"].is_null(), a["error"]["code"].as_i64()), (true, Some(-32600)), "{a}");
+        assert!(a["error"]["message"].as_str().unwrap().contains("(61440 bytes)"), "{a}");
         settled(&mut s);
         drop(client_in);
         until_op(&mut s, "bye");
