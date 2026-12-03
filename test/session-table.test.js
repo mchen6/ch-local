@@ -332,3 +332,17 @@ test('the mark is sticky: a later unmarked state for that session keeps it (a re
   t.told({type: 'session-gone', session: ID(1)});
   assert.strictEqual(t.size(), 0);
 });
+
+test('a full table of marked rows a runtime can\'t read: its restore frees them, and a new session is kept after it', () => {
+  const t = createSessionTable();
+  const id = (i) => i.toString(16).padStart(32, '0');
+  for (let i = 1; i <= MAX_ROWS; i++) {
+    t.told({type: 'session-resume', session: id(i), hash: HASH});
+    t.told({type: 'session-state', session: id(i), state: MARKED});
+  }
+  assert.strictEqual(t.size(), MAX_ROWS);
+  assert.strictEqual(t.told({type: 'session-resume', session: id(MAX_ROWS + 1), hash: HASH}), false, 'full: not kept');
+  assert.deepStrictEqual(t.restore([]).sessions, []);
+  assert.strictEqual(t.size(), 0);
+  assert.strictEqual(t.told({type: 'session-resume', session: id(MAX_ROWS + 1), hash: HASH}), true);
+});
