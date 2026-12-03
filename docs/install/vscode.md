@@ -32,6 +32,10 @@ In VS Code's Copilot chat, MCP servers start with your first chat message:
 starting one by hand from MCP: List Servers before that fails with 'Cannot
 start an MCP server before the session runtime has been created'.
 
+In Copilot CLI, start a new session after `add vscode`. If its first answer
+comes without the countinghouse tools (a first start on a busy machine can take
+a while), start another session.
+
 The `ch-packs` plugin's skills (guided setup, building your own module, and
 the CI triage guide) come with Claude Code only ([Claude
 Code](claude-code.md)); in VS Code, countinghouse's tools and its overview
