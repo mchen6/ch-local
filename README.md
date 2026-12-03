@@ -5,7 +5,7 @@ machine, so the raw data never reaches the model.**
 
 ch-local installs [countinghouse](https://github.com/mchen6/countinghouse)
 packs with one command, connects them to Claude Code, Cursor (now Grok Build), VS Code
-(Copilot) and Codex in a step per client, and keeps them running; upgrades
+(Copilot), Copilot CLI and Codex in a step per client, and keeps them running; upgrades
 are one command, or automatic if you turn that on.
 
 The first pack, **CI failure triage**, answers "why did CI fail?". It reads
@@ -21,7 +21,7 @@ at a fifth to a third of their token cost ([results](https://github.com/mchen6/c
 
 You need Node 24 (22.16 or later works): see [Before you start](docs/install/README.md#before-you-start).
 
-Tell your agent (Claude Code, Cursor (now Grok Build), VS Code or Codex; start Codex in a git folder):
+Tell your agent (Claude Code, Cursor (now Grok Build), VS Code, Copilot CLI or Codex; start Codex in a git folder):
 
 > Install the countinghouse CI failure triage pack, following https://github.com/mchen6/ch-local
 
