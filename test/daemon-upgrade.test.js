@@ -2512,10 +2512,43 @@ test('a stop while a replaced runtime still outlives its stop waits for it: aban
     assert.strictEqual(said(), 2, io.err);
     assert.strictEqual(two.ended, true);
     assert.strictEqual(returned, false, 'the first still runs: the daemon has not returned');
-    assert.ok(fs.existsSync(daemonJson(home)), 'daemon.json stays while it runs: no daemon starts beside it');
+    assert.ok(fs.existsSync(daemonJson(home)), 'daemon.json stays until it ends');
     await one.exit(137);
     assert.strictEqual(await done, 0);
     assert.ok(!fs.existsSync(daemonJson(home)), 'then it goes');
+  } finally {
+    for (const c of s.calls) await c.exit(0);
+    fs.rmSync(home, {recursive: true, force: true});
+  }
+});
+
+test('a daemon that gives up while a replaced runtime still outlives its stop returns only once that runtime has ended', async() => {
+  const {home, io} = setup();
+  io.daemonStopMs = 200;
+  const s = scripted(home);
+  s.ignoresStop = 1;
+  try {
+    const done = daemon({home}, io, {run: s.run});
+    let returned = false;
+    done.then(() => { returned = true; }, () => { returned = true; });
+    const one = await s.nth(0);
+    await adopted(home);
+    await requestRestart(home);
+    const until = Date.now() + ADOPT_MS;
+    const named = () => { try { return JSON.parse(fs.readFileSync(daemonJson(home), 'utf8')).socket != null; } catch { return false; } };
+    await s.nth(1);
+    while (!named() && Date.now() < until) await tick();
+    assert.ok(named(), 'the second runtime was taken up');
+    // (every runtime after the first crashes, until the daemon gives up)
+    for (let i = 1; i <= 5; i++) await (await s.nth(i)).exit(1);
+    while (!/failed 5 times in 10 minutes/.test(io.err) && Date.now() < until + ADOPT_MS) await tick();
+    assert.match(io.err, /failed 5 times in 10 minutes/);
+    for (let i = 0; i < 10; i++) await tick();
+    assert.strictEqual(one.ended, false);
+    assert.strictEqual(returned, false, 'the first still runs: the daemon has not returned');
+    await one.exit(137);
+    assert.strictEqual(await done, 1);
+    assert.strictEqual(s.calls.length, 6, 'no runtime after the give-up');
   } finally {
     for (const c of s.calls) await c.exit(0);
     fs.rmSync(home, {recursive: true, force: true});
