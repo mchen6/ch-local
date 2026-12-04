@@ -2166,12 +2166,12 @@ test('a refusal by the current runtime drops what earlier runtimes told; its own
     two.tell({type: 'session-resume', session: ID(2), hash: HASH});
     two.tell({type: 'session-state', session: ID(2), state: {overrides: [], locks: ['pack'], formsLeft: 1}});
     two.tell({type: 'decline', kind: 'enabled', at: Date.now()});
-    two.opts.onRestoreRefused();
+    two.opts.onRestoreRefused('CONTROL_RESTORE_DONE');
     await two.exit(1);
     const three = await s.nth(2);
     assert.deepStrictEqual(three.restore.sessions, [{session: ID(2), resume: HASH, state: {overrides: [], locks: ['pack'], formsLeft: 1}}], 'the refusing runtime\'s own session stays; the earlier one\'s goes');
-    assert.deepStrictEqual(three.restore.declines.map((d) => d.kind), ['pack', 'enabled'], 'declines are kept');
-    assert.match(io.err, /the runtime refused the session table: what earlier runtimes told is dropped; its own sessions and the declines are kept/);
+    assert.deepStrictEqual(three.restore.declines.map((d) => d.kind), ['pack', 'enabled'], 'a late restore: every decline is kept');
+    assert.match(io.err, /ch-local daemon: the runtime started without the session table \(it arrived after the runtime stopped waiting\): session state reported by earlier runtimes is dropped; this runtime's own sessions and every decline are kept, and dropped sessions resume through their shim's replay/);
     io.signal('SIGTERM');
     assert.strictEqual(await done, 0);
   } finally {
@@ -2180,7 +2180,7 @@ test('a refusal by the current runtime drops what earlier runtimes told; its own
   }
 });
 
-test('a row an earlier runtime told and the current one told again (its state, or its resume) is its own: a refusal keeps it', async() => {
+test('a row an earlier runtime told and the current one told a state of is its own: a refusal keeps it; a resume alone does not make it so', async() => {
   const {home, io} = setup();
   const s = scripted(home);
   try {
@@ -2193,10 +2193,10 @@ test('a row an earlier runtime told and the current one told again (its state, o
     const two = await s.nth(1);
     two.tell({type: 'session-state', session: ID(1), state: {overrides: [], locks: [], formsLeft: 2}});
     two.tell({type: 'session-resume', session: ID(2), hash: HASH});
-    two.opts.onRestoreRefused();
+    two.opts.onRestoreRefused('CONTROL_RESTORE_DONE');
     await two.exit(1);
     const three = await s.nth(2);
-    assert.deepStrictEqual(three.restore.sessions.map((r) => r.session).sort(), [ID(1), ID(2)], 'both told again stay; the one not told again goes');
+    assert.deepStrictEqual(three.restore.sessions.map((r) => r.session), [ID(1)], 'its state told again stays; a resume alone, or nothing, goes');
     io.signal('SIGTERM');
     assert.strictEqual(await done, 0);
   } finally {
@@ -2214,11 +2214,41 @@ test('a handoff\'s rows are an earlier generation: the new daemon\'s first runti
     const one = await s.nth(0);
     await adopted(home);
     one.tell({type: 'session-resume', session: ID(4), hash: HASH});
-    one.opts.onRestoreRefused();
+    one.opts.onRestoreRefused('CONTROL_RESTORE_DONE');
     await one.exit(1);
     const two = await s.nth(1);
     assert.deepStrictEqual(two.restore.sessions.map((r) => r.session), [ID(4)]);
     assert.strictEqual(two.restore.declines.length, 1, 'the handoff\'s decline is kept');
+    io.signal('SIGTERM');
+    assert.strictEqual(await done, 0);
+  } finally {
+    for (const c of s.calls) await c.exit(0);
+    fs.rmSync(home, {recursive: true, force: true});
+  }
+});
+
+// A runtime that won't take a decline the table holds (one older than the
+// kind, after a downgrade) refuses the restore: that decline goes with the
+// earlier generations' rows, so the next runtime's restore no longer holds it.
+// Kept, it would refuse every restart, and drop every session, until it aged
+// out an hour later
+test('a bad restore over a decline the runtime won\'t take is refused once: the next restore no longer holds it', async() => {
+  const {home, io} = setup();
+  const s = scripted(home);
+  try {
+    const done = daemon({home}, io, {run: s.run});
+    const one = await s.nth(0);
+    await adopted(home);
+    one.tell({type: 'decline', kind: 'zKindLater', at: Date.now()});
+    await one.exit(1);
+    const two = await s.nth(1);
+    assert.deepStrictEqual(two.restore.declines.map((d) => d.kind), ['zKindLater']);
+    two.opts.onRestoreRefused('CONTROL_BAD_RESTORE');
+    assert.match(io.err, /ch-local daemon: the runtime refused the session table \(a row or decline it won't take\): session state reported by earlier runtimes is dropped, their declines too; this runtime's own sessions and declines are kept, and dropped sessions resume through their shim's replay/);
+    two.tell({type: 'decline', kind: 'pack', at: Date.now()});
+    await two.exit(1);
+    const three = await s.nth(2);
+    assert.deepStrictEqual(three.restore.declines.map((d) => d.kind), ['pack'], 'the earlier decline gone; the refusing runtime\'s own kept');
     io.signal('SIGTERM');
     assert.strictEqual(await done, 0);
   } finally {

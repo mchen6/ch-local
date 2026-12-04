@@ -1391,7 +1391,7 @@ test('start in session mode: a runtime that ends during its restore never report
 // won't take) comes after what the runtime told since its start, on the same
 // channel: the daemon sees those tells first, so its table keeps them as the
 // refusing runtime's own (test/daemon-upgrade.test.js, the generations)
-test('start in session mode: either refusal of the restore reaches the daemon after the tells the runtime sent before it', async () => {
+test('start in session mode: either refusal of the restore reaches the daemon, with its code, after the tells the runtime sent before it', async () => {
   for (const code of ['CONTROL_RESTORE_DONE', 'CONTROL_BAD_RESTORE']) {
     const home = installedHome();
     const f = ghLoggedIn(io(home));
@@ -1410,13 +1410,13 @@ test('start in session mode: either refusal of the restore reaches the daemon af
     };
     const seen = [];
     const done = start({passThrough: [], session: {socket: path.join(home, 'run', 'daemon', 'sessions.sock'), home,
-      restore: () => ({type: 'restore', sessions: [], declines: []}), onTold: (m) => seen.push(m.type), onRestoreRefused: () => seen.push('refused')}}, f);
+      restore: () => ({type: 'restore', sessions: [], declines: []}), onTold: (m) => seen.push(m.type), onRestoreRefused: (c) => seen.push(`refused ${c}`)}}, f);
     for (let i = 0; i < 100 && deliver == null; i++) await new Promise((r) => setTimeout(r, 10));
     deliver({type: 'ready'});
-    for (let i = 0; i < 100 && !seen.includes('refused'); i++) await new Promise((r) => setTimeout(r, 10));
+    for (let i = 0; i < 100 && !seen.some((x) => x.startsWith('refused')); i++) await new Promise((r) => setTimeout(r, 10));
     end(0);
     await done;
-    assert.deepStrictEqual(seen, ['session-resume', 'refused'], code);
+    assert.deepStrictEqual(seen, ['session-resume', `refused ${code}`], 'the code reaches the daemon, as an argument');
   }
 });
 
