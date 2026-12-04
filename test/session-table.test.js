@@ -541,3 +541,51 @@ test('past MAX_UNKEPT, a handoff carries no session: the next daemon seeds none'
   assert.deepStrictEqual(next.seed(t.restore(KEEPS)), {kept: 0, loosened: 0});
   assert.strictEqual(next.size(), 0);
 });
+
+// clear() runs only when the current runtime refused its restore, after
+// that restore() already forgot every trace: one there now was told since,
+// by a live runtime, and stays
+test('clear() keeps what was not kept: a trace told after the restore stays, and that session\'s resume still makes no row', () => {
+  const t = createSessionTable({warn: () => {}});
+  t.restore(KEEPS);
+  assert.strictEqual(t.told({type: 'session-state', session: ID(1), state: {overrides: 'x', locks: [], formsLeft: 3}}), false);
+  t.clear();
+  assert.strictEqual(t.told({type: 'session-resume', session: ID(1), hash: HASH}), false, 'the trace outlives clear()');
+  assert.deepStrictEqual(t.restore(KEEPS).sessions, []);
+});
+
+test('clear() keeps the overflow: past MAX_UNKEPT, a clear() still leaves the next restore handing no session', () => {
+  const t = createSessionTable({warn: () => {}});
+  t.restore(KEEPS);
+  for (let i = 0; i <= MAX_UNKEPT; i++) t.told({type: 'session-state', session: ID(1000 + i), state: {overrides: 'x', locks: [], formsLeft: 3}});
+  t.clear();
+  t.told({type: 'session-resume', session: ID(1), hash: HASH});
+  assert.deepStrictEqual(t.restore(KEEPS).sessions, []);
+});
+
+test('past MAX_UNKEPT: the bound is said once, as it is passed; the restore that hands no session says so, once', () => {
+  const warned = [];
+  const t = createSessionTable({warn: (w) => warned.push(w)});
+  const bad = {overrides: 'x', locks: [], formsLeft: 3};
+  const passed = `more than ${MAX_UNKEPT} sessions' states were not kept; the next restart restores no session`;
+  const restored = 'this restart restores no session: more states were not kept than the table remembers';
+  for (let i = 0; i < MAX_UNKEPT; i++) t.told({type: 'session-state', session: ID(1000 + i), state: bad});
+  assert.strictEqual(warned.filter((w) => w === passed).length, 0, 'at the bound: not said');
+  for (let i = MAX_UNKEPT; i < MAX_UNKEPT + 3; i++) t.told({type: 'session-state', session: ID(1000 + i), state: bad});
+  assert.strictEqual(warned.filter((w) => w === passed).length, 1, 'past it: said once, however many more');
+  assert.strictEqual(warned.filter((w) => w === restored).length, 0);
+  t.restore(KEEPS);
+  assert.strictEqual(warned.filter((w) => w === restored).length, 1);
+  t.restore(KEEPS);
+  assert.strictEqual(warned.filter((w) => w === restored).length, 1, 'the next restore is as usual');
+});
+
+test('past MAX_UNKEPT, the restore that hands no session drops the handoff\'s reset too: never told to a later runtime', () => {
+  const t = createSessionTable({warn: () => {}});
+  const loose = {name: 'maxOutputBytes', value: 268435456, loosening: true, over: 1048576, version: null};
+  t.seed({sessions: [{session: ID(1), resume: HASH, state: {overrides: [loose], locks: [], formsLeft: 3}}], declines: []});
+  for (let i = 0; i <= MAX_UNKEPT; i++) t.told({type: 'session-state', session: ID(1000 + i), state: {overrides: 'x', locks: [], formsLeft: 3}});
+  assert.deepStrictEqual(t.restore(KEEPS).reset, []);
+  t.told({type: 'session-resume', session: ID(1), hash: HASH});
+  assert.deepStrictEqual(t.restore(KEEPS).reset, [], 'its reset went with the rows');
+});
