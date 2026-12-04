@@ -2435,14 +2435,28 @@ test('a decline a replaced runtime tells after the current one\'s restore went o
   }
 });
 
+test('a refusal with a code the daemon doesn\'t know says neither refusal line: neither says what refused() did', async() => {
+  const {home, io} = setup();
+  const s = scripted(home);
+  try {
+    const done = daemon({home}, io, {run: s.run});
+    const one = await s.nth(0);
+    await adopted(home);
+    one.opts.onRestoreRefused('CONTROL_SOMETHING_LATER');
+    assert.doesNotMatch(io.err, /the runtime (refused|started without) the session table/);
+    io.signal('SIGTERM');
+    assert.strictEqual(await done, 0);
+  } finally {
+    for (const c of s.calls) await c.exit(0);
+    fs.rmSync(home, {recursive: true, force: true});
+  }
+});
+
 test('a restarted runtime that crashes while the one it replaced still outlives its stop is restarted at once, not when the old one ends', async() => {
   const {home, io} = setup();
   io.daemonStopMs = 200;
   const s = scripted(home);
   s.ignoresStop = 1;
-test('a refusal with a code the daemon doesn\'t know says neither refusal line: neither says what refused() did', async() => {
-  const {home, io} = setup();
-  const s = scripted(home);
   try {
     const done = daemon({home}, io, {run: s.run});
     const one = await s.nth(0);
@@ -2460,8 +2474,6 @@ test('a refusal with a code the daemon doesn\'t know says neither refusal line: 
     assert.match(io.err, /the shared runtime ended \(exit 1\); restarting/);
     assert.deepStrictEqual(three.restore.sessions, [], 'started beside the first: handed no session');
     await one.exit(137);
-    one.opts.onRestoreRefused('CONTROL_SOMETHING_LATER');
-    assert.doesNotMatch(io.err, /the runtime (refused|started without) the session table/);
     io.signal('SIGTERM');
     assert.strictEqual(await done, 0);
   } finally {
