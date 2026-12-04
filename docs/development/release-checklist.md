@@ -155,7 +155,8 @@ release 1 and say so; each release checks them again for what it changes.
       Until it exists, `claude plugin install` and `claude plugin
       marketplace update` fail to fetch the plugin. If the release stops
       after its commit landed, a commit puts the ref back to the last
-      release's tag at once.
+      release's tag at once, with package.json's and the plugin's versions
+      (`test/plugin.test.js` pins the three together).
     - Check: after the tag exists, add the marketplace in a scratch Claude
       config directory (`CLAUDE_CONFIG_DIR`), install the plugin, and
       confirm the installed files are the tag's: `installed_plugins.json`
@@ -368,7 +369,9 @@ with the pins and floors moved to match.
       expected in advance.
     - A tag made before its docs merged has published the older README. It
       stands, and the docs ship as a docs-only patch version, whose code
-      must be byte-for-byte the version before it (item 31 checks it).
+      must be byte-for-byte the version before it (item 31 checks it), its
+      version lines aside: package.json's, the plugin's and the marketplace
+      entry's ref, each named in item 30's list.
     - Evidence: the go, and the CI run on the tagged sha.
 26. **Each publish waits for approval, and shows on npm before the next
     tag.**
