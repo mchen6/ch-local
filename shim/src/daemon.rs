@@ -199,7 +199,10 @@ mod windows_tests {
         std::fs::create_dir(&root).unwrap();
         let saw = root.join("saw.json");
         let script = root.join("fake-ch-local.js");
-        std::fs::write(&script, format!("require('fs').writeFileSync({}, JSON.stringify({{args: process.argv.slice(2), cwd: process.cwd(), env: Object.keys(process.env)}}))", serde_json::to_string(&saw).unwrap())).unwrap();
+        // (written aside, then renamed into place: writeFileSync creates the file before it writes it, so a wait on the
+        // name alone could read it empty)
+        let part = root.join("saw.json.part");
+        std::fs::write(&script, format!("const fs = require('fs'); fs.writeFileSync({p}, JSON.stringify({{args: process.argv.slice(2), cwd: process.cwd(), env: Object.keys(process.env)}})); fs.renameSync({p}, {s})", p = serde_json::to_string(&part).unwrap(), s = serde_json::to_string(&saw).unwrap())).unwrap();
         let me = crate::trust::sid_string(&crate::win_ffi::current_user_sid().unwrap());
         let shim_json = root.join("shim.json");
         let body = serde_json::json!({"node": node, "chLocal": script, "env": {"SystemRoot": std::env::var("SystemRoot").unwrap(), "USERPROFILE": root}});
@@ -216,7 +219,9 @@ mod windows_tests {
         while !saw.exists() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(100));
         }
-        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&saw).unwrap()).unwrap();
+        let text = std::fs::read_to_string(&saw)
+            .unwrap_or_else(|e| panic!("saw.json: {e} (saw.json.part there: {})", part.exists()));
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(v["args"], serde_json::json!(["daemon", "--home", root]));
         assert_eq!(
             std::path::Path::new(v["cwd"].as_str().unwrap()).canonicalize().unwrap(),

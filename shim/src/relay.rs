@@ -47,6 +47,13 @@ const TIGHTENINGS_UNANSWERED: &str = "ch-shim: after a restart, the runtime did 
 // cause says it: the vectors' sessionTighteningsLostAnswer.stderr)
 const RECORD_LOST: &str =
     "ch-shim: a setting this session tightened can no longer be kept, so its requests are refused: start a new session";
+/// The words a `tightenings` answer of not kept refuses the session with.
+/// A replay's, sent while a record of the shim's own was lost: that loss is
+/// the cause, said in RECORD_LOST's words; otherwise (a restore's, or a
+/// replay of every record) the runtime couldn't keep what was tightened.
+fn not_kept_why(replay: bool, lost: bool) -> &'static str {
+    if replay && lost { RECORD_LOST } else { TIGHTENINGS_NOT_KEPT }
+}
 /// What a session holding tightenings is refused with when the runtime tells
 /// it to run its own (`reason`, the op's, cleaned): a runtime of its own
 /// starts at the file's values, so never looser, it stops.
@@ -603,6 +610,13 @@ impl Relay {
             }
             Ev::Reader { event: reader::Event::Control(op, raw), .. } => return self.op(op, &raw),
             Ev::Reader { event: reader::Event::Lost(why), .. } => return self.lost(why),
+            // (a control frame it couldn't read may have been a record or a
+            // replace: what the shim holds is marked lost, as for one it read
+            // and couldn't keep, then the connection's end as any)
+            Ev::Reader { event: reader::Event::ControlUnread(why), .. } => {
+                self.records.lose();
+                return self.lost(why);
+            }
             Ev::Reader { event: reader::Event::StdoutGone(_), .. } => self.stdout_gone = true,
         }
         if self.stdout_gone {
@@ -997,9 +1011,13 @@ impl Relay {
                 // entry only if it is tighter than the value in effect, so
                 // a replay of the session's latest snapshot changes nothing,
                 // and a stale one (a later change not yet read here) can
-                // only tighten again. On a resumed session, whose values the
-                // runtime still holds, records partly lost replay what is
-                // kept, which can only tighten too. It is ahead of every
+                // only tighten again. On a resumed session, records partly
+                // lost replay what is kept and say one was lost: a runtime
+                // that has kept a replay of the session holds its values and
+                // judges it as any; one that hasn't (restarted, resumed from
+                // the daemon's row) answers not kept (its entries still
+                // applied, tighter only), which refuses the session here. It
+                // is ahead of every
                 // held line on this one connection, and the runtime applies
                 // it as it reads it, before the next frame
                 // (protocol 2: after EVERY settle, an empty list when none are held -- the runtime only adds until a
@@ -1035,7 +1053,7 @@ impl Relay {
                     // (its own answer for the client: a tightening lost, as
                     // the lost record's, not the shared runtime failing)
                     self.refused_with = answer::tightenings_lost;
-                    return self.refuse_session(TIGHTENINGS_NOT_KEPT);
+                    return self.refuse_session(not_kept_why(replay, self.records.lost()));
                 }
                 if replay && self.answer_wait == Some(self.generation) && self.state == State::Live {
                     self.answer_wait = None;
@@ -2527,6 +2545,16 @@ mod tests {
         (s3, client_in, sink, done)
     }
 
+    // (a replay not kept while the shim's own record was lost: the shim's loss is the cause, and its refusal says so
+    // in RECORD_LOST's words; otherwise the runtime couldn't keep what the session tightened)
+    #[test]
+    fn a_not_kept_answer_to_a_lost_replay_says_the_record_was_lost() {
+        assert_eq!(not_kept_why(true, true), RECORD_LOST);
+        assert_eq!(not_kept_why(true, false), TIGHTENINGS_NOT_KEPT);
+        assert_eq!(not_kept_why(false, true), TIGHTENINGS_NOT_KEPT, "a restore's: the runtime's");
+        assert_eq!(not_kept_why(false, false), TIGHTENINGS_NOT_KEPT);
+    }
+
     // (the words for the two refusals; the refusal itself is pinned
     // below by Exit::Refused and the client's answers)
     #[test]
@@ -3048,6 +3076,164 @@ mod tests {
         done.join().unwrap();
     }
 
+    // a record the shim couldn't keep -- one it can't read, one too big, the first of 65 pushed out by the bound -- and
+    // then a resume the runtime accepts (not a new session, so not refused here): the replay says a record was lost,
+    // byte for byte the vectors' frame when none is left. It goes ahead of a client line held before the settle: a
+    // restarted runtime serves a message before the session's first replay is judged, so the replay must come first
+    // for its refusal to stop anything. Answered not kept (a restarted runtime that hasn't kept a replay of the
+    // session), the held request is refused and the shim exits refused
+    #[test]
+    fn a_record_lost_then_a_resumed_session_replays_saying_so_ahead_of_its_held_lines() {
+        let big = format!(r#"{{"op":"record","entry":"{}"}}"#, "x".repeat(crate::records::MAX_BYTES));
+        let unreadable = br#"{"op":"record","entri":{"tighten":"x"}}"#.to_vec();
+        let pushed_out: Vec<Vec<u8>> =
+            (0..65).map(|i| format!(r#"{{"op":"record","entry":{{"n":{i}}}}}"#).into_bytes()).collect();
+        for (case, frames) in
+            [("unreadable", vec![unreadable]), ("too big", vec![big.into_bytes()]), ("pushed out", pushed_out)]
+        {
+            let (home, sock) = home();
+            let listener = UnixListener::bind(&sock).unwrap();
+            let (mut client_in, sink, done) = start(home);
+            let (mut s, _) = listener.accept().unwrap();
+            welcome(&mut s, "rt1");
+            until_op(&mut s, "client");
+            settled(&mut s);
+            for f in &frames {
+                frame::write_frame(&mut s, Kind::Control, f, BIG).unwrap();
+            }
+            // (the records taken: the connection ends after a frame the shim answers)
+            frame::write_frame(&mut s, Kind::Control, br#"{"op":"conditions?","seq":1}"#, BIG).unwrap();
+            until_op(&mut s, "client");
+            drop(s);
+            let (mut s2, _) = listener.accept().unwrap();
+            assert_eq!(welcome(&mut s2, "rt2").as_deref(), Some("rt1"), "{case}: a resume, accepted");
+            until_op(&mut s2, "client");
+            held(&mut client_in, &sink, b"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/list\"}\n");
+            frame::write_frame(&mut s2, Kind::Control, br#"{"op":"settled"}"#, BIG).unwrap();
+            let (kind, len) = frame::read_head(&mut s2, BIG).unwrap();
+            let mut p = vec![0u8; len as usize];
+            s2.read_exact(&mut p).unwrap();
+            assert_eq!(kind, Kind::Control, "{case}: the replay first, ahead of the held line");
+            let replay: Value = serde_json::from_slice(&p).unwrap();
+            assert_eq!(
+                (replay["op"].as_str(), &replay["lost"]),
+                (Some("replay"), &Value::Bool(true)),
+                "{case}: {replay}"
+            );
+            if frames.len() == 1 {
+                assert_eq!(&p[..], &vector_frame("replayLostNone")[5..], "{case}");
+            } else {
+                assert_eq!(replay["entries"].as_array().map(Vec::len), Some(crate::records::MAX_ENTRIES), "{case}");
+            }
+            // (and nothing forwarded before the runtime's answer)
+            assert!(nothing_within(&mut s2, 300), "{case}: the held line waits for the answer");
+            s2.write_all(&vector_frame("tighteningsLostReplay")).unwrap();
+            let lines = lines_at_least(&sink, 2);
+            assert!(
+                lines.iter().any(|l| l.contains("\"id\":7") && l.contains("SESSION_TIGHTENINGS_LOST")),
+                "{case}: the held request refused: {lines:?}"
+            );
+            drop(s2);
+            drop(client_in);
+            assert!(matches!(done.join().unwrap(), Exit::Refused), "{case}");
+        }
+    }
+
+    // a control frame the shim couldn't read -- over the control cap, cut short mid-payload, not an object with a string
+    // op -- may have been a record or a replace: the connection ends, and what the shim holds is marked lost, so the
+    // resumed session's replay says so. A connection that ends between frames marks nothing (a frame never sent is
+    // the daemon's row's to cover)
+    #[test]
+    fn a_control_frame_that_cant_be_read_marks_the_records_lost_and_a_drop_between_frames_does_not() {
+        let over = {
+            let mut f = vec![b'C'];
+            f.extend_from_slice(&(crate::frame::CONTROL_CAP + 1).to_be_bytes());
+            f
+        };
+        let cut = {
+            let mut f = vec![b'C'];
+            f.extend_from_slice(&100u32.to_be_bytes());
+            f.extend_from_slice(br#"{"op":"record","#);
+            f
+        };
+        let not_an_object = {
+            let p = br#"[{"op":"record"}]"#;
+            let mut f = vec![b'C'];
+            f.extend_from_slice(&(p.len() as u32).to_be_bytes());
+            f.extend_from_slice(p);
+            f
+        };
+        let no_op = {
+            let p = br#"{"entry":{"n":1}}"#;
+            let mut f = vec![b'C'];
+            f.extend_from_slice(&(p.len() as u32).to_be_bytes());
+            f.extend_from_slice(p);
+            f
+        };
+        for (case, bytes, lost) in [
+            ("over the cap", over, true),
+            ("cut short", cut, true),
+            ("not an object", not_an_object, true),
+            ("no op", no_op, true),
+            ("between frames", vec![], false),
+        ] {
+            let (home, sock) = home();
+            let listener = UnixListener::bind(&sock).unwrap();
+            let (client_in, _sink, done) = start(home);
+            let (mut s, _) = listener.accept().unwrap();
+            welcome(&mut s, "rt1");
+            until_op(&mut s, "client");
+            settled(&mut s);
+            s.write_all(&bytes).unwrap();
+            drop(s);
+            let (mut s2, _) = listener.accept().unwrap();
+            assert_eq!(welcome(&mut s2, "rt2").as_deref(), Some("rt1"), "{case}: a resume, accepted");
+            until_op(&mut s2, "client");
+            frame::write_frame(&mut s2, Kind::Control, br#"{"op":"settled"}"#, BIG).unwrap();
+            let want = if lost { "replayLostNone" } else { "replayNone" };
+            assert_eq!(raw_control(&mut s2), vector_frame(want), "{case}");
+            drop(s2);
+            drop(client_in);
+            let _ = done.join();
+        }
+    }
+
+    // the vectors' second scenario, on the same runtime: a lost replay judged as any and kept; the runtime's replace
+    // that fits clears the mark, and the next replay is the plain one
+    #[test]
+    fn a_lost_replay_kept_on_the_same_runtime_then_a_replace_clears_the_mark() {
+        let (home, sock) = home();
+        let listener = UnixListener::bind(&sock).unwrap();
+        let (client_in, _sink, done) = start(home);
+        let (mut s, _) = listener.accept().unwrap();
+        welcome(&mut s, "rt1");
+        until_op(&mut s, "client");
+        settled(&mut s);
+        frame::write_frame(&mut s, Kind::Control, br#"{"op":"record","entri":{"tighten":"x"}}"#, BIG).unwrap();
+        frame::write_frame(&mut s, Kind::Control, br#"{"op":"conditions?","seq":1}"#, BIG).unwrap();
+        until_op(&mut s, "client");
+        drop(s);
+        let (mut s2, _) = listener.accept().unwrap();
+        assert_eq!(welcome(&mut s2, "rt2").as_deref(), Some("rt1"));
+        until_op(&mut s2, "client");
+        frame::write_frame(&mut s2, Kind::Control, br#"{"op":"settled"}"#, BIG).unwrap();
+        assert_eq!(raw_control(&mut s2), vector_frame("replayLostNone"), "lost, before the runtime's replace");
+        s2.write_all(&vector_frame("tighteningsKept")).unwrap();
+        s2.write_all(&vector_frame("replace")).unwrap();
+        frame::write_frame(&mut s2, Kind::Control, br#"{"op":"conditions?","seq":2}"#, BIG).unwrap();
+        until_op(&mut s2, "client");
+        drop(s2);
+        let (mut s3, _) = listener.accept().unwrap();
+        assert_eq!(welcome(&mut s3, "rt3").as_deref(), Some("rt2"));
+        until_op(&mut s3, "client");
+        frame::write_frame(&mut s3, Kind::Control, br#"{"op":"settled"}"#, BIG).unwrap();
+        let replay = raw_control(&mut s3);
+        assert_eq!(replay, vector_frame("replay"), "the replace cleared the mark: no lost");
+        drop(s3);
+        drop(client_in);
+        let _ = done.join();
+    }
+
     // a replace that can't be read -- no entries, or entries not a list -- keeps what was held, marked lost: replayed as it
     // was on a resumed session, and a new session is refused rather than given less (the Reviewer's M1 on #255)
     #[test]
@@ -3064,12 +3250,14 @@ mod tests {
             frame::write_frame(&mut s, Kind::Control, bad, BIG).unwrap();
             thread::sleep(Duration::from_millis(100));
             drop(s);
-            // resumed: the set as it was before the unreadable replace
+            // resumed: the set as it was before the unreadable replace, saying a
+            // record was lost (a restarted runtime that hasn't kept a replay of
+            // the session refuses it; the one that has judges it as any)
             let (mut s2, _) = listener.accept().unwrap();
             assert_eq!(welcome(&mut s2, "rt2").as_deref(), Some("rt1"));
             until_op(&mut s2, "client");
             frame::write_frame(&mut s2, Kind::Control, br#"{"op":"settled"}"#, BIG).unwrap();
-            assert_eq!(raw_control(&mut s2), vector_frame("replay"), "{}", String::from_utf8_lossy(bad));
+            assert_eq!(raw_control(&mut s2), vector_frame("replayLost"), "{}", String::from_utf8_lossy(bad));
             drop(s2);
             // a new session: refused, its request answered tightenings lost
             let (mut s3, _) = listener.accept().unwrap();
