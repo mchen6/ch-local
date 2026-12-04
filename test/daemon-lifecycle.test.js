@@ -506,12 +506,12 @@ test('(6) a refusal reported for a runtime that is no longer current never clear
     one.tell({type: 'session-resume', session: ID(1), hash: HASH});
     await one.exit(1);
     const two = await s.nth(1);
-    one.opts.onRestoreRefused();   // late, from the crashed one
+    one.opts.onRestoreRefused('CONTROL_BAD_RESTORE');   // late, from the crashed one
     await two.exit(1);
     const three = await s.nth(2);
     assert.deepStrictEqual(three.restore.sessions.map((r) => r.session), [ID(1)], 'the table kept');
-    two.opts.onRestoreRefused();   // and the current one's own refusal still clears it... once it is current
-    three.opts.onRestoreRefused();
+    two.opts.onRestoreRefused('CONTROL_BAD_RESTORE');   // and the current one's own refusal still clears it... once it is current
+    three.opts.onRestoreRefused('CONTROL_BAD_RESTORE');
     await three.exit(1);
     const four = await s.nth(3);
     assert.deepStrictEqual(four.restore.sessions, [], 'cleared by the current runtime\'s refusal');

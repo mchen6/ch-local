@@ -223,8 +223,10 @@ test('a marked row the current runtime tells of (a bad state, or a state the mar
 // refusing runtime's own stay. CONTROL_RESTORE_DONE: nothing was judged bad,
 // so every decline stays. Any other code: as a bad restore (fail closed:
 // never kept past what main kept)
-test('a refusal\'s declines: a bad restore drops the earlier generations\' and keeps the refusing runtime\'s own; a late restore keeps every one', () => {
-  for (const [code, kinds] of [['CONTROL_BAD_RESTORE', ['enabled']], ['CONTROL_RESTORE_DONE', ['pack', 'zKindLater', 'enabled']], [undefined, ['enabled']]]) {
+test('a refusal\'s declines: a bad restore drops the earlier generations\' and keeps the refusing runtime\'s own; a late restore, or a code not known, keeps every one', () => {
+  // (a code the table doesn't know, or none, keeps every decline: only a bad restore drops)
+  const all = ['pack', 'zKindLater', 'enabled'];
+  for (const [code, kinds] of [['CONTROL_BAD_RESTORE', ['enabled']], ['CONTROL_RESTORE_DONE', all], ['CONTROL_SOMETHING_LATER', all], [undefined, all]]) {
     const t = createSessionTable({warn: () => {}});
     const at = Date.now();
     t.told({type: 'decline', kind: 'pack', at});
@@ -271,7 +273,7 @@ test('a generation starts only at nextGeneration(): a restore starts none, so wh
   t.told({type: 'session-resume', session: ID(1), hash: HASH});
   t.restore(KEEPS);
   t.told({type: 'session-resume', session: ID(2), hash: HASH});
-  t.refused();
+  t.refused('CONTROL_BAD_RESTORE');
   assert.deepStrictEqual(t.restore(KEEPS).sessions.map((r) => r.session), [ID(1), ID(2)]);
 });
 
@@ -682,7 +684,7 @@ test('refused() keeps what was not kept: a trace told after the restore stays, a
   t.nextGeneration();
   t.restore(KEEPS);
   assert.strictEqual(t.told({type: 'session-state', session: ID(1), state: {overrides: 'x', locks: [], formsLeft: 3}}), false);
-  t.refused();
+  t.refused('CONTROL_BAD_RESTORE');
   assert.strictEqual(t.told({type: 'session-resume', session: ID(1), hash: HASH}), false, 'the trace outlives refused()');
   assert.deepStrictEqual(t.restore(KEEPS).sessions, []);
 });
@@ -692,9 +694,10 @@ test('refused() keeps the overflow: past MAX_UNKEPT, a refused() still leaves th
   t.nextGeneration();
   t.restore(KEEPS);
   for (let i = 0; i <= MAX_UNKEPT; i++) t.told({type: 'session-state', session: ID(1000 + i), state: {overrides: 'x', locks: [], formsLeft: 3}});
-  t.refused();
+  t.refused('CONTROL_BAD_RESTORE');
   t.told({type: 'session-resume', session: ID(1), hash: HASH});
-  assert.deepStrictEqual(t.restore(KEEPS).sessions, []);
+  t.nextGeneration();
+  assert.deepStrictEqual(t.restore(KEEPS).sessions, [], 'the next runtime is handed no session');
 });
 
 test('past MAX_UNKEPT: the bound is said once, as it is passed; the restore that hands no session says so, once', () => {
@@ -724,4 +727,48 @@ test('past MAX_UNKEPT, the restore that hands no session drops the handoff\'s re
   assert.deepStrictEqual(t.restore(KEEPS).reset, []);
   t.told({type: 'session-resume', session: ID(1), hash: HASH});
   assert.deepStrictEqual(t.restore(KEEPS).reset, [], 'its reset went with the rows');
+});
+
+// (a restore that hands no session, built late: the runtime already serves,
+// and its own rows go with the rest; their sessions run on in it, and a
+// later resume of one alone would restore it at the empty state)
+test('a late restore that hands no session remembers the current runtime\'s own rows as not kept: their later resume makes no row', () => {
+  for (const how of ['sessions: false', 'past MAX_UNKEPT']) {
+    const t = createSessionTable({warn: () => {}});
+    t.told({type: 'session-resume', session: ID(9), hash: HASH});
+    t.nextGeneration();
+    t.told({type: 'session-resume', session: ID(1), hash: HASH});
+    t.told({type: 'session-state', session: ID(1), state: STATE});
+    if (how === 'past MAX_UNKEPT') for (let i = 0; i <= MAX_UNKEPT; i++) t.told({type: 'session-state', session: ID(1000 + i), state: {overrides: 'x', locks: [], formsLeft: 3}});
+    assert.deepStrictEqual(t.restore(KEEPS, {sessions: how !== 'sessions: false' ? true : false}).sessions, [], how);
+    // (past the bound the trace is full: the overflow, kept for this generation, is what holds it back)
+    const again = t.told({type: 'session-resume', session: ID(1), hash: HASH});
+    if (how === 'sessions: false') assert.strictEqual(again, false, `${how}: its resume alone makes no row`);
+    t.nextGeneration();
+    assert.deepStrictEqual(t.restore(KEEPS).sessions, [], `${how}: never restored looser than it was`);
+  }
+});
+
+test('seed() runs only before the first runtime starts: after nextGeneration() it takes nothing', () => {
+  const t = createSessionTable({warn: () => {}});
+  t.nextGeneration();
+  const r = t.seed({sessions: [{session: ID(3), resume: HASH, state: {overrides: [], locks: ['pack'], formsLeft: 1}}], declines: [{kind: 'pack', at: Date.now()}]});
+  assert.deepStrictEqual(r, {kept: 0, loosened: 0});
+  assert.strictEqual(t.size(), 0);
+});
+
+test('earlier generations\' traces don\'t count toward MAX_UNKEPT: a runtime telling before its late restore passes the bound only on its own', () => {
+  const warned = [];
+  const t = createSessionTable({warn: (m) => warned.push(m)});
+  t.nextGeneration();
+  for (let i = 0; i < MAX_UNKEPT; i++) t.told({type: 'session-state', session: ID(1000 + i), state: {overrides: 'x', locks: [], formsLeft: 3}});
+  t.nextGeneration();
+  // (until the purge, a trace still holds: the move alone frees no id)
+  assert.strictEqual(t.told({type: 'session-resume', session: ID(1000), hash: HASH}), false, 'an earlier trace holds after the move');
+  t.told({type: 'session-state', session: ID(5), state: {overrides: 'x', locks: [], formsLeft: 3}});
+  t.told({type: 'session-resume', session: ID(6), hash: HASH});
+  t.told({type: 'session-state', session: ID(6), state: STATE});
+  assert.ok(!warned.some((m) => m.includes('were not kept')), 'no bound passed');
+  assert.deepStrictEqual(t.restore(KEEPS).sessions.map((r) => r.session), [ID(6)]);
+  assert.strictEqual(t.told({type: 'session-resume', session: ID(5), hash: HASH}), false, 'its own trace stays');
 });

@@ -2256,3 +2256,30 @@ test('a bad restore over a decline the runtime won\'t take is refused once: the 
     fs.rmSync(home, {recursive: true, force: true});
   }
 });
+
+test('an earlier runtime\'s trace is out of reach once the generation moves: the replaced runtime\'s resume of that session makes no row', async() => {
+  const {home, io} = setup();
+  io.daemonStopMs = 200;
+  const s = scripted(home);
+  s.ignoresStop = 1;
+  try {
+    const done = daemon({home}, io, {run: s.run});
+    const one = await s.nth(0);
+    await adopted(home);
+    // (not kept: its trace is the first runtime's, forgotten at the next restore)
+    one.tell({type: 'session-state', session: ID(7), state: {overrides: 'x', locks: [], formsLeft: 3}});
+    await requestRestart(home);
+    const two = await s.nth(1);
+    one.tell({type: 'session-resume', session: ID(7), hash: HASH});
+    two.tell({type: 'session-resume', session: ID(2), hash: HASH});
+    await one.exit(137);
+    await two.exit(1);
+    const three = await s.nth(2);
+    assert.deepStrictEqual(three.restore.sessions.map((r) => r.session), [ID(2)], 'the only runtime that held ID(7) is no longer heard');
+    io.signal('SIGTERM');
+    assert.strictEqual(await done, 0);
+  } finally {
+    for (const c of s.calls) await c.exit(0);
+    fs.rmSync(home, {recursive: true, force: true});
+  }
+});
