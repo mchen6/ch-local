@@ -1,11 +1,13 @@
 //! What the shim keeps for replay (contract 2, section 1, control `record`,
 //! `replace`, `replay`): the runtime's opaque entries, as it sent them, at
-//! most 64 and 16 KiB in all, the oldest going first. In memory only. An
-//! entry too big to keep, or one pushed out by those bounds, is remembered
-//! as lost: the tightening it carried
-//! exists, and no replay can give it back, so the session counts as holding
-//! records (never looser after a restart or a loss) until a `replace` that
-//! fits.
+//! most 64 and 16 KiB in all, the oldest going first. In memory only. A
+//! record lost -- an entry too big to keep, one pushed out by those bounds, a
+//! record or replace frame that couldn't be read (its op's fields, or the
+//! control frame itself: over its cap, cut short, not an object with a string
+//! op), a replace that didn't fit -- is remembered as lost until a `replace` that fits: the tightening it
+//! carried exists and no replay can give it back, so the session counts as
+//! holding records (never looser after a restart or a loss), and its replay
+//! says so (`"lost":true`, for the runtime to judge).
 
 use std::collections::VecDeque;
 
@@ -74,13 +76,19 @@ impl Records {
         !self.entries.is_empty() || self.lost
     }
 
-    /// An entry too big to keep came since the last `replace` that fit: a replay
-    /// would give back less than the runtime was told.
+    /// A record was lost since the last `replace` that fit (one too big to keep,
+    /// one pushed out by the bounds, a record or replace frame that couldn't be
+    /// read, a control frame that couldn't be read whole, a replace that didn't
+    /// fit): a replay would give back less than the runtime was told, and says
+    /// so (`"lost":true`).
     pub fn lost(&self) -> bool {
         self.lost
     }
 
-    /// The `replay` control frame's payload: the entries as received.
+    /// The `replay` control frame's payload: the entries as received, and
+    /// `"lost":true` when one was lost since the last `replace` that fit (the
+    /// entries are not all the runtime sent: a runtime that hasn't kept a
+    /// replay of the session refuses it rather than resume it looser).
     pub fn replay_frame(&self) -> Vec<u8> {
         let mut out = b"{\"op\":\"replay\",\"entries\":[".to_vec();
         for (i, e) in self.entries.iter().enumerate() {
@@ -89,7 +97,11 @@ impl Records {
             }
             out.extend_from_slice(e.get().as_bytes());
         }
-        out.extend_from_slice(b"]}");
+        out.push(b']');
+        if self.lost {
+            out.extend_from_slice(b",\"lost\":true");
+        }
+        out.push(b'}');
         out
     }
 }
@@ -108,6 +120,20 @@ mod tests {
         let mut r = Records::default();
         let record: serde_json::Value = serde_json::from_str(v["control"]["record"]["json"].as_str().unwrap()).unwrap();
         r.record(raw(&record["entry"].to_string()));
+        assert_eq!(r.replay_frame(), v["control"]["replay"]["json"].as_str().unwrap().as_bytes());
+    }
+
+    // a set that lost an entry says so: the vectors' replayLost, byte for byte; a
+    // replace that fits clears it, and the replay is the plain one again
+    #[test]
+    fn a_replay_after_a_loss_is_the_vectors_replay_lost_frame_until_a_replace_that_fits() {
+        let v: serde_json::Value = serde_json::from_str(include_str!("../tests/vectors/contract-2.json")).unwrap();
+        let mut r = Records::default();
+        let record: serde_json::Value = serde_json::from_str(v["control"]["record"]["json"].as_str().unwrap()).unwrap();
+        r.record(raw(&record["entry"].to_string()));
+        r.lose();
+        assert_eq!(r.replay_frame(), v["control"]["replayLost"]["json"].as_str().unwrap().as_bytes());
+        assert!(r.replace(vec![raw(&record["entry"].to_string())]));
         assert_eq!(r.replay_frame(), v["control"]["replay"]["json"].as_str().unwrap().as_bytes());
     }
 
