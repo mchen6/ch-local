@@ -2349,7 +2349,7 @@ test('a bad restore over a decline the runtime won\'t take is refused once: the 
   }
 });
 
-test('an earlier runtime\'s trace is out of reach once the generation moves: the replaced runtime\'s resume of that session makes no row', async() => {
+test('a session an earlier runtime left unkept is out of reach once that runtime is replaced: its resume, told by the replaced runtime, makes no row', async() => {
   const {home, io} = setup();
   io.daemonStopMs = 200;
   const s = scripted(home);
@@ -2427,6 +2427,23 @@ test('a decline a replaced runtime tells after the current one\'s restore went o
     await two.exit(1);
     const three = await s.nth(2);
     assert.deepStrictEqual(three.restore.declines.map((d) => d.kind), ['pack']);
+    io.signal('SIGTERM');
+    assert.strictEqual(await done, 0);
+  } finally {
+    for (const c of s.calls) await c.exit(0);
+    fs.rmSync(home, {recursive: true, force: true});
+  }
+});
+
+test('a refusal with a code the daemon doesn\'t know says neither refusal line: neither says what refused() did', async() => {
+  const {home, io} = setup();
+  const s = scripted(home);
+  try {
+    const done = daemon({home}, io, {run: s.run});
+    const one = await s.nth(0);
+    await adopted(home);
+    one.opts.onRestoreRefused('CONTROL_SOMETHING_LATER');
+    assert.doesNotMatch(io.err, /the runtime (refused|started without) the session table/);
     io.signal('SIGTERM');
     assert.strictEqual(await done, 0);
   } finally {
