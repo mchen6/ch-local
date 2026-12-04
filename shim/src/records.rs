@@ -1,11 +1,12 @@
 //! What the shim keeps for replay (contract 2, section 1, control `record`,
 //! `replace`, `replay`): the runtime's opaque entries, as it sent them, at
-//! most 64 and 16 KiB in all, the oldest going first. In memory only. An
-//! entry too big to keep, or one pushed out by those bounds, is remembered
-//! as lost: the tightening it carried
-//! exists, and no replay can give it back, so the session counts as holding
-//! records (never looser after a restart or a loss) until a `replace` that
-//! fits.
+//! most 64 and 16 KiB in all, the oldest going first. In memory only. A
+//! record lost -- an entry too big to keep, one pushed out by those bounds, a
+//! record or replace frame that couldn't be read, a replace that didn't fit
+//! -- is remembered as lost until a `replace` that fits: the tightening it
+//! carried exists and no replay can give it back, so the session counts as
+//! holding records (never looser after a restart or a loss), and its replay
+//! says so (`"lost":true`, for the runtime to judge).
 
 use std::collections::VecDeque;
 

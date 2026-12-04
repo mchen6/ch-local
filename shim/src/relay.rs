@@ -1001,7 +1001,9 @@ impl Relay {
                 // lost replay what is kept and say one was lost: a runtime
                 // that has kept a replay of the session holds its values and
                 // judges it as any; one that hasn't (restarted, resumed from
-                // the daemon's row) refuses it. It is ahead of every
+                // the daemon's row) answers not kept (its entries still
+                // applied, tighter only), which refuses the session here. It
+                // is ahead of every
                 // held line on this one connection, and the runtime applies
                 // it as it reads it, before the next frame
                 // (protocol 2: after EVERY settle, an empty list when none are held -- the runtime only adds until a
