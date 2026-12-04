@@ -1566,6 +1566,27 @@ test('start gives the runtime the setting extraCaCerts as its private copy, neve
   assert.strictEqual(g.spawned.length, 0, 'no runtime started without the trust the setting asks for');
 });
 
+// The same trust for a session runtime, the daemon's: the shim starts the daemon with a cleared environment
+// (shim/src/daemon.rs), so the runtime under it has a company CA only if start adds the setting's own copy there too
+test('a session runtime under the daemon gets the setting extraCaCerts as its private copy, not the daemon\'s environment', {skip: process.platform === 'win32' && 'POSIX modes'}, async () => {
+  const home = installedHome();
+  const where = require('../lib/home').layout({COUNTINGHOUSE_HOME: home});
+  const pem = path.join(fs.realpathSync.native(tmp('ch-start-ca-session-')), 'ca.pem');
+  fs.writeFileSync(pem, require('node:tls').rootCertificates[0] + '\n', {mode: 0o644});
+  const now = fs.existsSync(where.settings) ? JSON.parse(fs.readFileSync(where.settings, 'utf8')) : {version: 1, values: {}};
+  fs.writeFileSync(where.settings, JSON.stringify({...now, values: {...(now.values || {}), extraCaCerts: pem}}));
+  // (the daemon's environment: the shim.json keys only, and a client's variable the allowlist never carries)
+  const f = io(home, {env: {PATH: '/usr/bin', HOME: '/home/dev', NODE_EXTRA_CA_CERTS: '/client/ca.pem'}});
+  let there = null;
+  f.duringRun = () => { there = fs.readFileSync(f.spawned[0].env.NODE_EXTRA_CA_CERTS, 'utf8'); };
+  const socket = path.join(home, 'run', 'daemon', 'sessions.sock');
+  assert.strictEqual(await start({passThrough: [], session: {socket, home}}, ghLoggedIn(f)), 0, f.err);
+  const copy = f.spawned[0].env.NODE_EXTRA_CA_CERTS;
+  assert.strictEqual(typeof copy, 'string', 'the session runtime is given the setting\'s trust');
+  assert.ok(!path.relative(where.run, copy).startsWith('..'), `the copy is in the home's run folder: ${copy}`);
+  assert.strictEqual(there, require('node:tls').rootCertificates[0].trim() + '\n');
+});
+
 // 2b: a key stored before endpoints were bound is narrowed, once, to the endpoint its module declares now: the store
 // records it (a tightening, never asked) and history says so, which status shows; a key bound already is left alone
 test('start narrows an old key to the tools its module declares, once: recorded in the store and in history', async () => {
