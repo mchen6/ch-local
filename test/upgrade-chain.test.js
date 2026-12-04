@@ -1,0 +1,316 @@
+'use strict';
+require('./tmp-dirs');
+// The upgrade chain, end to end (1.1: automatic upgrades completed, docs/development/auto-upgrade.md):
+// a home installed from a registry, as npx installs it, upgraded to a newer release published there with its provenance,
+// by the home's OWN installed ch-local, then started with the real runtime and asked for its tools.
+//
+// Real: the release's own tools (releaseFor: npm pack, runtimeLockfile, describePinned), @sigstore/verify, install's npm ci,
+// the countinghouse runtime (CH_SMOKE_RUNTIME_TGZ), `ch-local start`. Faked: the registry (test/fake-registry.js), the
+// trusted root (test/sigstore-fixture.js, a test-only argument), the terminal's answers.
+// npm runs offline against a primed cache (CH_CHAIN_NPM_CACHE): third-party dependencies never come from the network
+// during the test, so a registry blip can't turn it red. CH_CHAIN_PRIME=1 runs it online to fill that cache.
+// Without the runtime tarball or the cache it is skipped, and says why.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const h = require('./upgrade-helpers');
+const c = require('./upgrade-chain-helpers');
+const {fakeRegistry} = require('./fake-registry');
+const {testRoot} = require('./sigstore-fixture');
+
+const RUNTIME = process.env.CH_SMOKE_RUNTIME_TGZ;
+const CACHE = process.env.CH_CHAIN_NPM_CACHE;
+const PRIME = process.env.CH_CHAIN_PRIME === '1';
+const skip = RUNTIME == null ? 'CH_SMOKE_RUNTIME_TGZ is not set (a countinghouse tarball, as for the smoke test)'
+  : CACHE == null ? 'CH_CHAIN_NPM_CACHE is not set (an npm cache primed by a CH_CHAIN_PRIME=1 run)' : false;
+const H = 3600e3;
+const TOOLS = ['countinghouse_load_module', 'countinghouse_overview', 'countinghouse_settings', 'countinghouse_usage_report', 'countinghouse_validate_module', 'countinghouse_validate_plan', 'smoke_echo'];
+
+// npm through the environment every npm the test runs reads: the primed cache, offline unless priming
+function npmEnv() {
+  const env = {...process.env, npm_config_cache: CACHE, npm_config_update_notifier: 'false'};
+  // (offline, and any network attempt refused at a closed local port, so a test that reached the network would fail, not pass)
+  if (PRIME) delete env.npm_config_offline; else Object.assign(env, {npm_config_offline: 'true', npm_config_proxy: 'http://127.0.0.1:9', npm_config_https_proxy: 'http://127.0.0.1:9'});
+  return env;
+}
+
+// a world: the fake registry and the test root, and a work folder removed on every path
+async function world(fn) {
+  const work = c.tmpWork('ch-upgrade-chain-');
+  const reg = await fakeRegistry();
+  const root = testRoot();
+  const saved = {...process.env};
+  // (priming really online: an offline the shell exported is taken away, not left in place)
+  if (PRIME) delete process.env.npm_config_offline;
+  Object.assign(process.env, npmEnv());
+  try {
+    return await fn({work, reg, root, fromNpm: c.fromNpmOf(reg, root)});
+  } finally {
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+    await reg.close();
+    h.removeTree(work, [path.join(work, 'home', 'own')]);
+  }
+}
+
+// release N published and a home installed from it; -> {home, env, n}
+async function installedHome({work, reg, root, fromNpm}, {tree = null, version = '1.1.0', runtime = RUNTIME} = {}) {
+  const at = new Date(Date.now() - 100 * H);
+  const home = path.join(work, 'home');
+  const env = {...process.env, COUNTINGHOUSE_HOME: home};
+  delete env.CH_LOCAL_DEV;
+  const code = tree != null ? tree(path.join(work, 'n'), version) : h.workingTree(path.join(work, 'n'), version);
+  const n = await c.publishRelease({reg, root, code, work: path.join(work, 'pub-n'), runtimeTgz: runtime, io: c.chainIo(env), at});
+  await c.installFromRegistry({selfTgz: n.selfTgz, work, io: c.chainIo(env), fromNpm});
+  assert.strictEqual(h.launcherVersion(home), version);
+  return {home, env, n, at};
+}
+const publishNext = (w, env, at, {version = '1.1.1', change = null, runtime = RUNTIME, ...more} = {}) => {
+  const tree = h.workingTree(path.join(w.work, `n1-${version}`), version);
+  if (change != null) change(tree);
+  return c.publishRelease(Object.assign({reg: w.reg, root: w.root, code: tree, work: path.join(w.work, `pub-${version}`), runtimeTgz: runtime, io: c.chainIo(env), at}, more));
+};
+
+test('manual: a home installed from the registry, `ch-local upgrade` with a yes installs the newer release, and it starts', {timeout: 2400000, skip}, async () => {
+  await world(async (w) => {
+    const {home, env, at} = await installedHome(w);
+    const first = await h.startAndCall(home, w.work, env);
+    assert.deepStrictEqual(first.tools, TOOLS, 'release N starts with its tools');
+    await publishNext(w, env, at);
+    const io = c.chainIo(env, ['yes']);
+    assert.strictEqual(await c.upgradeFromHome(home, io, w.fromNpm), 0, `stdout:\n${io.out}\nstderr:\n${io.err}`);
+    assert.match(io.asked.join('\n'), /Upgrade to 1\.1\.1\? \(yes\/no\)/);
+    assert.strictEqual(h.launcherVersion(home), '1.1.1', 'the newer release is the launcher');
+    assert.ok(fs.existsSync(path.join(home, 'previous', 'app')), 'release N kept for rollback');
+    const after = await h.startAndCall(home, w.work, env);
+    assert.deepStrictEqual(after.tools, TOOLS, 'release N+1 starts with its tools');
+  });
+});
+
+test('manual, no terminal or a no: nothing installed, the home as it was', {timeout: 2400000, skip}, async () => {
+  await world(async (w) => {
+    const {home, env, at} = await installedHome(w);
+    await publishNext(w, env, at);
+    const before = h.dataFiles(home);
+    const none = c.chainIo(env);
+    assert.strictEqual(await c.upgradeFromHome(home, none, w.fromNpm), 2, none.err);
+    // (the confirmation rule since #252: a newer release with no terminal needs `upgrade --yes` or a terminal)
+    assert.match(none.err, /installing 1\.1\.1 needs your yes: run .*upgrade --yes, or .*upgrade in a terminal; nothing changed/);
+    const no = c.chainIo(env, ['no']);
+    assert.strictEqual(await c.upgradeFromHome(home, no, w.fromNpm), 0, no.err);
+    assert.match(no.out, /nothing changed/);
+    assert.strictEqual(h.launcherVersion(home), '1.1.0');
+    const after = h.dataFiles(home);
+    for (const k of ['history.jsonl', 'upgrade-check.json', 'upgrade-available.json']) { delete after[k]; delete before[k]; }
+    assert.deepStrictEqual(after, before, 'every other data file as it was');
+  });
+});
+
+test('manual, a held addition: a release whose module adds a credential is shown as what it adds, and installs on a yes', {timeout: 2400000, skip}, async () => {
+  await world(async (w) => {
+    const {home, env, at} = await installedHome(w);
+    await publishNext(w, env, at, {change: (tree) => c.addCredential(tree)});
+    const io = c.chainIo(env, ['yes']);
+    assert.strictEqual(await c.upgradeFromHome(home, io, w.fromNpm), 0, `stdout:\n${io.out}\nstderr:\n${io.err}`);
+    assert.match(io.out, /it adds:\n.*SMOKE_EXTRA_TOKEN/);
+    assert.strictEqual(h.launcherVersion(home), '1.1.1');
+    // (its pack isn't loaded until the new credential is there: start says so, and serves ch-local's own tools)
+    await assert.rejects(h.startAndCall(home, w.work, env), (err) => {
+      assert.match(err.message, /unknown tool: smoke_echo/);
+      assert.match(err.message, /not loading ch-pack-smoke: it calls ch-step-smoke, which needs a credential: run .*credentials add ch-step-smoke/);
+      return true;
+    });
+    // (the user adds it as the line says, from a pipe, with the home's own command; then it loads)
+    h.run(process.execPath, [path.join(home, 'bin', 'ch-local.js'), 'credentials', 'add', 'ch-step-smoke', '--to', 'https://api.extra.invalid'], {env, input: 'fake-extra-credential-0001\n', timeout: 120000});
+    const s = await h.startAndCall(home, w.work, env);
+    assert.deepStrictEqual(s.tools, TOOLS, 'with its credential added, it starts with every tool');
+  });
+});
+
+// refusals that must leave the home untouched, each by its own code (lib/provenance.js, lib/npm-fetch.js)
+const otherId = {repository: 'mchen6/ch-local', repositoryId: 999999999, ownerId: 1168741, workflow: '.github/workflows/publish.yml'};
+for (const {what, publish, then, code} of [
+  // (ch-local's provenance names another digest than its tarball's)
+  {what: 'a bundle for other bytes', publish: {lie: c.SELF}, code: 'PROVENANCE_IDENTITY'},
+  // (ch-local signed by a workflow of another repository ID than the installed release's self)
+  {what: 'another repository ID', publish: {signedAs: otherId}, code: 'PROVENANCE_IDENTITY'},
+  // (the registry serves other bytes for a module than its pin's integrity)
+  {what: 'a tarball not its pin\'s', publish: {change: (tree) => c.addCredential(tree)}, then: (w) => w.reg.tamper('@countinghouse/ch-step-smoke', '0.0.2', {body: Buffer.from('not the pinned bytes')}), code: 'INTEGRITY_MISMATCH'}]) {
+  test(`manual refusal leaves the home untouched: ${what} (${code})`, {timeout: 2400000, skip}, async () => {
+    await world(async (w) => {
+      const {home, env, at} = await installedHome(w);
+      await publishNext(w, env, at, publish);
+      if (then != null) then(w);
+      const before = h.dataFiles(home);
+      const io = c.chainIo(env, ['yes']);
+      assert.notStrictEqual(await c.upgradeFromHome(home, io, w.fromNpm), 0, `${io.out}\n${io.err}`);
+      assert.ok(io.err.includes(`(${code})`), `refused by ${code}, not another failure:\n${io.err}`);
+      assert.strictEqual(h.launcherVersion(home), '1.1.0', 'still release N');
+      const now = h.dataFiles(home);
+      for (const k of ['history.jsonl', 'upgrade-check.json', 'upgrade-available.json']) { delete now[k]; delete before[k]; }
+      assert.deepStrictEqual(now, before, 'every other data file as it was');
+    });
+  });
+}
+
+// release 1.0.0's own commit: its code builds the home and runs the upgrade (CONTRIBUTING.md's release commit)
+const V1 = '9d4d11230970c97cdb9bd5491a51a9d8f9540a9f';
+test('the 1.0 path: a home built and upgraded by ch-local 1.0.0\'s own code, to this tree, starts', {timeout: 2400000, skip}, async () => {
+  await world(async (w) => {
+    const {home, env, at} = await installedHome(w, {tree: (dir, version) => h.treeAt(V1, dir, version), version: '1.0.0'});
+    await publishNext(w, env, at, {version: '1.0.1'});
+    const io = c.chainIo(env, ['yes']);
+    assert.strictEqual(await c.upgradeFromHome(home, io, w.fromNpm), 0, `stdout:\n${io.out}\nstderr:\n${io.err}`);
+    assert.strictEqual(h.launcherVersion(home), '1.0.1');
+    const s = await h.startAndCall(home, w.work, env);
+    assert.deepStrictEqual(s.tools, TOOLS, 'this tree starts on the home 1.0.0 made');
+  });
+});
+
+// The 1.0 path, automatic: on a 1.0 home that turned them on, what installs this tree is 1.0.1's own auto-apply
+// (lib/auto-apply.js at that release's commit, called in this process as start's `upgrade --apply-auto` child calls it;
+// the child takes no test argument by design, so the registry and the root reach it only here): its 72-hour wait, its
+// checks, its install. (Both releases are published 100 h back, so the wait runs from first seen: the publish-time
+// branch of 1.0.1's wait is not exercised.)
+test('the 1.0 path, automatic: a 1.0.1 home that turned them on is upgraded by its own auto-apply, 71 h waits, 73 h installs this tree, and it starts', {timeout: 2400000, skip}, async () => {
+  await world(async (w) => {
+    const {home, env, at} = await installedHome(w, {tree: (dir, version) => h.treeAt(h.RELEASE_1_0_1, dir, version), version: '1.0.1'});
+    // on, as a 1.0 user turned it on: the home's own `upgrade --auto on`, a yes at a terminal
+    const on = c.chainIo(env, ['y']);
+    assert.strictEqual(await c.upgradeFromHome(home, on, w.fromNpm, {auto: 'on'}), 0, `${on.out}\n${on.err}`);
+    assert.strictEqual(settingsOf(home).autoUpgrade, true, 'turned on by 1.0.1\'s own code');
+    await publishNext(w, env, at, {version: '1.1.0'});
+    const T0 = Date.now();
+    const apply = (dt) => c.autoApplyFromHome(home, c.chainIo(env), w.fromNpm, T0 + dt);
+    const seen = await apply(0);
+    assert.strictEqual(seen.outcome, 'waiting', JSON.stringify(seen));
+    assert.match(seen.line, /ch-local 1\.1\.0 is available; it installs automatically after /);
+    assert.strictEqual((await apply(71 * H)).outcome, 'waiting', '71 h after it was first seen: too soon');
+    const done = await apply(73 * H);
+    assert.strictEqual(done.outcome, 'installed', JSON.stringify(done));
+    assert.match(done.line, /^upgraded ch-local 1\.0\.1 -> 1\.1\.0; .*rollback undoes it/);
+    assert.strictEqual(h.launcherVersion(home), '1.1.0');
+    assert.ok(fs.existsSync(path.join(home, 'previous', 'app')), 'release 1.0.1 kept for rollback');
+    const s = await h.startAndCall(home, w.work, env);
+    assert.deepStrictEqual(s.tools, TOOLS, 'this tree starts on the home 1.0.1 made and upgraded');
+  });
+});
+
+// until get() is true, within ms, polled: something observable, never a fixed sleep
+async function until(get, ms, what) {
+  for (const end = Date.now() + ms; Date.now() < end;) { if (get()) return; await new Promise((r) => setTimeout(r, 200)); }
+  assert.fail(`${what}: not within ${ms} ms`);
+}
+const toolNames = async (mcp) => (await mcp.request('tools/list', {}, 120000)).result.tools.map((x) => x.name).sort();
+
+test('automatic, through the running daemon: 71 h waits, 73 h installs, the daemon takes it and the session carries on; rollback declines it', {timeout: 2400000, skip}, async () => {
+  const built = c.shim();
+  assert.ok(built.file != null, `the shim could not be built from this checkout: ${built.problem}`);
+  await world(async (w) => {
+    const {home, env, at} = await installedHome(w);
+    // on, as a person turns it on: the home's own `upgrade --auto on`, a yes at a terminal
+    const on = c.chainIo(env, ['y']);
+    assert.strictEqual(await c.upgradeFromHome(home, on, w.fromNpm, {auto: 'on'}), 0, `${on.out}\n${on.err}`);
+    // a session through the shim, attached to the daemon it starts, which runs the shared runtime
+    const s = await c.sharedSession(home, env, {shimFile: built.file});
+    let T0;
+    try {
+      const init = await s.mcp.request('initialize', {protocolVersion: '2026-07-28', capabilities: {}, clientInfo: {name: 'claude-code', version: '2.1.323'}}, 120000);
+      assert.ok(init.result != null, `the shim answers initialize: ${JSON.stringify(init).slice(0, 1000)}\n${s.stderr()}`);
+      s.mcp.notify('notifications/initialized', {});
+      const first = s.daemonPid();
+      assert.ok(first != null, 'a daemon runs the session');
+      const before = await toolNames(s.mcp);
+      assert.ok(before.includes('smoke_echo'), JSON.stringify(before));
+      // release N+1 published; the automatic upgrade's own checks, at the clock it is given
+      await publishNext(w, env, at);
+      T0 = Date.now();
+      const apply = (dt) => c.autoApplyFromHome(home, c.chainIo(env), w.fromNpm, T0 + dt);
+      const seen = await apply(0);
+      assert.strictEqual(seen.outcome, 'waiting', JSON.stringify(seen));
+      assert.match(seen.line, /ch-local 1\.1\.1 is available; it installs automatically after /);
+      assert.strictEqual((await apply(71 * H)).outcome, 'waiting', '71 h after it was first seen: too soon');
+      const done = await apply(73 * H);
+      assert.strictEqual(done.outcome, 'installed', JSON.stringify(done));
+      assert.strictEqual(h.launcherVersion(home), '1.1.1');
+      // the daemon takes it: ch-local changed, so it drains and hands the session table to a new daemon
+      await until(() => { const p = s.daemonPid(); return p != null && p !== first; }, 180000, 'a new daemon on release N+1');
+      // the session carries on through the shim: its tools answer, and a call does
+      assert.deepStrictEqual(await toolNames(s.mcp), before, 'the same session lists its tools after the hand-over');
+      const called = await s.mcp.request('tools/call', {name: 'smoke_echo', arguments: {text: 'hello'}}, 120000);
+      assert.ok(called.result != null && called.result.isError !== true, `a call after the hand-over: ${JSON.stringify(called).slice(0, 1000)}\n${s.stderr()}`);
+    } finally {
+      await s.stop();
+    }
+    // the rollback, as a user runs it: release N again, and N+1 declined, never installed again automatically
+    // (rollback has no --yes since #252: one not past a security fix asks nothing)
+    h.run(process.execPath, [path.join(home, 'bin', 'ch-local.js'), 'rollback'], {env, timeout: 300000});
+    assert.strictEqual(h.launcherVersion(home), '1.1.0', 'rolled back to release N');
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(home, 'upgrade-check.json'), 'utf8')).declined, ['1.1.1']);
+    const again = await c.autoApplyFromHome(home, c.chainIo(env), w.fromNpm, T0 + 80 * H);
+    assert.strictEqual(again.outcome, 'declined', JSON.stringify(again));
+    assert.strictEqual(h.launcherVersion(home), '1.1.0', 'not installed again');
+  });
+});
+
+// on by default (docs/development/auto-upgrade.md, "On by default"; the maintainer's (c), 11-29: a home never asked gets
+// one notice at its first check on this tree, then they are on; a home that chose off keeps off): what a 1.0 home does
+// once this tree is installed over it
+// (a runtime that shows --autoUpgrade, as 1.1's will: master has it, at its last released number until the bump)
+const onRuntime = (w) => c.runtimeAt(RUNTIME, require('../lib/auto-default').AUTO_FLAG_RUNTIME, w.work);
+const settingsOf = (home) => { try { return JSON.parse(fs.readFileSync(path.join(home, 'settings.json'), 'utf8')).values || {}; } catch (e) { return {}; } };
+test('default on: a 1.0 home never asked (no terminal at its install) is told once at its first check on this tree, then on', {timeout: 2400000, skip}, async () => {
+  await world(async (w) => {
+    const rt = onRuntime(w);
+    const {home, env, at} = await installedHome(w, {tree: (dir, version) => h.treeAt(V1, dir, version), version: '1.0.0', runtime: rt});
+    assert.strictEqual(settingsOf(home).autoUpgrade, undefined, '1.0 left it unset: no terminal to ask');
+    await publishNext(w, env, at, {version: '1.0.1', runtime: rt});
+    const up = c.chainIo(env, ['yes']);
+    assert.strictEqual(await c.upgradeFromHome(home, up, w.fromNpm), 0, `${up.out}\n${up.err}`);
+    assert.strictEqual(h.launcherVersion(home), '1.0.1');
+    const T = Date.now();
+    const first = await c.autoCheckFromHome(home, env, T);
+    assert.deepStrictEqual([first.r.why, first.runs.length], ['told', 0], JSON.stringify(first.r));
+    assert.strictEqual(first.said.length, 1);
+    // (start's own line, lib/auto-default.js defaultOnLine: a session's notice, within its cut)
+    assert.match(first.said[0], /^automatic upgrades are now on\b.*\. To turn them off: `.*upgrade --auto off`$/);
+    assert.strictEqual(settingsOf(home).autoUpgrade, undefined, 'nothing stored for the person');
+    const next = await c.autoCheckFromHome(home, env, T + 60e3);
+    assert.deepStrictEqual([next.r.checked, next.runs.map((a) => a.slice(-2)), next.said], [true, [['upgrade', '--apply-auto']], []]);
+    // and the child, by the home's own code, takes a newer release as on: first seen, waiting
+    await publishNext(w, env, at, {version: '1.0.2', runtime: rt});
+    const seen = await c.autoApplyFromHome(home, c.chainIo(env), w.fromNpm, T + 120e3);
+    assert.strictEqual(seen.outcome, 'waiting', JSON.stringify(seen));
+  });
+});
+
+test('default on: a 1.0 home that turned them off keeps off on this tree, and is told nothing', {timeout: 2400000, skip}, async () => {
+  await world(async (w) => {
+    const rt = onRuntime(w);
+    const {home, env, at} = await installedHome(w, {tree: (dir, version) => h.treeAt(V1, dir, version), version: '1.0.0', runtime: rt});
+    const off = c.chainIo(env);
+    assert.strictEqual(await c.upgradeFromHome(home, off, w.fromNpm, {auto: 'off'}), 0, `${off.out}\n${off.err}`);
+    assert.strictEqual(settingsOf(home).autoUpgrade, false);
+    await publishNext(w, env, at, {version: '1.0.1', runtime: rt});
+    const up = c.chainIo(env, ['yes']);
+    assert.strictEqual(await c.upgradeFromHome(home, up, w.fromNpm), 0, `${up.out}\n${up.err}`);
+    for (const dt of [0, 60e3, 2 * 24 * H]) {
+      const r = await c.autoCheckFromHome(home, env, Date.now() + dt);
+      assert.deepStrictEqual([r.r.why, r.runs.length, r.said], ['off', 0, []]);
+    }
+    await publishNext(w, env, at, {version: '1.0.2', runtime: rt});
+    assert.strictEqual((await c.autoApplyFromHome(home, c.chainIo(env), w.fromNpm, Date.now() + 80 * H)).outcome, 'off');
+  });
+});
+
+test('default on: a fresh install of this tree gives the notice at install and asks nothing; on from the first check', {timeout: 2400000, skip}, async () => {
+  await world(async (w) => {
+    const {home, env} = await installedHome(w, {runtime: onRuntime(w)});
+    assert.strictEqual(settingsOf(home).autoUpgrade, undefined);
+    assert.strictEqual(typeof JSON.parse(fs.readFileSync(path.join(home, 'upgrade-check.json'), 'utf8')).defaultOnTold, 'number', 'told at install');
+    const first = await c.autoCheckFromHome(home, env, Date.now() + 60e3);
+    assert.deepStrictEqual([first.r.checked, first.runs.length, first.said], [true, 1, []]);
+  });
+});
+

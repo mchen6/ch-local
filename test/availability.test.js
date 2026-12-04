@@ -28,8 +28,9 @@ function home({packs = PACKS, unreleased = false, calls = {}} = {}) {
   const roles = {[A]: ['scenario', ['ch-step-x/s.go']], [B]: ['scenario', ['ch-step-x/s.go', 'ch-step-y/s.go']], [X]: ['part', []], [Y]: ['part', []], ...calls};
   for (const ms of Object.values(packs)) {
     for (const [m, v] of Object.entries(ms)) {
-      const [role, c] = roles[m] || ['part', []];
-      storeModule(dir, m, v, {countinghouse: {role, calls: c}});
+      const [role, c, optional, without] = roles[m] || ['part', []];
+      const opt = optional != null ? {optionalCalls: optional, optionalWithout: without || Object.fromEntries(optional.map((x) => [x.slice(0, x.indexOf('/')), 'some answers are less complete']))} : {};
+      storeModule(dir, m, v, {countinghouse: {role, calls: c, ...opt}});
     }
   }
   const record = writeHome(dir, packs, {unreleased});
@@ -256,4 +257,149 @@ test('a caller\'s via: the module at the bottom of its chain, through parts; a c
   const gone = home({calls: {[A]: ['scenario', ['ch-nowhere/s.go']]}});
   const g = availability(gone.where, gone.record, {release: releaseOf(PACKS), seams: NONE}).unavailable.get(A);
   assert.deepStrictEqual([g.kind, g.root, g.via], ['calls', 'not installed', 'ch-nowhere']);
+});
+
+// Optional calls (pack 2; the design's revision 2, the Reviewer's rulings): a part reached only through calls its callers
+// mark optional (countinghouse.optionalCalls, each also in countinghouse.calls) may load without its credential -- the
+// runtime disables its remote, and a call through it answers the part's own refusal. Only the credential: a part that is
+// set up but refused (the ceiling here) still fails its callers, and a part a caller needs (a declared edge) keeps the rule.
+test('optional calls: a part without its credential, reached only optionally, loads with its caller, said; refused, it fails the caller', () => {
+  const opt = {calls: {[A]: ['scenario', ['ch-step-x/s.go'], ['ch-step-x/s.go']]}};
+  const noCred = {...NONE, credential: (m) => (m === X ? {state: 'none', reason: 'it needs a credential', which: 'needs a credential'} : null)};
+  const {where, record} = home({packs: {a: PACKS.a}, ...opt});
+  const av = availability(where, record, {release: releaseOf({a: PACKS.a}), seams: noCred});
+  assert.deepStrictEqual(av.units.map((u) => u.name), [A]);
+  assert.deepStrictEqual(av.units[0].modules, {[A]: '1.0.0', [X]: '1.0.0'}, 'the part stays in the closure: loaded, its remote disabled by the runtime');
+  assert.deepStrictEqual([...av.withoutCredential.keys()], [X]);
+  assert.deepStrictEqual(Object.keys(av.withoutCredential.get(X)).sort(), ['command', 'losesBy', 'reason']);
+  assert.deepStrictEqual(av.withoutCredential.get(X).losesBy, {[A]: 'some answers are less complete'});
+  assert.match(av.withoutCredential.get(X).command, /credentials add ch-step-x/);
+  assert.strictEqual(av.unavailable.size, 0);
+  // (set up but refused -- the ceiling -- fails the caller, as a declared callee does)
+  const refused = availability(where, record, {release: releaseOf({a: PACKS.a}), seams: {...noCred, ceiling: (m) => (m === X ? 'the operator\'s ceiling refuses it' : null)}});
+  assert.deepStrictEqual(refused.units, []);
+  assert.strictEqual(refused.unavailable.get(A).kind, 'calls');
+  // (a credential set but moved, unreadable or unusable is set up and refused: it fails the caller too)
+  for (const state of ['elsewhere', 'unreadable', 'store-problem']) {
+    const r = availability(where, record, {release: releaseOf({a: PACKS.a}), seams: {...NONE, credential: (m) => (m === X ? {state, reason: 'it is set up wrong'} : null)}});
+    assert.deepStrictEqual(r.units, [], state);
+  }
+});
+
+test('optional calls: a part another caller needs keeps the credential rule; an optional address not in calls is refused', () => {
+  // (b declares its call to x: x without its credential is unavailable, and so are both callers)
+  const both = home({calls: {[A]: ['scenario', ['ch-step-x/s.go'], ['ch-step-x/s.go']]}});
+  const av = availability(both.where, both.record, {release: releaseOf(PACKS), seams: {...NONE, credential: (m) => (m === X ? 'no credential' : null)}});
+  assert.deepStrictEqual(av.units, []);
+  for (const m of [A, B]) assert.match(av.unavailable.get(m).reason, /it calls ch-step-x, which is not available \(no credential\)/, m);
+  assert.strictEqual(av.withoutCredential.size, 0);
+  // (an optional address that countinghouse.calls doesn't list: the module isn't loaded, saying which)
+  const bad = home({packs: {a: PACKS.a}, calls: {[A]: ['scenario', ['ch-step-x/s.go'], ['ch-step-y/s.go']]}});
+  const r = availability(bad.where, bad.record, {release: releaseOf({a: PACKS.a}), seams: NONE});
+  assert.deepStrictEqual(r.units, []);
+  assert.match(r.unavailable.get(A).reason, /countinghouse\.optionalCalls lists ch-step-y\/s\.go, which countinghouse\.calls doesn't/);
+});
+
+test('optional calls: what the pack loses is said for each optional call; one not said, or any other shape, is refused', () => {
+  for (const [without, problem] of [[{}, /says nothing usable of ch-step-x/], [{'ch-step-x': ''}, /says nothing usable of ch-step-x/], [{'ch-step-x': 'a`b'}, /says nothing usable/],
+    [{'ch-step-x': 'x'.repeat(81)}, /says nothing usable/], [{'ch-step-x': 'ok', 'ch-step-y': 'no'}, /names a module it doesn't call optionally/], [[], /does not say what it loses/]]) {
+    const {where, record} = home({packs: {a: PACKS.a}, calls: {[A]: ['scenario', ['ch-step-x/s.go'], ['ch-step-x/s.go'], without]}});
+    const r = availability(where, record, {release: releaseOf({a: PACKS.a}), seams: NONE});
+    assert.deepStrictEqual(r.units, [], JSON.stringify(without));
+    assert.match(r.unavailable.get(A).reason, problem, JSON.stringify(without));
+  }
+});
+
+// /code-review medium on the optional-calls change, findings 1 to 4 and three nits
+test('optional calls: availability waives no credential, and one removed or changed while running; new only for a part start waived', () => {
+  const {where, record} = home({packs: {a: PACKS.a}, calls: {[A]: ['scenario', ['ch-step-x/s.go'], ['ch-step-x/s.go']]}});
+  // (state new on its own -- a credential the running runtime has no slot for -- is a restart's)
+  const fresh = availability(where, record, {release: releaseOf({a: PACKS.a}), seams: {...NONE, credential: (m) => (m === X ? {state: 'new', reason: 'restart'} : null)}});
+  assert.deepStrictEqual(fresh.units, [], 'new');
+  // (removed or changed while running: no usable credential now -- waived, the applier loading the unit again without the
+  // part's old slot: the Fable high on #250, 3, moved on purpose)
+  for (const state of ['removed', 'changed']) {
+    const r = availability(where, record, {release: releaseOf({a: PACKS.a}), seams: {...NONE, credential: (m) => (m === X ? {state, reason: 'it changed'} : null)}});
+    assert.deepStrictEqual(r.units.map((u) => u.name), [A], state);
+  }
+  // (new for a part this start loaded without its credential: still run without it, so still waived)
+  const added = {...NONE, credential: (m) => (m === X ? {state: 'new', reason: 'restart your client to load it'} : null)};
+  const kept = availability(where, record, {release: releaseOf({a: PACKS.a}), seams: added, waivedAtStart: new Set([X])});
+  assert.deepStrictEqual(kept.units.map((u) => u.name), [A]);
+  // (but a caller that requires it -- b, turned on since -- sees the restart's reason, never "add a credential")
+  const both = home({calls: {[A]: ['scenario', ['ch-step-x/s.go'], ['ch-step-x/s.go']]}});
+  const r = availability(both.where, both.record, {release: releaseOf(PACKS), seams: added, waivedAtStart: new Set([X])});
+  assert.deepStrictEqual(r.units, []);
+  assert.match(r.unavailable.get(B).reason, /restart your client to load it/);
+});
+
+test('optional calls: a module called both optionally and not is refused, naming the call left out', () => {
+  const {where, record} = home({packs: {a: PACKS.a}, calls: {[A]: ['scenario', ['ch-step-x/s.go', 'ch-step-x/t.go'], ['ch-step-x/s.go']]}});
+  const noCred = {...NONE, credential: (m) => (m === X ? {state: 'none', reason: 'it needs a credential'} : null)};
+  const r = availability(where, record, {release: releaseOf({a: PACKS.a}), seams: noCred});
+  assert.deepStrictEqual(r.units, []);
+  assert.match(r.unavailable.get(A).reason, /countinghouse\.optionalCalls lists ch-step-x\/s\.go but not ch-step-x\/t\.go/);
+  assert.strictEqual(r.withoutCredential.size, 0);
+});
+
+test('optional calls: each pack says its own phrase for a part two packs call optionally', () => {
+  const {optionalLines} = require('../lib/packs-command');
+  const {where, record} = home({calls: {[A]: ['scenario', ['ch-step-x/s.go'], ['ch-step-x/s.go'], {'ch-step-x': 'no run is read'}],
+    [B]: ['scenario', ['ch-step-x/s.go', 'ch-step-y/s.go'], ['ch-step-x/s.go'], {'ch-step-x': 'commits are not checked'}]}});
+  const noCred = {...NONE, credential: (m) => (m === X ? {state: 'none', reason: 'it needs a credential'} : null)};
+  const av = availability(where, record, {release: releaseOf(PACKS), seams: noCred});
+  assert.deepStrictEqual(av.units.map((u) => u.name).sort(), [A, B].sort());
+  assert.match(optionalLines(av, A).join('\n'), /no run is read, since/);
+  assert.match(optionalLines(av, B).join('\n'), /commits are not checked, since/);
+  assert.doesNotMatch(optionalLines(av, B).join('\n'), /no run is read/);
+});
+
+test('optional calls: a caller that will not load (turned off) does not take the waiver from another pack', () => {
+  const {where, record} = home({calls: {[A]: ['scenario', ['ch-step-x/s.go'], ['ch-step-x/s.go']]}});
+  const seams = {...NONE, off: (m) => (m === B ? 'it is turned off' : null), credential: (m) => (m === X ? {state: 'none', reason: 'it needs a credential'} : null)};
+  const av = availability(where, record, {release: releaseOf(PACKS), seams});
+  assert.deepStrictEqual(av.units.map((u) => u.name), [A], 'b is off, so only a calls x: optionally');
+  assert.ok(av.withoutCredential.has(X));
+});
+
+test('optional calls: a phrase with a format or separator character is refused; an empty list asks for no phrase', () => {
+  for (const ch of ['\u202e', '\u2028', '\u200b', '\ud800', '\ue000']) {
+    const {where, record} = home({packs: {a: PACKS.a}, calls: {[A]: ['scenario', ['ch-step-x/s.go'], ['ch-step-x/s.go'], {'ch-step-x': `less ${ch}x`}]}});
+    const r = availability(where, record, {release: releaseOf({a: PACKS.a}), seams: NONE});
+    assert.deepStrictEqual(r.units, [], JSON.stringify(ch));
+  }
+  const dir = tmp('ch-avail-');
+  const where = layout({COUNTINGHOUSE_HOME: dir});
+  storeModule(dir, A, '1.0.0', {countinghouse: {role: 'scenario', calls: ['ch-step-x/s.go'], optionalCalls: []}});
+  storeModule(dir, X, '1.0.0', {countinghouse: {role: 'part', calls: []}});
+  const record = writeHome(dir, {a: PACKS.a}, {});
+  const r = availability(where, record, {release: releaseOf({a: PACKS.a}), seams: NONE});
+  assert.deepStrictEqual(r.units.map((u) => u.name), [A], 'an empty optionalCalls marks nothing optional, and needs no optionalWithout');
+});
+
+// the fix round's review: callers decided once (never by the order credentials are asked); a part only an off pack
+// reaches takes nothing; the unit's own phrase first; a call with no slash is not a module's
+test('optional calls: callers that may load are decided before any credential, through parts too', () => {
+  const opt = {[A]: ['scenario', ['ch-step-x/s.go'], ['ch-step-x/s.go']], [B]: ['scenario', ['ch-step-y/s.go']], [Y]: ['part', ['ch-step-x/s.go']]};
+  const {where, record} = home({calls: opt});
+  // (b is off; its part y requires x: y is reached by nothing that loads, so x is still waived for a)
+  const seams = {...NONE, off: (m) => (m === B ? 'it is turned off' : null), credential: (m) => (m === X ? {state: 'none', reason: 'it needs a credential'} : null)};
+  const av = availability(where, record, {release: releaseOf(PACKS), seams});
+  assert.deepStrictEqual(av.units.map((u) => u.name), [A]);
+  assert.ok(av.withoutCredential.has(X));
+  // (b on: y requires x, so x keeps the rule, whichever is asked first)
+  const on = availability(where, record, {release: releaseOf(PACKS), seams: {...seams, off: () => null}});
+  assert.deepStrictEqual(on.units, []);
+});
+
+test('optional calls: the phrase a unit says is its own module\'s first; a call with no slash is not a module\'s', () => {
+  const {losesIn} = require('../lib/availability');
+  const av = {withoutCredential: new Map([[X, {losesBy: {[Y]: 'from the part', [A]: 'from the pack'}}]])};
+  assert.strictEqual(losesIn(av, {name: A, modules: {[Y]: '1.0.0', [A]: '1.0.0', [X]: '1.0.0'}}, X), 'from the pack');
+  assert.strictEqual(losesIn(av, {name: B, modules: {[B]: '1.0.0', [Y]: '1.0.0', [X]: '1.0.0'}}, X), 'from the part');
+  // (no module of the unit calls x optionally: no phrase, never another pack's)
+  assert.strictEqual(losesIn(av, {name: B, modules: {[B]: '1.0.0', [X]: '1.0.0'}}, X), null);
+  const {where, record} = home({packs: {a: PACKS.a}, calls: {[A]: ['scenario', ['ch-step-xs', 'ch-step-x/s.go'], ['ch-step-x/s.go']]}});
+  const r = availability(where, record, {release: releaseOf({a: PACKS.a}), seams: NONE});
+  assert.deepStrictEqual(r.units.map((u) => u.name), [A], 'a slash-less entry is not a call to ch-step-x: no all-or-none refusal');
 });

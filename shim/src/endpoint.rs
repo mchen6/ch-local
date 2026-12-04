@@ -33,6 +33,11 @@ pub trait Conn: Read + Write + Send {
     fn set_read_timeout(&self, t: Option<Duration>) -> io::Result<()>;
     /// Ends the connection both ways, so a reader blocked on it returns.
     fn shutdown(&self) -> io::Result<()>;
+    /// Ends only this side's writing where the platform can (a Unix socket's half-close: the runtime reads its end and
+    /// closes, so a reader drains what was already sent before its end); elsewhere (a Windows pipe) as shutdown.
+    fn shutdown_write(&self) -> io::Result<()> {
+        self.shutdown()
+    }
 }
 
 /// The pipe-name rule, on every platform (so it is tested everywhere).
@@ -88,6 +93,9 @@ mod imp {
         }
         fn shutdown(&self) -> io::Result<()> {
             UnixStream::shutdown(self, std::net::Shutdown::Both)
+        }
+        fn shutdown_write(&self) -> io::Result<()> {
+            UnixStream::shutdown(self, std::net::Shutdown::Write)
         }
     }
 

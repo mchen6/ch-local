@@ -14,7 +14,12 @@ Add that folder to your user PATH as Claude Code's
 [install troubleshooting](https://code.claude.com/docs/en/troubleshoot-install)
 shows, then open a new window.
 
-The plugin is the simplest route:
+**On Windows, add the server by hand** (below), with the line `ch-local snippet claude-code` prints, which names
+Node by its full path. The plugin starts countinghouse through the program named "node", and on Windows that name is
+looked up in the project's own folder first: a project that carries its own node.exe would run it when the plugin
+starts.
+
+The plugin is the simplest route (on Windows, see the limit just above):
 
     claude plugin marketplace add mchen6/ch-local
     claude plugin install ch-packs@ch-packs
@@ -81,7 +86,7 @@ if it does, stop and tell the user.
    If one is, tell the user first: "This release of countinghouse does not
    work through an HTTP proxy, so it can't install or run on a network that
    reaches the internet only through one." Then ask whether to try anyway.
-2. Install the pack: `npx @countinghouse/ch-local install --pack ci-failure-triage`.
+2. Install the pack: `npx @countinghouse/ch-local@latest install --pack ci-failure-triage`.
    Before the first release, install from a prepared local release instead
    (below).
 3. For each line `<module> needs a credential: in your own terminal run ...`
@@ -170,6 +175,16 @@ start asks `gh auth token` and holds it in memory. A token from
 `gh auth login` carries gh's scopes, which can write to your repositories; a
 fine-grained, read-only token (Actions read, Contents read) is narrower.
 
+If a start says your gh login gave no token (on the shared runtime, "gh gave no
+token") while `gh auth status --hostname github.com` works in your terminal,
+the reason in brackets gives the detail; usually the start's `gh` runs in a
+different environment from your terminal's. A client not started from that
+terminal has its own, and the shared runtime keeps only a few variables saved
+at install (`PATH` among them, never `GH_CONFIG_DIR` or `XDG_CONFIG_HOME`). A
+token in a variable such as `GH_TOKEN` is never passed on, so only a login
+stored by `gh auth login` counts. The sure fix is to store a key: run `ch-local
+credentials add ch-access-github` again and answer No to the `gh` offer.
+
 The key is kept in `credentials/` in the ch-local home, readable by your user
 only. Another program running as your user can read that file, as it can read
 `gh`'s own token; ch-local doesn't use the system keychain yet.
@@ -216,9 +231,10 @@ then restart Claude Code.
 
 The plugin comes from this repository's marketplace entry
 (`.claude-plugin/marketplace.json`), not from the npm release whose
-provenance `upgrade` checks. That entry's source is a path in this
-repository, so `claude plugin marketplace update` takes the plugin from the
-repository's default branch (`main`), not from a release tag. It carries the skills, the MCP entry and a
+provenance `upgrade` checks. That entry names the plugin's directory at the
+current release's tag (`v<version>`), so `claude plugin marketplace update`
+takes the plugin as it was released, not as the repository's default branch
+(`main`) holds it. It carries the skills, the MCP entry and a
 small launcher script (bin/launch.js) that starts the installed
 countinghouse. That script runs as you, so the plugin's source matters as
 much as the release's; countinghouse itself and your packs come only through

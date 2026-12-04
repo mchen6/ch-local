@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       marketplace:
-        description: 'where the marketplace is added from: this run''s checkout, or the repository on GitHub as a user types it (its default branch)'
+        description: 'where the marketplace is added from: this run''s checkout (its own plugin), or the repository on GitHub as a user types it (its default branch''s entry: the release tag''s plugin)'
         type: choice
         options: [checkout, github]
         default: checkout
@@ -68,7 +68,13 @@ jobs:
           MARKETPLACE: ${{ inputs.marketplace }}
         run: |
           t0=$(node -p 'Date.now()')
-          if [ "$MARKETPLACE" = github ]; then claude plugin marketplace add "$GITHUB_REPOSITORY"; else claude plugin marketplace add "$GITHUB_WORKSPACE"; fi
+          if [ "$MARKETPLACE" = github ]; then
+            claude plugin marketplace add "$GITHUB_REPOSITORY"
+          else
+            # (this run's own plugin: the checkout's entry names the release tag, so it is pointed at the checkout's directory)
+            node -e "const fs = require('fs'); const f = '.claude-plugin/marketplace.json'; const m = JSON.parse(fs.readFileSync(f, 'utf8')); m.plugins[0].source = './clients/claude-code'; fs.writeFileSync(f, JSON.stringify(m, null, 2) + '\n')"
+            claude plugin marketplace add "$GITHUB_WORKSPACE"
+          fi
           claude plugin install "$PLUGIN"
           t1=$(node -p 'Date.now()')
           echo "PLUGIN_MS=$((t1 - t0))" >> "$GITHUB_ENV"

@@ -36,6 +36,28 @@ const {realIo, session, releaseFor, installWith} = require('./upgrade-helpers');
 // writable again by ch-local's own unlockTree, as uninstall does)
 const {unlockTree} = require('../lib/own-tree');
 
+// add-module, its question answered y at a terminal: on Linux and macOS through a pseudo-terminal
+// (test/pty-answer.py). Windows has no pseudo-terminal here, so, as scripts/acceptance.js does, the yes is stood in:
+// the installed ch-local's own addModule, run in this process with an io that answers y -- every check add-module
+// makes before and after its yes, only the terminal stood in. -> {status, stdout, stderr}
+async function addAtTerminal(home, launcher, own, env) {
+  if (process.platform !== 'win32') {
+    return spawnSync('python3', [path.join(ROOT, 'test', 'pty-answer.py'), 'y', 'Add it? [y/N]', process.execPath, launcher, 'add-module', own],
+      {env, encoding: 'utf8', timeout: 120000});
+  }
+  const lib = (n) => require(path.join(home, 'app', 'node_modules', '@countinghouse', 'ch-local', 'lib', n));
+  // (as the installed launcher does: its own home, where no variable names one)
+  if (env.COUNTINGHOUSE_HOME == null || env.COUNTINGHOUSE_HOME === '') env = {...env, COUNTINGHOUSE_HOME: home};
+  let out = '';
+  const asked = [];
+  const io = {stdout: {write: (t) => { out += t; }}, stderr: {write: (t) => { out += t; }}, env, node: process.execPath, version: process.version,
+    platform: process.platform, homedir: os.homedir, pid: process.pid, alive: lib('run-liveness.js').processAlive, hostname: os.hostname(),
+    interactive: true, stdoutTTY: true, ask: async (q) => { asked.push(q); return 'y'; }};
+  const status = await lib('own-command.js').addModule({dir: own}, io, {where: lib('home.js').layout(env, os.homedir)});
+  // (the one question, as at a terminal)
+  return {status: asked.length === 1 && asked[0] === 'Add it? [y/N] ' ? status : `asked ${JSON.stringify(asked)}`, stdout: out, stderr: ''};
+}
+
 test('the smoke test: a no-remote pack installed with --unreleased-pins, started through ch-local, answers over MCP with a receipt',
   {timeout: 900000, skip: RUNTIME == null && 'CH_SMOKE_RUNTIME_TGZ is not set (CI\'s smoke job sets it to a countinghouse tarball)'}, async () => {
     const work = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-smoke-'));
@@ -126,8 +148,7 @@ test('the smoke test: a no-remote pack installed with --unreleased-pins, started
       assert.strictEqual(noTerminal.status, 2, `${noTerminal.stdout}\n${noTerminal.stderr}`);
       assert.match(noTerminal.stderr, /add-module asks you, in your own terminal: run `node ".+ch-local\.js" add-module ".+own-smoke"` there\./);
       assert.ok(!fs.existsSync(path.join(home, 'own.json')), 'nothing added without a terminal');
-      const added = spawnSync('python3', [path.join(ROOT, 'test', 'pty-answer.py'), 'y', 'Add it? [y/N]', process.execPath, launcher, 'add-module', own],
-        {env: plain, encoding: 'utf8', timeout: 120000});
+      const added = await addAtTerminal(home, launcher, own, plain);
       assert.strictEqual(added.status, 0, `${added.stdout}\n${added.stderr}`);
       assert.match(added.stdout, /^Add your own module own-smoke 1\.0\.0 \(code [0-9a-f]{12}, 4 files\)\?\r?$/m, added.stdout);
       assert.match(added.stdout, /^It calls ch-step-smoke\.\r?$/m, added.stdout);
@@ -177,13 +198,55 @@ test('the smoke test: a no-remote pack installed with --unreleased-pins, started
       await saysWithin('not confirmed', 90000);
       const stillOn = spawnSync(process.execPath, [launcher, 'status'], {env: plain, encoding: 'utf8', timeout: 60000});
       assert.match(stillOn.stdout, /own-smoke \(own, unpinned, [0-9a-f]{12}\)\s+still on in the running runtime; its files changed since you added it: run `.+add-module ".+own-smoke"` again/, stillOn.stdout);
-      const addedAgain = spawnSync('python3', [path.join(ROOT, 'test', 'pty-answer.py'), 'y', 'Add it? [y/N]', process.execPath, launcher, 'add-module', own],
-        {env: plain, encoding: 'utf8', timeout: 120000});
+      const addedAgain = await addAtTerminal(home, launcher, own, plain);
       assert.strictEqual(addedAgain.status, 0, `${addedAgain.stdout}\n${addedAgain.stderr}`);
       assert.match(addedAgain.stdout, new RegExp(`Added own-smoke \\(own, ${hash[1]}\\): your clients see it now\\.`), addedAgain.stdout);
       // ("now": the first call after it)
       assert.strictEqual(await said(), 'MINE', stderr2.slice(-4000));
       assert.strictEqual(JSON.parse(fs.readFileSync(runFile(), 'utf8')).childPid, runtimePid, 'in the same runtime');
+
+      // Two own modules calling a third, then the callee's code changed and added again, with a real runtime (#627's
+      // answers name each module by the directory it runs from): ch-local swaps both callers with it, so its swap
+      // order never meets a kept answer -- both callers reach the callee's new code in the same runtime, no kept line
+      // is said, and the swap is not sent again and again.
+      const fixtures = path.join(ROOT, 'test', 'fixtures', 'smoke');
+      const callee = path.join(fs.realpathSync.native(work), 'own-callee');
+      const caller = path.join(fs.realpathSync.native(work), 'own-caller');
+      const callerTwo = path.join(fs.realpathSync.native(work), 'own-caller-two');
+      fs.cpSync(path.join(fixtures, 'own-callee'), callee, {recursive: true});
+      fs.cpSync(path.join(fixtures, 'own-caller'), caller, {recursive: true});
+      fs.cpSync(path.join(fixtures, 'own-caller-two'), callerTwo, {recursive: true});
+      for (const dir of [callee, caller, callerTwo]) {
+        const r = await addAtTerminal(home, launcher, dir, plain);
+        assert.strictEqual(r.status, 0, `${r.stdout}\n${r.stderr}`);
+      }
+      const reached = async (tool = 'caller_which') => {
+        const r = (await mcp2.request('tools/call', {name: tool, arguments: {}}, 60000)).result;
+        return r != null && r.structuredContent != null ? r.structuredContent.reached : JSON.stringify(r).slice(0, 300);
+      };
+      const reachesWithin = async (want, ms, tool = 'caller_which') => {
+        let last = null;
+        for (const until = Date.now() + ms; Date.now() < until;) {
+          last = await reached(tool).catch((err) => err.message);
+          if (last === want) return;
+          await new Promise((resolve) => setTimeout(resolve, 500));
+        }
+        assert.fail(`${tool} says ${last}, not ${want}\n--- stderr ---\n${stderr2.slice(-3000)}`);
+      };
+      await reachesWithin('first', 90000);
+      await reachesWithin('first', 90000, 'caller_two_which');
+      const handler = path.join(callee, 'handlers', 'calleeService', 'callee_which.js');
+      fs.writeFileSync(handler, fs.readFileSync(handler, 'utf8').replace("which: 'first'", "which: 'second'"));
+      const calleeAgain = await addAtTerminal(home, launcher, callee, plain);
+      assert.strictEqual(calleeAgain.status, 0, `${calleeAgain.stdout}\n${calleeAgain.stderr}`);
+      await reachesWithin('second', 90000);
+      await reachesWithin('second', 90000, 'caller_two_which');
+      assert.strictEqual(JSON.parse(fs.readFileSync(runFile(), 'utf8')).childPid, runtimePid, 'the callee swapped in the same runtime');
+      // (no loop: its unload said a bounded number of times, never once an apply)
+      const unloads = stderr2.split('\n').filter((l) => /own-callee unloaded/.test(l)).length;
+      assert.ok(unloads <= 2, `own-callee unloaded ${unloads} times\n${stderr2.slice(-3000)}`);
+      // (no kept line of either form: ch-local's own swap order never meets a kept answer)
+      assert.ok(!/keeps its earlier code/.test(stderr2), stderr2.slice(-3000));
       child.stdin.end();
       const code2 = await Promise.race([exited2, new Promise((resolve) => setTimeout(() => resolve('timeout'), 30000))]);
       assert.notStrictEqual(code2, 'timeout', 'the runtime exits when the client closes stdin');

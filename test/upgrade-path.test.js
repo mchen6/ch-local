@@ -15,7 +15,7 @@ require('./tmp-dirs');
 // handoff is test/daemon-upgrade.test.js's). It must keep every data file
 // byte for byte, read the home as the older release read it, and start: the
 // pack's tool answers with the setting the older release stored. Then
-// `ch-local rollback --yes`: the older launcher is current again, the data
+// `ch-local rollback`: the older launcher is current again, the data
 // files are as they were, and it starts.
 //
 // The older formats themselves, on every run and offline, are
@@ -30,9 +30,12 @@ const path = require('node:path');
 const h = require('./upgrade-helpers');
 
 // The releases a home is upgraded from: main at the commit this test was
-// written against, and this tree itself under another version ('self': the
-// own-module step runs from it now); release 1's own commit joins them once
-// it exists (release gating, CONTRIBUTING.md).
+// written against, this tree itself under another version ('self'), and
+// release 1.0.1's own commit (npm's gitHead for 1.0.1; release gating,
+// CONTRIBUTING.md). 1.0.0 is not listed: its lib/ and bin/ differ from
+// 1.0.1's only in release-pins.json and settings.js's requestTimeout default
+// (a default is read, never stored in a home), so its homes' files are
+// 1.0.1's.
 //
 // A tree that has own modules (lib/own-command.js, B-own-add) also adds one
 // with its own add-module: <home>/own.json and <home>/own must survive the
@@ -40,7 +43,7 @@ const h = require('./upgrade-helpers');
 // with its hash, each time.
 // (own: whether that tree has own modules, said here so an entry that
 // should add one can never pass without it)
-const FROM = [{commit: 'self', own: true}, {commit: '63d7faf6a162b23a1813c2af3b12659f81e031ec', own: false}];
+const FROM = [{commit: 'self', own: true}, {commit: '63d7faf6a162b23a1813c2af3b12659f81e031ec', own: false}, {commit: h.RELEASE_1_0_1, own: true}];
 const RUNTIME = process.env.CH_SMOKE_RUNTIME_TGZ;
 const OUTPUT = {shout: 'HELLO', defaultRepo: 'octo/smoke'};
 // (the runtime's tools follow the runtime tarball, CH_SMOKE_RUNTIME_TGZ,
@@ -97,7 +100,7 @@ for (const {commit, own} of FROM) {
         started(upgraded, 'started after the upgrade, with the setting the older release stored');
 
         // the rollback, by this tree's own command, as a user runs it
-        h.run(process.execPath, [path.join(home, 'bin', 'ch-local.js'), 'rollback', '--yes'], {env, timeout: 300000});
+        h.run(process.execPath, [path.join(home, 'bin', 'ch-local.js'), 'rollback'], {env, timeout: 300000});
         assert.strictEqual(h.launcherVersion(home), relOld.version, 'the older release is the launcher again');
         // (every data file as it was, but the upgrade check's record: rollback
         // says there that the release it left is declined, so an automatic

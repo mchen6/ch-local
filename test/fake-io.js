@@ -40,6 +40,8 @@ function fakeIo({env = {}, answers = [], exec, fetch, version = 'v24.21.0', home
     stdout: {write: (s) => { io.out += s; }},
     stderr: {write: (s) => { io.err += s; }},
     ask: async (q) => { io.asked.push(q); return answers.length > 0 ? answers.shift() : ''; },
+    // (gh as a bare name: lib/github-token.js looks it up on PATH for real; test/extra-ca.test.js pins that lookup)
+    ghPath: () => 'gh',
     exec: async (cmd, args, opts) => {
       io.execs.push({cmd, args, cwd: opts && opts.cwd});
       return exec != null ? exec(cmd, args, opts) : {status: 0, stdout: '', stderr: ''};
@@ -61,7 +63,9 @@ function fakeIo({env = {}, answers = [], exec, fetch, version = 'v24.21.0', home
   return io;
 }
 
-const tmp = (prefix) => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+// (on Windows by the kernel's real path, as the home is taken there: its temp folder may be spelled with a short name;
+// elsewhere as made, macOS's long /private/var too long for a socket under it)
+const tmp = (prefix) => { const d = fs.mkdtempSync(path.join(os.tmpdir(), prefix)); return process.platform === 'win32' ? fs.realpathSync.native(d) : d; };
 
 // The shipped allowlist, its packs those the home's record lists (null
 // with no home, or none installed: the shipped one, then), in the pins'

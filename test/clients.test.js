@@ -42,7 +42,7 @@ test('add records what it wrote and uninstall removes exactly that', async () =>
     const record = readJson(path.join(s.home, 'installed-clients.json'));
     assert.deepStrictEqual(record.entries.map((e) => [e.client, e.file, e.key]), [['cursor', file, 'countinghouse']]);
     const u = io(s, ['yes']);
-    assert.strictEqual(await uninstall({}, u), 0, u.err);
+    assert.strictEqual(await uninstall({}, Object.assign(u, {interactive: true})), 0, u.err);
     assert.deepStrictEqual(readJson(file).mcpServers, {other: {command: 'other-server'}});
   } finally {
     s.done();
@@ -65,7 +65,7 @@ test('add writes the VS Code portable file and a Codex table, and uninstall take
     // (Codex's own waits: a first start that loads the packs on a busy
     // machine, and a call as long as countinghouse's longest request timeout)
     assert.match(fs.readFileSync(toml, 'utf8'), /^\[mcp_servers\.countinghouse\]\ncommand = .*\nargs = .*\nstartup_timeout_sec = 90\ntool_timeout_sec = 130\n/m);
-    assert.strictEqual(await uninstall({}, io(s, ['yes'])), 0);
+    assert.strictEqual(await uninstall({}, Object.assign(io(s, ['yes']), {interactive: true})), 0);
     assert.strictEqual(fs.readFileSync(toml, 'utf8'), before);
     assert.deepStrictEqual(readJson(vs).mcpServers, {});
   } finally {
@@ -127,7 +127,7 @@ test('a Codex table the user changed is left whole, by add and by uninstall, wit
       assert.match(again.err, /already has a \[mcp_servers\.countinghouse\] table; ch-local leaves it alone/);
       assert.strictEqual(fs.readFileSync(file, 'utf8'), changed, 'add leaves it whole');
       const u = io(s, ['yes']);
-      assert.strictEqual(await uninstall({}, u), 0);
+      assert.strictEqual(await uninstall({}, Object.assign(u, {interactive: true})), 0);
       assert.match(u.out + u.err, /the \[mcp_servers\.countinghouse\] table was changed since ch-local wrote it; left in place/);
       assert.strictEqual(fs.readFileSync(file, 'utf8'), changed, 'uninstall leaves it whole');
     } finally {
@@ -148,7 +148,7 @@ test('a Codex table still ch-local\'s after an editor changed its line ends or i
       assert.strictEqual(await add('codex', again), 0, `${name}: ${again.err}`);
       assert.ok(fs.readFileSync(file, 'utf8').includes('command = "/opt/node-26/bin/node"'), name);
       assert.strictEqual(fs.readFileSync(file, 'utf8').split('[mcp_servers.countinghouse]').length, 2, `${name}: one table`);
-      assert.strictEqual(await uninstall({}, io(s, ['yes'])), 0);
+      assert.strictEqual(await uninstall({}, Object.assign(io(s, ['yes']), {interactive: true})), 0);
       assert.ok(!fs.readFileSync(file, 'utf8').includes('mcp_servers'), `${name}: taken back`);
     } finally {
       s.done();
@@ -169,7 +169,7 @@ test('an entry an earlier ch-local added (its three lines) gets the waits when a
     fs.writeFileSync(where, JSON.stringify(rec));
     assert.strictEqual(await add('codex', io(s)), 0);
     assert.strictEqual(fs.readFileSync(file, 'utf8'), entryFor(s, 'codex'));
-    assert.strictEqual(await uninstall({}, io(s, ['yes'])), 0);
+    assert.strictEqual(await uninstall({}, Object.assign(io(s, ['yes']), {interactive: true})), 0);
     assert.strictEqual(fs.readFileSync(file, 'utf8'), '');
   } finally {
     s.done();
@@ -199,7 +199,7 @@ test('uninstall never joins two lines where the blank line before ch-local\'s ta
     fs.writeFileSync(file, '[a]\nx = 1\n');
     assert.strictEqual(await add('codex', io(s)), 0);
     fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('x = 1\n\n', 'x = 1\n') + '[b]\ny = 2\n');
-    assert.strictEqual(await uninstall({}, io(s, ['yes'])), 0);
+    assert.strictEqual(await uninstall({}, Object.assign(io(s, ['yes']), {interactive: true})), 0);
     assert.strictEqual(fs.readFileSync(file, 'utf8'), '[a]\nx = 1\n[b]\ny = 2\n');
   } finally {
     s.done();
@@ -223,7 +223,7 @@ test('exact-match edges: a CRLF file, a sub-table elsewhere, a comment after the
         fs.writeFileSync(where, JSON.stringify(rec));
       }
       const u = io(s, ['yes']);
-      assert.strictEqual(await uninstall({}, u), 0, u.err);
+      assert.strictEqual(await uninstall({}, Object.assign(u, {interactive: true})), 0, u.err);
       check(fs.readFileSync(file, 'utf8'), u.out + u.err);
     } finally {
       s.done();
@@ -272,8 +272,55 @@ test('an entry the user pasted is never adopted, so uninstall cannot take it', a
     assert.strictEqual(await add('cursor', a), 0);
     assert.match(a.out, /already there in .*mcp\.json; written by hand, so ch-local does not record it/);
     assert.ok(!fs.existsSync(path.join(s.home, 'installed-clients.json')) || readJson(path.join(s.home, 'installed-clients.json')).entries.length === 0);
-    assert.strictEqual(await uninstall({}, io(s, ['yes'])), 0);
+    assert.strictEqual(await uninstall({}, Object.assign(io(s, ['yes']), {interactive: true})), 0);
     assert.ok(readJson(file).mcpServers['countinghouse'], 'the pasted entry stays');
+  } finally {
+    s.done();
+  }
+});
+
+// (Cursor's entry before it carried "type": "stdio": ch-local 1.0's snippet and add)
+const untypedCursorOf = (s) => {
+  const {type, ...rest} = JSON.parse(entryFor(s, 'cursor')).mcpServers['countinghouse'];
+  assert.strictEqual(type, 'stdio');
+  return rest;
+};
+
+test('an earlier Cursor entry pasted by hand (no type) counts as written by hand, as before', async () => {
+  const s = setup();
+  try {
+    const file = path.join(s.user, '.cursor', 'mcp.json');
+    fs.mkdirSync(path.dirname(file), {recursive: true});
+    const bytes = JSON.stringify({mcpServers: {countinghouse: untypedCursorOf(s)}}, null, 2) + '\n';
+    fs.writeFileSync(file, bytes);
+    const a = io(s);
+    assert.strictEqual(await add('cursor', a), 0, a.err);
+    assert.match(a.out, /already there in .*mcp\.json; written by hand, so ch-local does not record it/);
+    assert.strictEqual(fs.readFileSync(file, 'utf8'), bytes, 'the pasted entry is left as it is');
+  } finally {
+    s.done();
+  }
+});
+
+test('a Cursor entry an earlier ch-local added (no type) is rewritten with the type when added again', async () => {
+  const s = setup();
+  try {
+    const file = path.join(s.user, '.cursor', 'mcp.json');
+    assert.strictEqual(await add('cursor', io(s)), 0);
+    // (as an earlier ch-local left it: no type, in the file and in its record)
+    const old = untypedCursorOf(s);
+    fs.writeFileSync(file, JSON.stringify({mcpServers: {countinghouse: old}}, null, 2) + '\n');
+    const where = path.join(s.home, 'installed-clients.json');
+    const rec = readJson(where);
+    rec.entries = rec.entries.map((e) => ({...e, entry: old}));
+    fs.writeFileSync(where, JSON.stringify(rec));
+    const a = io(s);
+    assert.strictEqual(await add('cursor', a), 0, a.err);
+    const now = JSON.parse(entryFor(s, 'cursor')).mcpServers['countinghouse'];
+    assert.deepStrictEqual(readJson(file).mcpServers['countinghouse'], now);
+    assert.deepStrictEqual(readJson(where).entries.map((e) => e.entry), [now]);
+    assert.strictEqual(await uninstall({}, Object.assign(io(s, ['yes']), {interactive: true})), 0);
+    assert.deepStrictEqual(readJson(file).mcpServers, {});
   } finally {
     s.done();
   }
@@ -355,7 +402,7 @@ test('uninstall leaves an entry the user has changed since, and says so', async 
     changed.mcpServers['countinghouse'].args.push('--extra');
     fs.writeFileSync(file, JSON.stringify(changed));
     const u = io(s, ['yes']);
-    assert.strictEqual(await uninstall({}, u), 0);
+    assert.strictEqual(await uninstall({}, Object.assign(u, {interactive: true})), 0);
     assert.match(u.out + u.err, /changed since ch-local wrote it; left in place/);
     assert.ok(readJson(file).mcpServers['countinghouse']);
   } finally {
@@ -391,10 +438,15 @@ test('add needs an install, and sends Claude Code and Desktop elsewhere', async 
     const w = Object.assign(io(s), {platform: 'win32'});
     assert.strictEqual(await add('cursor', w), 1);
     assert.match(w.err, /not installed yet: run `npx @countinghouse\/ch-local install --pack ci-failure-triage` \(with COUNTINGHOUSE_HOME set to [^)]+\) first/);
-    const c = io(s);
+    const c = Object.assign(io(s), {platform: 'linux'});
     assert.strictEqual(await add('claude-code', c), 2);
     assert.match(c.err, /claude plugin marketplace add mchen6\/ch-local/);
     assert.match(c.err, /ch-local snippet claude-code/);
+    // (on Windows the snippet first, and why: the plugin's "node" is looked up in the project's folder first -- 1.1, business's words; other platforms keep the answer above)
+    const cw = Object.assign(io(s), {platform: 'win32'});
+    assert.strictEqual(await add('claude-code', cw), 2);
+    assert.match(cw.err, /^ch-local: Claude Code: run the line `[^`]*snippet claude-code[^`]*` prints \(it names Node by its full path\), or use the plugin \(claude plugin marketplace add mchen6\/ch-local, then claude plugin install ch-packs@ch-packs\); on Windows the plugin's "node" is looked up in the project's folder first, so a node\.exe there would run\n$/);
+    assert.match(c.err, /^ch-local: Claude Code: use the plugin/, 'elsewhere the plugin first, as before');
     const d = io(s);
     assert.strictEqual(await add('claude-desktop', d), 2);
     assert.match(d.err, /\.mcpb bundle/);

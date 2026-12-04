@@ -67,14 +67,20 @@ function commitHere(commit) {
   run('git', ['-C', ROOT, 'fetch', '--quiet', '--depth=1', 'origin', commit], {timeout: 300000});
 }
 
+// (Windows: its own tar.exe, which reads Windows paths, never a POSIX tar a shell's PATH may put first; and npm as
+// `node npm-cli.js`, as lib/npm.js runs it: Windows will not spawn npm.cmd without a shell)
+const TAR = process.platform === 'win32' ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe') : 'tar';
+const npmRun = (args, opts) => run(process.execPath, [require('../lib/npm').npmCli(), ...args], opts);
+
 function treeAt(commit, dir, version) {
   fs.mkdirSync(dir, {recursive: true});
   commitHere(commit);
   const tar = spawnSync('git', ['-C', ROOT, 'archive', '--format=tar', commit], {maxBuffer: 256 * 1024 * 1024});
   if (tar.status !== 0) throw new Error(`git archive ${commit}: ${String(tar.stderr)}`);
-  const x = spawnSync('tar', ['-x', '-C', dir], {input: tar.stdout});
-  if (x.status !== 0) throw new Error(`tar -x: ${String(x.stderr)}`);
-  run('npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund'], {cwd: dir});
+  // (the archive from standard input, said: a tar's default device differs between systems)
+  const x = spawnSync(TAR, ['-x', '-f', '-', '-C', dir], {input: tar.stdout, maxBuffer: 256 * 1024 * 1024});
+  if (x.status !== 0) throw new Error(`tar -x: ${String(x.stderr || x.error)}`);
+  npmRun(['ci', '--ignore-scripts', '--no-audit', '--no-fund'], {cwd: dir});
   setVersion(dir, version);
   return dir;
 }
@@ -254,7 +260,10 @@ function summaryWith(code, env) {
     modules,
     // (a reader that refuses or doubts an older file says so: never the same)
     settings: {values: settings.values, kept: settings.kept, error: homeless(settings.error) || null, warning: homeless(settings.warning) || null, unreadable: settings.unreadable === true},
-    credentials: creds
+    // (the keys as each release reads them; the endpoint records beside them are a later release's own -- an older
+    // home has none, and an older release never reads them -- so they are left out of what must survive: moved on
+    // purpose with them, 2b)
+    credentials: (({records, ...keys}) => keys)(creds)
   });
 }
 
@@ -354,11 +363,18 @@ async function startAndCall(home, work, env = process.env, {alsoCall = null} = {
     // (the whole group, its leader gone or not: the runtime it started too.
     // A Ctrl-C to the test runner does not reach it: a known limit)
     if (process.platform !== 'win32') { try { process.kill(-child.pid, 'SIGKILL'); } catch (e) { /* none left */ } }
-    else if (child.exitCode == null && child.signalCode == null) child.kill('SIGKILL');
+    // (Windows has no process group to signal: the launcher's whole tree, the runtime it started included)
+    else if (child.exitCode == null && child.signalCode == null) {
+      spawnSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'), ['/T', '/F', '/PID', String(child.pid)]);
+    }
   }
 }
 
 // The ch-local a home runs (its launcher's version)
 const launcherVersion = (home) => JSON.parse(fs.readFileSync(path.join(home, 'app', 'node_modules', '@countinghouse', 'ch-local', 'package.json'), 'utf8')).version;
 
-module.exports = {removeTree, OWN, writeOwnModule, hasOwnModules, ownWith, ownFiles, commitHere, session, startAndCall, launcherVersion, ROOT, SCENARIO, STEP, CREDENTIAL, SETTING, run, realIo, setVersion, treeAt, workingTree, releaseFor, installWith, userDataWith, summaryWith, dataFiles, DATA_FILES};
+// Release 1.0.1's published commit (npm's gitHead for @countinghouse/ch-local@1.0.1), one copy for
+// every test that builds a home with that release's own code.
+const RELEASE_1_0_1 = 'e8cb5d1ebd5454de03eab9edd1b533c8a35020e5';
+
+module.exports = {RELEASE_1_0_1, TAR, removeTree, OWN, writeOwnModule, hasOwnModules, ownWith, ownFiles, commitHere, session, startAndCall, launcherVersion, ROOT, SCENARIO, STEP, CREDENTIAL, SETTING, run, realIo, setVersion, treeAt, workingTree, releaseFor, installWith, userDataWith, summaryWith, dataFiles, DATA_FILES};

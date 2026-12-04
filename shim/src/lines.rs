@@ -28,20 +28,35 @@ pub enum Read {
 /// The bound a reader enforces, shared so the relay can change it when a
 /// WELCOME arrives.
 #[derive(Clone, Debug)]
-pub struct Limit(Arc<AtomicUsize>);
+pub struct Limit {
+    bound: Arc<AtomicUsize>,
+    /// (tests only) how many reads have begun, each counted once its bound is
+    /// taken: a test orders a WELCOME after a read without a sleep
+    #[cfg(test)]
+    begun: Arc<AtomicUsize>,
+}
 
 impl Limit {
     /// No line splitting at all: next() passes bytes through as Chunks.
     pub const RAW: usize = usize::MAX;
 
     pub fn new(n: usize) -> Limit {
-        Limit(Arc::new(AtomicUsize::new(n)))
+        Limit {
+            bound: Arc::new(AtomicUsize::new(n)),
+            #[cfg(test)]
+            begun: Arc::new(AtomicUsize::new(0)),
+        }
     }
     pub fn set(&self, n: usize) {
-        self.0.store(n, Ordering::Relaxed);
+        self.bound.store(n, Ordering::Relaxed);
     }
     pub fn get(&self) -> usize {
-        self.0.load(Ordering::Relaxed)
+        self.bound.load(Ordering::Relaxed)
+    }
+    /// (tests only) how many reads have taken their bound so far.
+    #[cfg(test)]
+    pub fn begun(&self) -> usize {
+        self.begun.load(Ordering::SeqCst)
     }
 }
 
@@ -52,6 +67,8 @@ pub fn next<R: BufRead>(r: &mut R, limit: &Limit) -> io::Result<Read> {
     // id-bearing answer); only raw mode is looked for on every chunk: a
     // switch mid-line passes the part already read on, the rest as it comes
     let max = limit.get();
+    #[cfg(test)]
+    limit.begun.fetch_add(1, Ordering::SeqCst);
     let mut line = Vec::new();
     let mut over = 0usize;
     loop {

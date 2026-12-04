@@ -104,6 +104,8 @@ test('the acceptance own module passes ch-local\'s own folder check, declares it
       error: (code, message) => Object.assign(new Error(message), {code})};
     assert.deepStrictEqual(await handler({repo: 'octo/x'}, ctx), {output: {commits: 2}});
     assert.deepStrictEqual(asked, [['remote:github/list_commits', {owner: 'octo', repo: 'x', perPage: 5}]]);
+    // (every key is given for named tools: the remote declares exactly the tools its handler calls)
+    assert.deepStrictEqual(checked.pkg.countinghouse.remotes[0].tools, [...new Set(asked.map(([a]) => a.replace(/^remote:github\//, '')))]);
     await assert.rejects(handler({repo: 'octo/x'}, {...ctx, call: async () => ({isError: true, content: []})}), {code: 'REMOTE_FAILED'});
   } finally {
     fs.rmSync(base, {recursive: true, force: true});
@@ -335,6 +337,17 @@ test('the stand-in answers one recorded success as cancelled, and one listing of
   fs.writeFileSync(path.join(dir, 'list_workflow_runs.json'), env({content: [{type: 'text', text: JSON.stringify({total_count: runs.length, workflow_runs: runs})}]}));
   const listed = JSON.parse(acceptance.recordedAnswer(dir, 'actions_list', {method: 'list_workflow_runs'}).content[0].text).workflow_runs;
   assert.deepStrictEqual(listed.map((r) => [r.id, r.conclusion]), [[42775507169, 'failure'], [42954667398, 'cancelled'], [42774486556, 'cancelled']]);
+  // (served as pushes: the window the checks are about; the recording as
+  // recorded to its own repository's name, the window-trust check's)
+  assert.ok(listed.every((r) => r.event === 'push'), JSON.stringify(listed));
+  const asRecorded = acceptance.recordedAnswer(dir, 'actions_list', {method: 'list_workflow_runs', owner: 'mchen6', repo: 'countinghouse-as-recorded'});
+  assert.deepStrictEqual(JSON.parse(asRecorded.content[0].text).workflow_runs, runs, 'the recording as recorded');
+  // (a recording no run of which changes comes back as it is, its own text)
+  const pushes = [{id: 1, conclusion: 'failure', event: 'push'}];
+  const text = JSON.stringify({total_count: 1, workflow_runs: pushes}, null, 2);
+  fs.writeFileSync(path.join(dir, 'list_workflow_runs.json'), env({content: [{type: 'text', text}]}));
+  assert.strictEqual(acceptance.recordedAnswer(dir, 'actions_list', {method: 'list_workflow_runs'}).content[0].text, text);
+  fs.writeFileSync(path.join(dir, 'list_workflow_runs.json'), env({content: [{type: 'text', text: JSON.stringify({total_count: runs.length, workflow_runs: runs})}]}));
   const jobs = (owner, repo, id) => acceptance.recordedAnswer(dir, 'actions_list', {method: 'list_workflow_jobs', owner, repo, resource_id: id});
   assert.deepStrictEqual(jobs('mchen6', 'countinghouse', '42954667398'), {content: [{type: 'text', text: '{"jobs":{"total_count":0,"jobs":[]}}'}]}, 'answered as cancelled: no jobs');
   const limited = jobs('mchen6', 'countinghouse-limited', '42774486556');
@@ -611,6 +624,8 @@ test('the shared runtime through the native shim', {timeout: 2400000, skip: SRC 
   const code = await shared.main(['--src', SRC, ...pairs(process.env.CH_ACCEPTANCE_CLONES, '--clone'), ...pairs(process.env.CH_ACCEPTANCE_REFS, '--ref'), '--report', reportFile],
     {stdout: out, stderr: out});
   assert.strictEqual(code, 0, failureText(out.text));
+  // (step (e)'s lines on a pass too: the CI log shows the restart drained the real runtime)
+  for (const l of out.text.split('\n').filter((x) => /\(e\)/.test(x))) process.stdout.write(`${l}\n`);
   const report = JSON.parse(fs.readFileSync(reportFile, 'utf8'));
   assert.strictEqual(report.ok, true, JSON.stringify(report.checks.filter((c) => !c.ok)));
 });
@@ -623,36 +638,46 @@ test('shared: (b-latched) with no tested client a latched session is refused as 
   // (the launcher form at the run's own home, as the runtime names it since
   // countinghouse #536; on Windows its backslashes are escaped in the JSON too)
   const LAUNCHER = process.platform === 'win32' ? 'C:\\t\\home\\bin\\ch-local.js' : '/t/home/bin/ch-local.js';
-  const COMMAND = `node "${LAUNCHER}" settings set requestTimeout 60s`;
+  const COMMAND = `node "${LAUNCHER}" settings set requestTimeout 90s`;
   const refusal = (code, text) => ({result: {isError: true, _meta: {'countinghouse/code': code}, content: [{type: 'text', text}]}});
-  const TEXT = 'Changing requestTimeout to 60s loosens a guarding setting, so it needs your own confirmation; nothing was changed. To allow this, run `' + COMMAND + '` in a terminal yourself. That change is kept, not just for this session, and a value above what this runtime started with takes effect when it next starts.';
+  const TEXT = 'Changing requestTimeout to 90s loosens a guarding setting, so it needs your own confirmation; nothing was changed. To allow this, run `' + COMMAND + '` in a terminal yourself. That change is kept, not just for this session, and a value above what this runtime started with takes effect when it next starts.';
   const good = refusal('SETTING_NEEDS_CONFIRMATION', TEXT);
+  // (the first session holds its own lower 10 s: its refusal ends with the runtime's own-lower sentence, countinghouse #601)
+  const OWN = `This session keeps its own lower value (10s), so that command alone won't change requestTimeout here: after it, run \`node "${LAUNCHER}" restart\`, then restart your client: this session keeps its own lower value across that restart.`;
+  const goodFirst = refusal('SETTING_NEEDS_CONFIRMATION', `${TEXT} ${OWN}`);
   const LOCKED = 'not confirmed (locked in this session)';
   const history = (...changes) => changes.map((change) => ({setting: 'requestTimeout', change}));
-  const failed = async (loosening, {firstValue = 10000, handed = why, unlatched = loosening, second: mine = history(LOCKED), first: theirs = history('not confirmed (not tested yet)'), tightened = 20000} = {}) => {
+  const failed = async (loosening, {firstValue = 10000, handed = why, unlatched = goodFirst, second: mine = history(LOCKED), first: theirs = history('not confirmed (not tested yet)'), tightened = 20000} = {}) => {
     const checks = [];
     const check = (name, ok, detail) => { checks.push({name, ok: ok === true, detail}); return ok === true; };
     const session = (loosen, settings, lines) => async (a) => (a.action === 'get' ? {result: {structuredContent: {settings, history: lines}}}
-      : a.value === '60s' ? loosen : {result: {structuredContent: {new: tightened, applies: 'this session'}}});
+      : a.value === '90s' ? loosen : {result: {structuredContent: {new: tightened, applies: 'this session'}}});
     const second = session(loosening, [], mine);
     const first = session(unlatched, [{name: 'requestTimeout', value: firstValue}], theirs);
     await shared.latchedChecks({second, first, why: handed, reason: 'client hook present', launcher: LAUNCHER, check});
-    assert.strictEqual(checks.length, 7);
+    assert.strictEqual(checks.length, 9);
     return checks.filter((c) => !c.ok).map((c) => c.name.replace('(b-latched) ', ''));
   };
   const REFUSED = 'a loosening is refused with the terminal command; never as a decline';
   const SAME = 'word for word as the first session\'s, which is not latched';
+  const FIRST_OWN = 'the first session, holding its own lower value, ends with the own-lower sentence word for word';
+  const SECOND_NONE = 'the second session, with no value of its own, has no own-lower sentence';
   assert.deepStrictEqual(await failed(good), []);
-  assert.deepStrictEqual(await failed(refusal('SETTING_DECLINED_THIS_SESSION', TEXT)), [REFUSED]);
-  assert.deepStrictEqual(await failed(refusal('SETTING_CLIENT_NOT_CONFIRMED', TEXT)), [REFUSED], 'the latch\'s own refusal, while no client is tested');
+  assert.deepStrictEqual(await failed(refusal('SETTING_DECLINED_THIS_SESSION', TEXT)), [REFUSED, SAME]);
+  assert.deepStrictEqual(await failed(refusal('SETTING_CLIENT_NOT_CONFIRMED', TEXT)), [REFUSED, SAME], 'the latch\'s own refusal, while no client is tested');
+  // (the own-lower sentence: the first's, word for word, and never the second's)
+  // (here the whole answers are alike, so only FIRST_OWN catches it: SAME alone would not)
+  assert.deepStrictEqual(await failed(good, {unlatched: good}), [FIRST_OWN], 'a first session whose refusal lacks the sentence');
+  assert.deepStrictEqual(await failed(good, {unlatched: refusal('SETTING_NEEDS_CONFIRMATION', `${TEXT} ${OWN.replace('restart your client', 'restart')}`)}), [FIRST_OWN, SAME], 'other words');
+  assert.deepStrictEqual(await failed(refusal('SETTING_NEEDS_CONFIRMATION', `${TEXT} ${OWN}`)), [SAME, SECOND_NONE], 'a second session given the sentence');
   // (any word of its client's configuration, anywhere in the answer)
   const leaks = [`${TEXT} (client hook present: ~/x/.claude/settings.json)`, `${TEXT} This client's configuration could answer forms by itself.`, `${TEXT} (~/x/.claude/settings.json)`];
-  for (const text of leaks) assert.deepStrictEqual(await failed(refusal('SETTING_NEEDS_CONFIRMATION', text), {unlatched: good}), [SAME], text);
-  assert.deepStrictEqual(await failed({result: {...good.result, structuredContent: {why}}}, {unlatched: good}), [SAME]);
+  for (const text of leaks) assert.deepStrictEqual(await failed(refusal('SETTING_NEEDS_CONFIRMATION', text)), [SAME], text);
+  assert.deepStrictEqual(await failed({result: {...good.result, structuredContent: {why}}}), [SAME]);
   // (the bare command is on no PATH, and another home's launcher is not this run's)
   const other = (form) => refusal('SETTING_NEEDS_CONFIRMATION', TEXT.replace(COMMAND, form));
-  assert.deepStrictEqual(await failed(other('ch-local settings set requestTimeout 60s')), [REFUSED], 'the bare command');
-  assert.deepStrictEqual(await failed(other('node "/elsewhere/bin/ch-local.js" settings set requestTimeout 60s')), [REFUSED], 'another home\'s launcher');
+  assert.deepStrictEqual(await failed(other('ch-local settings set requestTimeout 90s')), [REFUSED, SAME], 'the bare command');
+  assert.deepStrictEqual(await failed(other('node "/elsewhere/bin/ch-local.js" settings set requestTimeout 90s')), [REFUSED, SAME], 'another home\'s launcher');
   assert.deepStrictEqual(await failed(good, {second: history('not confirmed (not tested yet)')}), ['the second session\'s history says it is locked'], 'a second session that never latched');
   assert.deepStrictEqual(await failed(good, {first: history(LOCKED)}), ['the first session\'s does not'], 'a first session that latched');
   assert.deepStrictEqual(await failed(good, {first: []}), ['the first session\'s does not'], 'a first session that was never asked');

@@ -21,6 +21,10 @@
 //     tightening applied to this session;
 //   - (d) a paged list (countinghouse M1): one page with no nextCursor, a
 //     cursor the client sends carried and answered, a bad one -32602.
+//   - (e) a restart while a call runs (the real runtime): the call answered by
+//     its own result, the runtime's log naming its drain -- a SIGTERM's on
+//     POSIX; on Windows, where the stop closes its control channel, "ch-local
+//     daemon has gone: draining" -- and no kill at the stop's grace.
 // On win32 the shared runtime's socket is a named pipe, a new one at each
 // start (C4c): the run checks that daemon.json names a live daemon and its
 // pipe, and no per-session runtime in the client's tree; (b) and (d) run as
@@ -345,22 +349,43 @@ const terminalInJson = (launcher, args) => JSON.stringify(`node "${launcher}" ${
 // decline; that it is latched, and the other is not, is in each session's own
 // history; the conditions handed over say why; a tightening still applies to
 // it; and another session's settings are its own. (With a client on the list
-// the latch has a refusal of its own again: the (b1) todo.)
+// the latch has a refusal of its own again: the (b1) todo.) The first session
+// holds its own lower value (10 s), so its refusal ends with the runtime's
+// own-lower sentence (countinghouse #601): the second's, with no value of its
+// own, is the first's before that sentence, word for word, and has none.
 // second, first: each session's tools/call of countinghouse_settings; why:
 // the conditions line's `why` ({reason, at?}) for the second client; reason:
 // the fixture's own expected reason. -> nothing; each finding via check().
 const LOCKED = 'not confirmed (locked in this session)';
+// the sentence a refusal gains for a session holding its own lower value of
+// 10 s, asking 90 s (above what the runtime started with) with no form: the
+// runtime's words (countinghouse lib/settings-tool.js OWN_LOWER: its lead,
+// and the short restart form SETTING_NEEDS_CONFIRMATION takes), the restart
+// command in this run's launcher form. It rests on (b)'s 10 s and the
+// runtime's start of 60 s (the default since 1.0.1), asking 90 s: a start of
+// 90 s or more would give the "ask again here" step instead
+const ownLower = (launcher) => `This session keeps its own lower value (10s), so that command alone won't change requestTimeout here: after it, run \`node "${launcher}" restart\`, then restart your client: this session keeps its own lower value across that restart.`;
+const OWN_LOWER_LEAD = 'This session keeps its own lower value';
 async function latchedChecks({second, first, why, reason, launcher, check}) {
   check('(b-latched) the conditions handed over for the second client say no, with the fixture\'s reason', why != null && why.reason === reason, JSON.stringify(why));
-  const ask = {action: 'set', name: 'requestTimeout', value: '60s'};
+  const ask = {action: 'set', name: 'requestTimeout', value: '90s'};
   const loosen = await second(ask);
   const answer = (r) => (r.result == null ? null : {isError: r.result.isError, code: r.result._meta != null ? r.result._meta['countinghouse/code'] : null, content: r.result.content, structuredContent: r.result.structuredContent});
   const a = answer(loosen);
   check('(b-latched) a loosening is refused with the terminal command; never as a decline',
-    a != null && a.isError === true && a.code === 'SETTING_NEEDS_CONFIRMATION' && JSON.stringify(a.content).includes(terminalInJson(launcher, 'settings set requestTimeout 60s')),
+    a != null && a.isError === true && a.code === 'SETTING_NEEDS_CONFIRMATION' && JSON.stringify(a.content).includes(terminalInJson(launcher, 'settings set requestTimeout 90s')),
     JSON.stringify(loosen).slice(0, 1000));
   const unlatched = await first(ask);
-  check('(b-latched) word for word as the first session\'s, which is not latched', a != null && JSON.stringify(a) === JSON.stringify(answer(unlatched)), JSON.stringify({second: a, first: answer(unlatched)}).slice(0, 1500));
+  const f = answer(unlatched);
+  const textOf = (x) => (x != null && Array.isArray(x.content) && x.content[0] != null && typeof(x.content[0].text) === 'string' ? x.content[0].text : null);
+  const tail = ` ${ownLower(launcher)}`;
+  const firstText = textOf(f);
+  check('(b-latched) the first session, holding its own lower value, ends with the own-lower sentence word for word', firstText != null && firstText.endsWith(tail),
+    JSON.stringify({first: firstText, expectedEnd: tail}).slice(0, 2000));
+  // (the first's answer before that sentence)
+  const base = firstText != null && firstText.endsWith(tail) ? Object.assign({}, f, {content: [Object.assign({}, f.content[0], {text: firstText.slice(0, -tail.length)}), ...f.content.slice(1)]}) : f;
+  check('(b-latched) word for word as the first session\'s, which is not latched', a != null && JSON.stringify(a) === JSON.stringify(base), JSON.stringify({second: a, first: base}).slice(0, 1500));
+  check('(b-latched) the second session, with no value of its own, has no own-lower sentence', textOf(a) != null && !textOf(a).includes(OWN_LOWER_LEAD), JSON.stringify(textOf(a)).slice(0, 1500));
   const asked = async (call) => { const got = await call({action: 'get'}); return got.result != null && got.result.structuredContent != null ? got.result.structuredContent : null; };
   const changes = (got) => (got == null ? null : (got.history || []).filter((h) => h.setting === 'requestTimeout').map((h) => h.change));
   const here = changes(await asked(second));
@@ -753,7 +778,7 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
     // tightening needs no form and applies to this session. The form round
     // trip itself joins once a tested range is listed (a todo).
     const call = (a, extra = {}) => mcp.request('tools/call', Object.assign({_meta: META, name: 'countinghouse_settings', arguments: a}, extra));
-    const loosen = await call({action: 'set', name: 'requestTimeout', value: '60s'});
+    const loosen = await call({action: 'set', name: 'requestTimeout', value: '90s'});
     const loosenCode = loosen.result != null && loosen.result._meta != null ? loosen.result._meta['countinghouse/code'] : null;
     // refused SETTING_NEEDS_CONFIRMATION, naming the terminal command. Never
     // SETTING_DECLINED_THIS_SESSION: no form was declined, and a session the
@@ -763,7 +788,7 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
     // client a latched session is refused in the same words: (b-latched) reads
     // in this session's history that it is not one.
     check('(b) a loosening, with no tested client yet, is refused with the terminal command', loosen.result != null && loosen.result.isError === true &&
-      loosenCode === 'SETTING_NEEDS_CONFIRMATION' && JSON.stringify(loosen.result.content).includes(terminalInJson(launcher, 'settings set requestTimeout 60s')),
+      loosenCode === 'SETTING_NEEDS_CONFIRMATION' && JSON.stringify(loosen.result.content).includes(terminalInJson(launcher, 'settings set requestTimeout 90s')),
       JSON.stringify(loosen).slice(0, 1000));
     const tighten = await call({action: 'set', name: 'requestTimeout', value: '10s'});
     const t = tighten.result != null ? tighten.result.structuredContent : null;
@@ -904,6 +929,46 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
       return {exitMs: t == null ? null : t - closedAt, answers: m.log.filter((x) => x.id === id)};
     };
     await cancelChecks({holdMs, controlHoldMs, check, cancelled: () => slowRun(true), control: () => slowRun(false)});
+
+    // (e) a restart while a call runs, with the real runtime: the stop drains
+    // it on every platform (a SIGTERM on POSIX; on Windows, where a SIGTERM
+    // ends a process outright, its control channel closed). The call is
+    // answered by its own result, the runtime's log says its drain, and
+    // nothing is killed at the stop's grace.
+    const logFile = path.join(home, 'run', 'daemon', 'runtime.log');
+    let logFrom = 0;
+    try { logFrom = fs.statSync(logFile).size; } catch (e) { /* none yet */ }
+    const restartHoldMs = 5000;
+    const inFlight = mcp.request('tools/call', {_meta: META, name: toolOf(listed, 'slow'), arguments: {ms: restartHoldMs}}, STEP_MS)
+      .then((r) => r, (e) => ({failed: String(e && e.message)}));
+    await new Promise((r) => setTimeout(r, 1500));   // the call is in the runtime
+    const sjr = JSON.parse(fs.readFileSync(path.join(home, 'shim.json'), 'utf8'));
+    const restarting = spawn(sjr.node, [sjr.chLocal, 'restart'], {cwd: work, env: launcherEnv(home), stdio: ['ignore', 'pipe', 'pipe']});
+    let restartSaid = '';
+    restarting.stdout.setEncoding('utf8');
+    restarting.stderr.setEncoding('utf8');
+    restarting.stdout.on('data', (d) => { restartSaid += d; });
+    restarting.stderr.on('data', (d) => { restartSaid += d; });
+    const restartCode = await new Promise((resolve) => {
+      const t = setTimeout(() => { try { restarting.kill(); } catch (e) { /* gone */ } resolve('timeout'); }, STEP_MS);
+      restarting.once('exit', (c) => { clearTimeout(t); resolve(c); });
+    });
+    const answer = await inFlight;
+    let logged = '';
+    try {
+      const all = fs.readFileSync(logFile);
+      logged = (all.length >= logFrom ? all.subarray(logFrom) : all).toString('utf8');
+    } catch (e) { logged = `(runtime.log could not be read: ${e.code || e.message})`; }
+    const tail = (t) => t.split('\n').slice(-40).join('\n');
+    check('(e) the call running at a restart is answered by its own result, never cut', answer != null && answer.result != null && answer.result.isError !== true,
+      JSON.stringify(answer).slice(0, 1000));
+    check('(e) `ch-local restart` says the shared runtime restarted', restartCode === 0 && /the shared runtime restarted/.test(restartSaid), `${restartCode}: ${restartSaid.slice(-1000)}`);
+    const drained = process.platform === 'win32' ? /ch-local daemon has gone: draining/ : /stopping: draining/;
+    check(`(e) the runtime's log says its own drain (${process.platform === 'win32' ? 'its control channel closed' : 'its SIGTERM'})`, drained.test(logged), tail(logged));
+    check('(e) nothing was killed at the stop\'s grace', !/it was killed/.test(logged), tail(logged));
+    // (said on a pass too: a green run shows that the step ran, and what it saw)
+    const drainLine = logged.split('\n').find((l) => drained.test(l));
+    say(`step (e): the restart drained: ${drainLine != null ? drainLine.slice(0, 300) : '(no drain line)'}`);
     return 0;
   };
   let code = 1;
