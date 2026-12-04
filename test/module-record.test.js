@@ -163,3 +163,47 @@ test('a module\'s active version comes from the live packs: a withdrawn pack\'s 
   assert.strictEqual(r.modules['@countinghouse/ch-pack-old'].version, '0.1.0', 'a module only a withdrawn pack records keeps its version (never loaded)');
   assert.strictEqual(rec.readModulesRecord(w).modules['@countinghouse/ch-access-github'].version, '1.1.0', 'the reader derives the same');
 });
+
+// A released ch-local installs only from npm: its own entry unpinned (a release
+// pins itself only by the digest an npm install's provenance verifies), the
+// rest of its runtime pinned, no --unreleased-pins. A --from folder can't
+// install it, so no line offers one (lib/pins.js npmOnlyRelease).
+test('npmOnlyRelease: a release\'s allowlist (self unpinned, the rest pinned, no development pins) and nothing else', () => {
+  const {npmOnlyRelease} = require('../lib/pins');
+  const pin = {version: '1.0.0', integrity: `sha512-${'A'.repeat(86)}==`};
+  const runtime = {packages: ['@countinghouse/ch-local', 'countinghouse']};
+  assert.strictEqual(npmOnlyRelease({runtime, pins: {countinghouse: pin}}), true, 'a release');
+  assert.strictEqual(npmOnlyRelease({runtime, pins: {countinghouse: pin}}, true), false, 'with --unreleased-pins');
+  assert.strictEqual(npmOnlyRelease({runtime, pins: {countinghouse: pin, '@countinghouse/ch-local': pin}}), false, 'its own entry pinned: a folder can install it');
+  assert.strictEqual(npmOnlyRelease({runtime, pins: {}}), false, 'before a release: nothing pinned');
+  // (and the shipped allowlist IS a release's: the hint tests that compute their expectation from it would otherwise pass
+  // with every hint back on --from)
+  assert.strictEqual(npmOnlyRelease(require('../lib/allowlist').ALLOWLIST), true, 'the shipped allowlist installs only from npm');
+});
+
+// installed.json's pack goes into a command the user copies: only a pack name's shape goes in, anything else is <name>
+// (as install's own lines take it), through either reader of the record
+test('a home made by an earlier development ch-local: a pack string that is not a pack name is never put in the command', () => {
+  const bad = ['x`; touch p`', 'a b', 'two\nlines', '$(id)', 'A-Upper', '-dash', 'x'.repeat(65), ''];
+  for (const pack of bad) {
+    assert.strictEqual(unhomed(rec.earlierDevAdvice(where(), pack, true)), 'run `npx @countinghouse/ch-local install --pack <name>` again', JSON.stringify(pack));
+    assert.strictEqual(unhomed(rec.earlierDevAdvice(where(), pack, false)), 'run `npx @countinghouse/ch-local install --pack <name> --from <dir>` again', JSON.stringify(pack));
+    for (const read of [(w) => rec.readModulesRecord(w), (w) => require('../lib/record').readRecord(w)]) {
+      const w = where();
+      fs.mkdirSync(w.home, {recursive: true});
+      fs.writeFileSync(w.installed, JSON.stringify({pack}));
+      let err = null;
+      try { read(w); } catch (e) { err = e; }
+      assert.ok(err != null && err.code === 'RECORD_EARLIER_DEV', JSON.stringify(pack));
+      assert.ok(err.message.includes('install --pack <name>') && (pack === '' || !err.message.includes(pack)), `${JSON.stringify(pack)}: ${err.message}`);
+    }
+  }
+  // (a pack name's shape goes in as it is)
+  assert.strictEqual(unhomed(rec.earlierDevAdvice(where(), 'ci-failure-triage', true)), 'run `npx @countinghouse/ch-local install --pack ci-failure-triage` again');
+});
+
+test('a home made by an earlier development ch-local: told to install from npm on a release, from a folder otherwise', () => {
+  const w = where();
+  assert.strictEqual(unhomed(rec.earlierDevAdvice(w, 'ci-failure-triage', true)), 'run `npx @countinghouse/ch-local install --pack ci-failure-triage` again');
+  assert.strictEqual(unhomed(rec.earlierDevAdvice(w, 'ci-failure-triage', false)), 'run `npx @countinghouse/ch-local install --pack ci-failure-triage --from <dir>` again');
+});

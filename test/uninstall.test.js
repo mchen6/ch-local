@@ -43,7 +43,8 @@ const RELEASE = {
   packs: {'ci-failure-triage': {modules: ['@countinghouse/ch-pack-ci-failure-triage', '@countinghouse/ch-access-github']}, other: {modules: ['@countinghouse/ch-pack-other']}},
   modules: {'@countinghouse/ch-pack-ci-failure-triage': described(null), '@countinghouse/ch-access-github': described('COUNTINGHOUSE_GITHUB_TOKEN'), '@countinghouse/ch-pack-other': described('OTHER_TOKEN')}
 };
-const io = (s, answers) => Object.assign(fakeIo({env: {GITHUB_TOKEN: 'secret-value-123'}, homedir: s.user, answers}), {release: RELEASE});
+// (at a terminal: uninstall is confirmed at one)
+const io = (s, answers) => Object.assign(fakeIo({env: {GITHUB_TOKEN: 'secret-value-123'}, homedir: s.user, answers}), {release: RELEASE, interactive: true});
 
 // the Reviewer's high review of #98's round 2, 6, and its cut in round 3:
 // every variable a stored module's remotes name (more than one remote, a
@@ -163,7 +164,7 @@ test('uninstall removes only what is ch-local\'s: a home set to a shared directo
 test('nothing installed: uninstall says so and asks nothing', async () => {
   const user = tmp('ch-user-');
   try {
-    const u = fakeIo({env: {}, homedir: user});
+    const u = Object.assign(fakeIo({env: {}, homedir: user}), {interactive: true});
     assert.strictEqual(await uninstall({}, u), 0);
     assert.match(u.out, /nothing to uninstall/);
     assert.deepStrictEqual(u.asked, []);
@@ -525,5 +526,38 @@ test('A-140-nits: a start.lock of this host with no pid, or with no host, gets t
     } finally {
       s.done();
     }
+  }
+});
+
+// Uninstall is confirmed at a terminal (lib/confirm-rule.js): a piped yes removes nothing; with the user's
+// confirmAtTerminal off, the client's approval of the command is the yes, and nothing is asked
+test('uninstall outside a terminal removes nothing, unless confirmAtTerminal is off', async () => {
+  const s = setup();
+  try {
+    const piped = Object.assign(fakeIo({env: {GITHUB_TOKEN: 'secret-value-123'}, homedir: s.user, answers: ['yes']}), {release: RELEASE});
+    assert.strictEqual(await uninstall({}, piped), 2);
+    assert.match(piped.out + piped.err, /uninstall is confirmed at a terminal: run .*uninstall in one; nothing was removed/);
+    assert.deepStrictEqual(piped.asked, []);
+    assert.ok(fs.existsSync(s.home));
+    // (a hand edit to off counts for nothing: still refused, lib/confirm-rule.js settingsAt)
+    fs.writeFileSync(path.join(s.home, 'settings.json'), JSON.stringify({version: 1, values: {confirmAtTerminal: false}}));
+    const edited = Object.assign(fakeIo({env: {GITHUB_TOKEN: 'secret-value-123'}, homedir: s.user}), {release: RELEASE});
+    assert.strictEqual(await uninstall({}, edited), 2);
+    assert.ok(fs.existsSync(s.home));
+    // (and said: under the refusal, pointing at status)
+    assert.match(edited.out + edited.err, /settings\.json says confirmAtTerminal is off, but that wasn't set through ch-local, so it doesn't count; see .*status/);
+    assert.ok(!/settings\.json says/.test(piped.out + piped.err), 'not said while the file says on');
+    // (as ch-local sets it, recorded in the history: the client's approval of the command is the yes;
+    // in a home only this user can change, as install makes it -- an open one is a ceiling that can't be
+    // trusted, so a terminal: lib/confirm-rule.js settingsAt)
+    fs.chmodSync(s.home, 0o700);
+    fs.writeFileSync(path.join(s.home, 'settings.json'), JSON.stringify({version: 1, values: {}}));
+    require('../lib/settings').setSetting(require('../lib/home').layout({COUNTINGHOUSE_HOME: s.home}), 'confirmAtTerminal', 'off', {by: 'cli', mayLoosen: true, confirmed: 'cli'});
+    const agreed = Object.assign(fakeIo({env: {GITHUB_TOKEN: 'secret-value-123'}, homedir: s.user}), {release: RELEASE});
+    assert.strictEqual(await uninstall({}, agreed), 0, agreed.err);
+    assert.deepStrictEqual(agreed.asked, []);
+    assert.ok(!fs.existsSync(s.home));
+  } finally {
+    s.done();
   }
 });

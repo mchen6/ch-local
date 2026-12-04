@@ -23,7 +23,7 @@ const roots = [];
 test.after(() => { for (const r of roots) fs.rmSync(r, {recursive: true, force: true}); });
 // by realpath: a module loaded from a temp copy knows its directory by it
 // (macOS: /var is a link to /private/var)
-const tmp = (prefix) => { const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix))); roots.push(d); return d; };
+const tmp = (prefix) => { const d = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix))); roots.push(d); return d; };
 const linkDir = (target, at) => fs.symlinkSync(target, at, process.platform === 'win32' ? 'junction' : 'dir');
 
 // a ch-shim wrapper and its platform package under <dir>/node_modules, as a
@@ -77,6 +77,12 @@ function installedHome(opts = {}) {
   return s;
 }
 
+// a test's own pins, never the shipped file's contents as they stand (a release pins the shim; before one, none is):
+// NONE takes every shim package out of the pins, PINNED pins this platform's
+const NONE = (doc) => {
+  for (const name of Object.values(doc.shim.packages)) delete doc.pins[name];
+  return JSON.stringify(doc);
+};
 const PINNED = (doc) => {
   doc.pins[doc.shim.packages[KEY]] = {version: '9.9.9', integrity: `sha512-${'A'.repeat(86)}==`, repository: doc.self.repository,
     repositoryId: doc.self.repositoryId, ownerId: doc.self.ownerId, workflow: '.github/workflows/shim.yml', tag: 'shim-v9.9.9'};
@@ -129,7 +135,7 @@ test('runsFromHome: by realpath, the home\'s installed ch-local (under app/ or p
 
 for (const at of ['parent', 'NODE_PATH']) {
   test(`installed, no shim there, none pinned: a ch-shim planted on ${at} is not chosen; said as this release's per-session mode`, () => {
-    const s = installedHome({at});
+    const s = installedHome({at, pins: NONE});
     const r = shimForIn(s);
     assert.strictEqual(r.shim, null, JSON.stringify(r));
     assert.match(r.note, /this release installs no shared-runtime shim for this platform/);
@@ -139,7 +145,8 @@ for (const at of ['parent', 'NODE_PATH']) {
     const s = installedHome({at, pins: PINNED});
     const r = shimForIn(s);
     assert.strictEqual(r.shim, null, JSON.stringify(r));
-    assert.match(r.note, /shim for this platform is not installed .*reinstall ch-local/);
+    assert.match(r.note, /the shared runtime's shim for this platform is not installed \(.*\); reinstall ch-local\. Until then each session runs its own runtime\./);
+    assert.doesNotMatch(r.note, /this release installs no shared-runtime shim/);
   });
 
   test(`installed, a shim there that fails a check: a ch-shim planted on ${at} is not chosen; the problem and a reinstall are said`, POSIX, () => {

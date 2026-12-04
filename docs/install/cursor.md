@@ -1,5 +1,7 @@
 # Cursor
 
+Cursor is now Grok Build. Its editor still installs as `cursor` and reads `~/.cursor/mcp.json`, so the commands here still say `cursor`.
+
 `ch-local` on this page is `node ~/.countinghouse/bin/ch-local.js` (or `npx @countinghouse/ch-local`) unless you installed it globally. On Windows, `node "%LOCALAPPDATA%\countinghouse\bin\ch-local.js"` in cmd, or `node "$env:LOCALAPPDATA\countinghouse\bin\ch-local.js"` in PowerShell.
 
 ## Add
@@ -8,25 +10,36 @@ First do [Before you start](README.md#before-you-start): Node, the install, the 
 
 `ch-local snippet cursor` prints the entry for this machine. Merge it into
 `~/.cursor/mcp.json` (every project; the file `ch-local add cursor` writes,
-checked by hand against Cursor's MCP docs, November 2026) or
+checked by hand against Cursor's MCP docs, November 2026, and again in December) or
 `.cursor/mcp.json` (one project),
 under `mcpServers`:
 
     {
       "mcpServers": {
         "countinghouse": {
+          "type": "stdio",
           "command": "/usr/local/bin/node",
           "args": ["/home/you/.countinghouse/bin/ch-local.js", "session", "--home", "/home/you/.countinghouse"]
         }
       }
     }
 
-The entry has no `type` and no `env` ([Cursor's MCP docs](https://cursor.com/docs/context/mcp)).
+The entry has `"type": "stdio"`, which the table of fields in Cursor's MCP docs
+marks required (their examples leave it out), and no `env` ([Cursor's MCP
+docs](https://docs.grok.com/build/agents-window/mcp), now published as Grok
+Build's). An entry pasted from an earlier `snippet cursor` (without `type`, the
+same paths) counts as written by hand: `add cursor` says it is already there
+and leaves it.
 
 The `ch-packs` plugin's skills (guided setup, building your own module, and
 the CI triage guide) come with Claude Code only ([Claude
 Code](claude-code.md)); in Cursor, countinghouse's tools and its overview work
 without them.
+
+On the first session after the shared runtime has stopped (after a reboot or
+an upgrade, for example), Cursor may say once that countinghouse "failed during
+live tool discovery". If its tools don't appear, turn countinghouse off and on
+in Cursor Settings → MCP; in Cursor's CLI, ask again.
 
 ## Credentials
 
@@ -46,6 +59,16 @@ your `gh` login, if `gh` has one (default No): a yes stores no key, and each
 start asks `gh auth token` and holds it in memory. A token from
 `gh auth login` carries gh's scopes, which can write to your repositories; a
 fine-grained, read-only token (Actions read, Contents read) is narrower.
+
+If a start says your gh login gave no token (on the shared runtime, "gh gave no
+token") while `gh auth status --hostname github.com` works in your terminal,
+the reason in brackets gives the detail; usually the start's `gh` runs in a
+different environment from your terminal's. A client not started from that
+terminal has its own, and the shared runtime keeps only a few variables saved
+at install (`PATH` among them, never `GH_CONFIG_DIR` or `XDG_CONFIG_HOME`). A
+token in a variable such as `GH_TOKEN` is never passed on, so only a login
+stored by `gh auth login` counts. The sure fix is to store a key: run `ch-local
+credentials add ch-access-github` again and answer No to the `gh` offer.
 
 The key is kept in `credentials/` in the ch-local home, readable by your user
 only. Another program running as your user can read that file, as it can read

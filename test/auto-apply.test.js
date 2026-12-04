@@ -275,11 +275,13 @@ test('L4: a home whose record cannot be read is not upgraded automatically, and 
     const old = await run(e, w);
     assert.strictEqual(old.outcome, 'record-unreadable');
     assert.strictEqual(unhomed(old.line), 'automatic upgrades are paused: this home was made by an earlier ch-local: run `npx @countinghouse\/ch-local install` again to bring it to this one');
-    // a development launcher's home keeps its own advice: its pack and --from
+    // a development launcher's home keeps its own advice: its pack (and --from
+    // where a folder can install this ch-local: never on a release)
     const dev = home();
     fs.unlinkSync(path.join(dev, 'modules.json'));
     fs.writeFileSync(path.join(dev, 'installed.json'), '{"pack": "ci-failure-triage"}');
-    assert.strictEqual(unhomed((await run(dev, w)).line), 'automatic upgrades are paused: this home was made by an earlier development ch-local; run `npx @countinghouse\/ch-local install --pack ci-failure-triage --from <dir>` again');
+    const npmOnly = require('../lib/pins').npmOnlyRelease(require('../lib/allowlist').ALLOWLIST);
+    assert.strictEqual(unhomed((await run(dev, w)).line), `automatic upgrades are paused: this home was made by an earlier development ch-local; run \`npx @countinghouse/ch-local install --pack ci-failure-triage${npmOnly ? '' : ' --from <dir>'}\` again`);
   } finally {
     await w.close();
   }
@@ -589,6 +591,37 @@ test('an automatic upgrade whose shim is busy says so in its line, with the way 
   }
 });
 
+// an automatic upgrade that moves the shim: the client sessions open now are told to restart, in a second notice line
+// after the unchanged upgrade line (business's form C; Matt's (a), 11-30); none when the shim is the same
+test('an automatic upgrade that moves the shim adds the open sessions\' line after its own; one that keeps it does not', async() => {
+  const {OPEN_SESSIONS} = require('../lib/shim-install');
+  const now = Date.now();
+  const si = require('../lib/shim-install');
+  const realPrepare = si.prepareShim;
+  const realPlace = si.placeShim;
+  try {
+    for (const [placed, said] of [['0.6.0', true], ['0.5.0', false]]) {
+      const w = await world({at: new Date(now - 100 * H)});
+      si.prepareShim = async () => ({status: 'ready', name: '@countinghouse/ch-shim-sample', version: placed, binary: Buffer.from('x')});
+      si.placeShim = (h_, ready) => ({version: ready.version, path: '/x/ch-shim'});
+      try {
+        const h = home();
+        require('./store-helpers').editHome(h, (r) => ({...r, shim: {package: '@countinghouse/ch-shim-sample', version: '0.5.0'}}));
+        await run(h, w, {now});
+        const done = await run(h, w, {now: now + 73 * H});
+        assert.strictEqual(done.outcome, 'installed', done.line);
+        assert.ok(!done.line.includes(OPEN_SESSIONS), 'the upgrade line itself unchanged');
+        assert.deepStrictEqual(done.after || [], said ? [OPEN_SESSIONS] : [], `${placed}: ${JSON.stringify(done)}`);
+      } finally {
+        await w.close();
+      }
+    }
+  } finally {
+    si.prepareShim = realPrepare;
+    si.placeShim = realPlace;
+  }
+});
+
 test('an automatic upgrade says when the shim from before could not be set aside, in its fixed words (the medium on #120)', async() => {
   const now = Date.now();
   const w = await world({at: new Date(now - 100 * H)});
@@ -638,6 +671,68 @@ test('an automatic upgrade with an own module installs; own.json and its copy by
     assert.strictEqual(done.outcome, 'installed', done.line);
     assert.strictEqual(fs.readFileSync(where.ownRecord, 'utf8'), before);
     assert.deepStrictEqual(fs.readdirSync(copy, {recursive: true}).sort(), files);
+  } finally {
+    await w.close();
+  }
+});
+
+// the medium on the status quotes: text from outside ch-local in a notice -- an error's message, which can carry a
+// signer's identity or a ref name -- is cleaned where the notice is made, so a notice's backticks are ch-local's own
+test('a notice\'s outside text is cleaned where it is made: no backtick or $ from an error\'s message reaches it', async() => {
+  const w = await world();
+  const desc = require('../lib/installed-description');
+  const real = desc.homeDescription;
+  try {
+    desc.homeDescription = () => { throw Object.assign(new Error('signed by https://github.com/evil/r/p.yml@refs/heads/x`curl ${IFS}y`'), {code: 'PROVENANCE_IDENTITY', version: '9.9.9'}); };
+    const r = await run(home(), w, {now: Date.now()});
+    assert.strictEqual(r.outcome, 'refused', r.line);
+    assert.match(r.line, /refs\/heads\/x\?curl \?\{IFS\}y\?/, 'said, cleaned');
+    assert.ok(!/[`$]/.test(r.line), r.line);
+  } finally {
+    desc.homeDescription = real;
+    await w.close();
+  }
+});
+
+// (the Reviewer's record-once ruling, the automatic route) a version 1 key narrowed at its first start; an automatic
+// upgrade then installs a ch-access-github that declares one more tool -- which nothing in the upgrade's own rule
+// compares -- and the next start gives it no key for the wider list, and says so
+test('record-once: a version 1 key narrowed at its first start; an automatic upgrade to a version declaring more tools gets no key, said', async() => {
+  const mc = require('../lib/module-credentials');
+  const store = require('../lib/credential-store');
+  const {readModulesRecord} = require('../lib/module-record');
+  const ACCESS = '@countinghouse/ch-access-github';
+  const GH = 'https://api.githubcopilot.com';
+  const remote = require('./install-helpers').PACKAGES[ACCESS][1].remotes[0];
+  const more = [...remote.tools, 'delete_repo'];
+  const now = Date.now();
+  const w = await npmWorld(release({versions: {[ACCESS]: '0.2.0'}, extra: {[ACCESS]: {countinghouse: {role: 'part', remotes: [{...remote, tools: more}]}}}}),
+    {version: TO, at: new Date(now - 100 * H)});
+  try {
+    const h = home();
+    const where = layout({COUNTINGHOUSE_HOME: h});
+    const {dir, file} = store.paths(h);
+    fs.mkdirSync(dir, {recursive: true, mode: 0o700});
+    fs.writeFileSync(file, JSON.stringify({v: 1, values: {COUNTINGHOUSE_GITHUB_TOKEN: {value: 'test_v1_value_5', module: ACCESS}}}), {mode: 0o600});
+    const opts = {env: {PATH: '/bin'}, ghToken: async () => assert.fail('no gh binding')};
+    // (the first start under this release: narrowed to the tools declared then)
+    const first = await mc.forStart(where, readModulesRecord(where), opts);
+    assert.strictEqual(first.narrowed.length, 1);
+    assert.strictEqual(await mc.recordNarrowed(where, fakeIo({env: {COUNTINGHOUSE_HOME: h}}), first.narrowed[0]), true);
+    // (the automatic upgrade, after its wait; the running release is the one installed: ch-access-github at its 0.1.0)
+    const pins = {...w.pinsDoc.pins, [ACCESS]: {...w.pinsDoc.pins[ACCESS], version: '0.1.0', integrity: release().pins[ACCESS].integrity}};
+    const r0 = await run(h, w, {now, pins});
+    assert.strictEqual(r0.outcome, 'waiting', r0.line);
+    const r = await run(h, w, {now: now + 73 * H, pins});
+    assert.strictEqual(r.outcome, 'installed', r.line);
+    assert.strictEqual(readModulesRecord(where).modules[ACCESS].version, '0.2.0');
+    // (the next start: no key for the wider list, and the reason names the tool it asks for)
+    const after = await mc.forStart(where, readModulesRecord(where), opts);
+    assert.strictEqual(after.file.modules[ACCESS], undefined, JSON.stringify(after.file.modules));
+    const st = after.states.get(ACCESS);
+    assert.strictEqual(st.state, 'tools-changed');
+    assert.match(st.reason, /delete_repo/);
+    assert.deepStrictEqual(after.narrowed, [], 'never narrowed afresh to the wider list');
   } finally {
     await w.close();
   }

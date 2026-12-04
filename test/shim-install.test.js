@@ -30,7 +30,7 @@ const winAcl = require('../lib/win-acl');
 // PowerShell path has the one test of its own below (REAL_ACL).
 const REAL_ACL = /real lib\/win-acl\.js/;
 const realAcl = {makePrivateDirs: winAcl.makePrivateDirs, privateProblem: winAcl.privateProblem, fileAcl: winAcl.fileAcl, createPrivate: winAcl.createPrivate};
-const PRIVATE = () => ({user: 'S-1-5-21-1', owner: 'S-1-5-21-1', otherAces: false, rules: []});
+const PRIVATE = () => ({user: 'S-1-5-21-1', owner: 'S-1-5-21-1', otherAces: false, reader: 'directory', rules: []});
 test.beforeEach((t) => {
   if (process.platform !== 'win32' || REAL_ACL.test(t.name)) return;
   winAcl.makePrivateDirs = (dirs) => dirs.map(PRIVATE);
@@ -43,7 +43,8 @@ const io = {env: {}, fetch: (u, o) => globalThis.fetch(u, o)};
 const root = testRoot();
 const trust = provenance.trustMaterial(root.trustedRoot, root.npmKeys);
 const at = new Date(Date.now() - 100 * 3600e3);
-const shipped = () => JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'lib', 'release-pins.json'), 'utf8'));
+// (a test release pinning a shim: built on the release base, test/release-base.js)
+const shipped = () => require('./release-base').releaseBase();
 const hex = (b) => crypto.createHash('sha512').update(b).digest('hex');
 
 // a release pinning the <platform>-<arch> shim at `version`, published with its provenance
@@ -230,10 +231,10 @@ test('POSIX: <home>/shim is checked, not only set: a link is refused, nothing wr
 
 test('Windows (lib/win-acl.js stubbed): ch-shim.exe in a directory made private and checked; a DACL that fails the check places nothing; .previous is not launchable', async() => {
   const saved = {makePrivateDirs: winAcl.makePrivateDirs, privateProblem: winAcl.privateProblem, fileAcl: winAcl.fileAcl};
-  winAcl.fileAcl = () => ({user: 'S-1-5-21-1', owner: 'S-1-5-21-1', otherAces: false, rules: []});
+  winAcl.fileAcl = () => ({user: 'S-1-5-21-1', owner: 'S-1-5-21-1', otherAces: false, reader: 'directory', rules: []});
   const calls = [];
   let problem = null;
-  winAcl.makePrivateDirs = (dirs, readBack) => { calls.push(['makePrivateDirs', dirs, readBack]); return [{user: 'S-1-5-21-1', owner: 'S-1-5-21-1', otherAces: false, rules: []}]; };
+  winAcl.makePrivateDirs = (dirs, readBack) => { calls.push(['makePrivateDirs', dirs, readBack]); return [{user: 'S-1-5-21-1', owner: 'S-1-5-21-1', otherAces: false, reader: 'directory', rules: []}]; };
   winAcl.privateProblem = (what, acl, opts) => { if (opts != null) calls.push(['privateProblem', what, opts]); return opts != null ? problem : null; };
   const a = await world({version: '0.5.0', body: 'w1', platform: 'win32'});
   const b = await world({version: '0.6.0', body: 'w2', platform: 'win32'});

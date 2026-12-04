@@ -18,6 +18,10 @@ const {layout} = require('../lib/home');
 // a command as the home names it once an install wrote its launcher
 // (lib/command-line.js), as a regular expression's source
 const cmd = (h, args) => chLocal(layout({COUNTINGHOUSE_HOME: h}), args).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// (the copy this process is, as a line for a development home or a --from refusal names it: lib/command-line.js chLocalSelf)
+// (npx @latest, as a line for a home an unreleased build made names it: lib/command-line.js npxLatest)
+const latestCmd = (h, args) => require('../lib/command-line').npxLatest(layout({COUNTINGHOUSE_HOME: h}), args).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const selfCmd = (h, args) => require('../lib/command-line').chLocalSelf(layout({COUNTINGHOUSE_HOME: h}), args).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const TRIAGE = ['@countinghouse/ch-pack-ci-failure-triage', '@countinghouse/ch-access-github', '@countinghouse/ch-step-redact'];
 const run = (r, io, args = {}) => install({pack: 'ci-failure-triage', from: r.from, ...args}, io, r.allow);
@@ -32,7 +36,7 @@ test('install runs npm ci for the runtime alone, from its pinned lockfile', asyn
   assert.strictEqual(pkg.private, true);
   assert.deepStrictEqual(Object.keys(pkg.dependencies), RUNTIME.map(([n]) => n), 'the packs are not npm dependencies');
   assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(app, 'package-lock.json'), 'utf8')), r.lockfile);
-  assert.deepStrictEqual(io.execs.map((e) => e.args.slice(1)), [['ci', '--omit=optional', '--ignore-scripts', '--no-audit', '--no-fund', '--registry=https://registry.npmjs.org/', '--replace-registry-host=never']]);
+  assert.deepStrictEqual(io.execs.map((e) => e.args.slice(1)), [['ci', '--omit=optional', '--ignore-scripts', '--no-audit', '--no-fund', '--registry=https://registry.npmjs.org/', '--replace-registry-host=never', '--strict-ssl=true']]);
   assert.ok(io.execs.every((e) => e.cmd === io.node && /npm-cli\.js$/.test(e.args[0])), 'npm runs as node npm-cli.js, no shell');
   assert.ok(!fs.existsSync(path.join(h, 'app.new')), 'no build directory left');
 });
@@ -392,8 +396,166 @@ test('no --from: a release lower than the installed ch-local is refused, nothing
     fs.writeFileSync(path.join(h, 'packs.json'), JSON.stringify({runtime: {versions: {'@countinghouse/ch-local': '0.9.0', countinghouse: '8.0.0'}}, packs: {}}));
     const io = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm(), fetch: (url, opts) => globalThis.fetch(url, opts)});
     assert.strictEqual(await install({pack: 'ci-failure-triage'}, io, n.allow, n.fromNpm), 1);
-    assert.match(io.err, /0\.2\.0 is lower than the installed 0\.9\.0: (?:COUNTINGHOUSE_HOME="[^"]+" )?npx @countinghouse\/ch-local rollback is the way back/);
+    assert.match(io.err, /0\.2\.0 is lower than the installed 0\.9\.0: (?:COUNTINGHOUSE_HOME="[^"]+" )?npx @countinghouse\/ch-local rollback(?: \(with COUNTINGHOUSE_HOME set to "[^"]+"\))? is the way back/);
     assert.deepStrictEqual(io.fetches, []);
+  } finally {
+    await n.reg.close();
+  }
+});
+
+// An unreleased home (a development build: its record says so) moves onto a published release from npm whatever version
+// its build carried: the version comparison guards against undoing a release, and a development build's number is not a
+// release's. Only the comparison is skipped: every pin and provenance check runs as on any home, and the flag is read
+// from the home's own record only.
+const unreleasedHome = async (r, h, version) => {
+  const allow = {...r.allow, pins: {}, runtime: {...r.allow.runtime, lockfile: null}};
+  const io = fakeIo({env: {COUNTINGHOUSE_HOME: h, CH_LOCAL_DEV: '1'}, exec: npm()});
+  const f = pinsFile(r, {pins: r.pins, runtimeLockfile: r.lockfile});
+  assert.strictEqual(await install({pack: 'ci-failure-triage', from: r.from, unreleasedPins: f}, io, allow), 0, io.err);
+  const file = path.join(h, 'modules.json');
+  const rec = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.strictEqual(rec.unreleased, true, 'an unreleased home');
+  rec.runtime.versions['@countinghouse/ch-local'] = version;
+  fs.writeFileSync(file, JSON.stringify(rec));
+};
+
+test('no --from over an unreleased home whose build is numbered above the release: installed from npm, no longer unreleased', async () => {
+  const r = release(); const h = home();
+  await unreleasedHome(r, h, '0.9.0');
+  const n = await npmRelease(r);
+  try {
+    const io = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm(), fetch: (url, opts) => globalThis.fetch(url, opts)});
+    assert.strictEqual(await install({pack: 'ci-failure-triage'}, io, n.allow, n.fromNpm), 0, io.err);
+    assert.doesNotMatch(io.err, /is lower than the installed/);
+    const rec = JSON.parse(fs.readFileSync(path.join(h, 'modules.json'), 'utf8'));
+    assert.strictEqual(rec.unreleased, false, 'on the published release now');
+    assert.strictEqual(rec.runtime.versions['@countinghouse/ch-local'], r.pins['@countinghouse/ch-local'].version);
+  } finally {
+    await n.reg.close();
+  }
+});
+
+test('no --from over a released home whose record is numbered above the release: still refused (no downgrade but rollback)', async () => {
+  const r = release(); const h = home();
+  const n = await npmRelease(r);
+  try {
+    const io = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm(), fetch: (url, opts) => globalThis.fetch(url, opts)});
+    assert.strictEqual(await install({pack: 'ci-failure-triage'}, io, n.allow, n.fromNpm), 0, io.err);
+    const file = path.join(h, 'modules.json');
+    const rec = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.strictEqual(rec.unreleased, false, 'a released home');
+    rec.runtime.versions['@countinghouse/ch-local'] = '0.9.0';
+    fs.writeFileSync(file, JSON.stringify(rec));
+    const again = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm(), fetch: (url, opts) => globalThis.fetch(url, opts)});
+    assert.strictEqual(await install({pack: 'ci-failure-triage'}, again, n.allow, n.fromNpm), 1);
+    assert.match(again.err, /0\.2\.0 is lower than the installed 0\.9\.0: .*rollback(?: \(with COUNTINGHOUSE_HOME set to "[^"]+"\))? is the way back/);
+    assert.deepStrictEqual(again.fetches, [], 'nothing fetched');
+  } finally {
+    await n.reg.close();
+  }
+});
+
+test('no --from over an unreleased home: a release whose provenance does not match is still refused, nothing installed', async () => {
+  const r = release(); const h = home();
+  await unreleasedHome(r, h, '0.9.0');
+  const before = fs.readFileSync(path.join(h, 'modules.json'), 'utf8');
+  const n = await npmRelease(r, {lie: 'countinghouse'});
+  try {
+    const io = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm(), fetch: (url, opts) => globalThis.fetch(url, opts)});
+    assert.notStrictEqual(await install({pack: 'ci-failure-triage'}, io, n.allow, n.fromNpm), 0);
+    assert.match(io.err, /PROVENANCE|provenance/);
+    assert.doesNotMatch(io.err, /is lower than the installed/);
+    assert.strictEqual(fs.readFileSync(path.join(h, 'modules.json'), 'utf8'), before, 'the home as it was');
+  } finally {
+    await n.reg.close();
+  }
+});
+
+// The --from refusal names a command the next step takes: over a home an unreleased build made, npx @latest (its own
+// launcher is that build); over a released home on a newer release than this copy, the home's own launcher (never an
+// older copy than the one typed, and never one the no-downgrade check refuses)
+test('a released ch-local given --from over a home an unreleased build made: the command is npx @latest', async () => {
+  const r = release(); const h = home();
+  await unreleasedHome(r, h, '0.9.0');
+  const pins = {...r.allow.pins}; delete pins['@countinghouse/ch-local'];
+  const io = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm()});
+  assert.strictEqual(await install({pack: 'ci-failure-triage', from: r.from}, io, {...r.allow, pins, release: {version: '0.2.0'}}), 1);
+  assert.match(io.err, new RegExp(`run \`${latestCmd(h, 'install --pack ci-failure-triage')}\`(?: \\(with COUNTINGHOUSE_HOME set to "[^"]+"\\))? without --from\\.`));
+});
+
+test('a released ch-local given --from over a released home on a newer release: the home\'s own launcher', async () => {
+  const r = release(); const h = home();
+  const n = await npmRelease(r);
+  try {
+    const io = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm(), fetch: (url, opts) => globalThis.fetch(url, opts)});
+    assert.strictEqual(await install({pack: 'ci-failure-triage'}, io, n.allow, n.fromNpm), 0, io.err);
+  } finally {
+    await n.reg.close();
+  }
+  const file = path.join(h, 'modules.json');
+  const rec = JSON.parse(fs.readFileSync(file, 'utf8'));
+  rec.runtime.versions['@countinghouse/ch-local'] = '0.9.0';
+  fs.writeFileSync(file, JSON.stringify(rec));
+  const pins = {...r.allow.pins}; delete pins['@countinghouse/ch-local'];
+  const older = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm()});
+  assert.strictEqual(await install({pack: 'ci-failure-triage', from: r.from}, older, {...r.allow, pins, release: {version: '0.2.0'}}), 1);
+  assert.match(older.err, new RegExp(`run \`${cmd(h, 'install --pack ci-failure-triage')}\`(?: \\(with COUNTINGHOUSE_HOME set to "[^"]+"\\))? without --from\\.`));
+  // (and on the same release, or a newer one, the copy just run)
+  const same = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm()});
+  assert.strictEqual(await install({pack: 'ci-failure-triage', from: r.from}, same, {...r.allow, pins, release: {version: '0.9.0'}}), 1);
+  assert.match(same.err, new RegExp(`run \`${selfCmd(h, 'install --pack ci-failure-triage')}\`(?: \\(with COUNTINGHOUSE_HOME set to "[^"]+"\\))? without --from\\.`));
+});
+
+// (an install that judged the record -- an upgrade's, an automatic one's -- says a record that changed during the fetch
+// changed, as before: the judged check comes first, and auto-apply keys on its words)
+test('no --from, judged: a home that became a newer release while this install fetched is said changed, not lower', async () => {
+  const r = release(); const h = home();
+  await unreleasedHome(r, h, '0.9.0');
+  const n = await npmRelease(r);
+  try {
+    const file = path.join(h, 'modules.json');
+    const judged = require('../lib/module-record').judgedDigest(JSON.parse(fs.readFileSync(file, 'utf8')));
+    let moved = false;
+    const io = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm(), fetch: (url, opts) => {
+      if (!moved) {
+        moved = true;
+        const rec = JSON.parse(fs.readFileSync(file, 'utf8'));
+        rec.unreleased = false;
+        fs.writeFileSync(file, JSON.stringify(rec));
+      }
+      return globalThis.fetch(url, opts);
+    }});
+    assert.strictEqual(await install({pack: 'ci-failure-triage', judged}, io, n.allow, n.fromNpm), 1);
+    assert.ok(moved, 'the record changed during the fetch');
+    assert.ok(io.err.includes(require('../lib/install').HOME_CHANGED), io.err);
+    assert.doesNotMatch(io.err, /is lower than the installed/);
+  } finally {
+    await n.reg.close();
+  }
+});
+
+// The no-downgrade check is made again on the record read under the lock: a home another install made released and
+// newer while this one fetched is refused, never installed over with an older release
+test('no --from: a home that became a newer release while this install fetched is refused under the lock', async () => {
+  const r = release(); const h = home();
+  await unreleasedHome(r, h, '0.9.0');
+  const n = await npmRelease(r);
+  try {
+    const file = path.join(h, 'modules.json');
+    let moved = false;
+    const io = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm(), fetch: (url, opts) => {
+      if (!moved) {
+        moved = true;
+        const rec = JSON.parse(fs.readFileSync(file, 'utf8'));
+        rec.unreleased = false;
+        fs.writeFileSync(file, JSON.stringify(rec));
+      }
+      return globalThis.fetch(url, opts);
+    }});
+    assert.strictEqual(await install({pack: 'ci-failure-triage'}, io, n.allow, n.fromNpm), 1);
+    assert.ok(moved, 'the record changed during the fetch');
+    assert.match(io.err, /0\.2\.0 is lower than the installed 0\.9\.0: .*rollback(?: \(with COUNTINGHOUSE_HOME set to "[^"]+"\))? is the way back; nothing was installed/);
+    assert.strictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).runtime.versions['@countinghouse/ch-local'], '0.9.0', 'not installed over');
   } finally {
     await n.reg.close();
   }
@@ -479,12 +641,26 @@ test('--from with this platform\'s shim in the folder: placed by its pinned sha5
   fs.chmodSync(path.join(h, 'run'), 0o700);
   fs.chmodSync(runDir, 0o700);
   fs.writeFileSync(path.join(runDir, 'failed.json'), JSON.stringify({v: 1, at: Date.now(), exit: 1, signal: null, reason: 'restarts-exhausted'}), {mode: 0o600});
-  if (process.platform !== 'win32') assert.match(await statusOf(), /^the shared runtime: gave up \(it failed 5 times in 10 minutes\); the sessions run their own runtimes for now$/m);
+  // (and the way back, business's words: restart starts it again, or a new session does once the record is 2 minutes old)
+  if (process.platform !== 'win32') assert.match(await statusOf(), /^the shared runtime: gave up \(it failed 5 times in 10 minutes\); the sessions run their own runtimes for now: `[^`]+ restart` starts it again, or a new session does after 2 minutes$/m);
   // (one a session would ignore -- stale -- is no "gave up", as the shim
   // reads it: the medium on the closing pass, 1)
   fs.writeFileSync(path.join(runDir, 'failed.json'), JSON.stringify({v: 1, at: Date.now() - 600001, exit: 1, signal: null, reason: 'restarts-exhausted'}), {mode: 0o600});
   assert.match(await statusOf(), /^the shared runtime: not running; the next session starts it$/m);
   fs.rmSync(path.join(runDir, 'failed.json'));
+  // (a start past its plain bound and still making progress: starting.json, fresh and its daemon alive -- said with
+  // when, in business's words; stale, or its daemon gone, is no start)
+  const starting = path.join(runDir, 'starting.json');
+  const put = (o) => { fs.writeFileSync(starting, JSON.stringify({v: 1, pid: process.pid, at: Date.now() - 25000, until: Date.now() + 30000, ...o}), {mode: 0o600}); };
+  // (alive: this test's own process only)
+  const statusAlive = async() => { const o = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: h}}), {alive: (pid) => pid === process.pid}); await require('../lib/packs-command').status({}, o); return o.out; };
+  put({});
+  assert.match(await statusAlive(), /^the shared runtime: starting \(since [^;]+; slower than usual\)$/m);
+  put({until: Date.now() - 1});
+  assert.match(await statusAlive(), /^the shared runtime: not running; the next session starts it$/m);
+  put({pid: process.pid + 1000000});
+  assert.match(await statusAlive(), /^the shared runtime: not running; the next session starts it$/m);
+  fs.rmSync(starting);
   const d = require('../lib/daemon');
   const realServing = d.daemonServing;
   try {
@@ -733,7 +909,7 @@ test('no --from: one package whose provenance fails stops the install, naming it
   }
 });
 
-test('this launcher pins no release yet, and says so; its runtime is ch-local and countinghouse', async () => {
+test('a launcher that pins no release of the pack says so; its runtime is ch-local and countinghouse', async () => {
   assert.deepStrictEqual(ALLOWLIST.runtime.packages, ['@countinghouse/ch-local', 'countinghouse']);
   assert.deepStrictEqual(Object.keys(ALLOWLIST.packs), ['ci-failure-triage']);
   const triage = ALLOWLIST.packs['ci-failure-triage'].modules;
@@ -742,11 +918,47 @@ test('this launcher pins no release yet, and says so; its runtime is ch-local an
   // The usage report is the runtime's built-in countinghouse_usage_report: nothing installs ch-report (reviewer, 2026-11-11).
   assert.ok(!triage.includes('@countinghouse/ch-report'));
   assert.ok(!triage.includes('countinghouse') && !triage.includes('@countinghouse/ch-local'), 'the runtime is not a pack\'s');
+  // (its own pins, none, as before a release: the shipped file pins the release since 1.0.0)
   const r = release(); const h = home();
   const io = fakeIo({env: {COUNTINGHOUSE_HOME: h}});
-  assert.strictEqual(await install({pack: 'ci-failure-triage', from: r.from}, io), 1);
+  assert.strictEqual(await install({pack: 'ci-failure-triage', from: r.from}, io, {...ALLOWLIST, pins: {}}), 1);
   assert.match(io.err, /no release of the pack "ci-failure-triage" is pinned in this ch-local yet/);
 });
+// A released ch-local pins itself only by the digest an npm install's provenance
+// verifies, so --from (a folder) can't install it: the refusal says that, never
+// that the pack has no release. npm's 1.0.0 shape: every module of the pack and
+// countinghouse pinned, ch-local's own entry not.
+test('a released ch-local given --from: refused with the reason (it installs from npm), never "no release of the pack"', async () => {
+  const r = release(); const h = home();
+  const pins = {...r.allow.pins}; delete pins['@countinghouse/ch-local'];
+  const io = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm()});
+  assert.strictEqual(await install({pack: 'ci-failure-triage', from: r.from}, io, {...r.allow, pins}), 1);
+  // (the copy the user just ran, never the home's launcher, which can be older than the one typed)
+  assert.match(io.err, new RegExp(`^ch-local: nothing was installed\\. A released ch-local installs only from the npm registry, checking each package against its pin and its provenance: run \`${selfCmd(h, 'install --pack ci-failure-triage')}\`(?: \\(with COUNTINGHOUSE_HOME set to "[^"]+"\\))? without --from\\. \\(--from is only for a prepared development release, with --unreleased-pins under CH_LOCAL_DEV=1\\.\\)$`, 'm'));
+  assert.doesNotMatch(io.err, /is pinned in this ch-local yet/);
+  assert.deepStrictEqual(io.execs, [], 'nothing run');
+});
+
+// (a reinstall, no --pack, given --from on a release: told to run install from npm, as it is)
+test('a released ch-local reinstalling with --from: the same reason, and the command is install with no --pack', async () => {
+  const r = release(); const h = home();
+  const io = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm()});
+  assert.strictEqual(await run(r, io), 0, io.err);
+  const pins = {...r.allow.pins}; delete pins['@countinghouse/ch-local'];
+  const io2 = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm()});
+  assert.strictEqual(await install({from: r.from}, io2, {...ours(r), pins}), 1);
+  assert.match(io2.err, new RegExp(`^ch-local: nothing was installed\\. A released ch-local installs only from the npm registry, checking each package against its pin and its provenance: run \`${selfCmd(h, 'install')}\`(?: \\(with COUNTINGHOUSE_HOME set to "[^"]+"\\))? without --from\\. \\(--from is only for a prepared development release, with --unreleased-pins under CH_LOCAL_DEV=1\\.\\)$`, 'm'));
+});
+
+// (and the development route stays: the same tarballs with their own pins, under CH_LOCAL_DEV=1)
+test('a released ch-local given --from with --unreleased-pins under CH_LOCAL_DEV=1 still installs the prepared development release', async () => {
+  const r = release(); const h = home();
+  const pins = {...r.allow.pins}; delete pins['@countinghouse/ch-local'];
+  const io = fakeIo({env: {COUNTINGHOUSE_HOME: h, CH_LOCAL_DEV: '1'}, exec: npm()});
+  const f = pinsFile(r, {pins: r.pins, runtimeLockfile: r.lockfile});
+  assert.strictEqual(await install({pack: 'ci-failure-triage', from: r.from, unreleasedPins: f}, io, {...r.allow, pins}), 0, io.err);
+});
+
 
 // --unreleased-pins (reviewer, 2026-11-12): development only.
 // (with the descriptions the step writes for what it pins, unless the body
@@ -1395,6 +1607,18 @@ test('install with no --pack: nothing installed is refused with the --pack line'
   assert.deepStrictEqual(fs.readdirSync(h), [], 'nothing written');
 });
 
+test('install with no --pack and nothing installed: a released ch-local names no --from; one a folder can install adds it', async () => {
+  const r = release(); const h = home();
+  const pins = {...r.allow.pins}; delete pins['@countinghouse/ch-local'];
+  const io = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm()});
+  assert.strictEqual(await install({from: r.from}, io, {...r.allow, pins}), 2);
+  assert.match(io.err, /nothing is installed here, so there is nothing to reinstall: run `[^`]*install --pack <name>`/);
+  assert.doesNotMatch(io.err, /--from/);
+  const io2 = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm()});
+  assert.strictEqual(await install({from: r.from}, io2, r.allow), 2);
+  assert.match(io2.err, /\(with --from <directory of tarballs> for tarballs on disk\)/);
+});
+
 test('install with no --pack reinstalls what the record lists, at this release\'s pins, and adds no pack', async () => {
   const r = release(); const h = home();
   const io = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm()});
@@ -1424,7 +1648,37 @@ test('install with no --pack on an unreleased home: refused with the full --from
   assert.match(io2.err, new RegExp(`this is an unreleased install \\(development only\\): reinstall it with \`${cmd(h, 'install --pack ci-failure-triage --from <release directory> --unreleased-pins <pins file>')}\`; nothing was installed`));
 });
 
-test('install with no --pack and no network: one line naming install --from, and why', async () => {
+// (on a release the same home is told the npm line, as upgrade tells it: a folder can't install a release)
+test('install with no --pack on an unreleased home, run by a released ch-local: the npm line, no --from', async () => {
+  const r = release(); const h = home();
+  const allow = {...r.allow, pins: {}, runtime: {...r.allow.runtime, lockfile: null}};
+  const io = fakeIo({env: {COUNTINGHOUSE_HOME: h, CH_LOCAL_DEV: '1'}, exec: npm()});
+  const f = pinsFile(r, {pins: r.pins, runtimeLockfile: r.lockfile});
+  assert.strictEqual(await install({pack: 'ci-failure-triage', from: r.from, unreleasedPins: f}, io, allow), 0, io.err);
+  const pins = {...r.allow.pins}; delete pins['@countinghouse/ch-local'];
+  const released = {...r.allow, pins};
+  assert.ok(require('../lib/pins').npmOnlyRelease(released), 'a release\'s shape');
+  const io2 = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm()});
+  assert.strictEqual(await install({}, io2, released), 2);
+  assert.match(io2.err, new RegExp(`^ch-local: this home was made by an unreleased build \\(development only\\): reinstall it with \`${latestCmd(h, 'install --pack ci-failure-triage')}\`(?: \\(with COUNTINGHOUSE_HOME set to "[^"]+"\\))?; nothing was installed$`, 'm'));
+  assert.doesNotMatch(io2.err, /--from|--unreleased-pins/);
+  assert.deepStrictEqual([...io2.execs, ...io2.fetches], [], 'nothing run or fetched');
+});
+
+// (a release with no identity to install from npm with names no --from either: --from would be refused)
+test('no --from on a released ch-local with no release identity: said, with no --from offered', async () => {
+  const r = release(); const h = home();
+  const pins = {...r.allow.pins}; delete pins['@countinghouse/ch-local'];
+  const released = {...r.allow, pins, release: {version: '1.0.0'}, self: null};
+  assert.ok(require('../lib/pins').npmOnlyRelease(released), 'a release\'s shape');
+  const io = fakeIo({env: {COUNTINGHOUSE_HOME: h}});
+  assert.strictEqual(await install({pack: 'ci-failure-triage'}, io, released), 1);
+  assert.match(io.err, /^ch-local: this copy of ch-local carries no release identity \(every published release carries one\), so it can't install from npm; nothing was installed\. Reinstall ch-local from npm\.$/m);
+  assert.doesNotMatch(io.err, /--from/);
+  assert.deepStrictEqual([...io.execs, ...io.fetches], []);
+});
+
+test('install with no --pack and no network: one line, to try again once the registry can be reached (no --from)', async () => {
   const r = release(); const h = home();
   const io = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm()});
   assert.strictEqual(await run(r, io), 0, io.err);
@@ -1439,7 +1693,9 @@ test('install with no --pack and no network: one line naming install --from, and
     assert.strictEqual(await install({}, io2, {...ours(r), self: ALLOWLIST.self}), 1);
     const lines = io2.err.trim().split('\n').filter((l) => /npm registry|--from/.test(l));
     assert.strictEqual(lines.length, 1, io2.err);
-    assert.match(lines[0], new RegExp(`could not fetch this release from the npm registry \\(the packument of countinghouse could not be fetched \\(ENOTFOUND\\)\\); with no network, run \`${cmd(h, 'install --from <release directory>')}\`(?: \\(with COUNTINGHOUSE_HOME set to "[^"]+"\\))? with this release's tarballs \\(its packs', its runtime's and this machine's shim's\\); nothing was installed`));
+    // (no folder route: a released ch-local installs only from npm, which checks its own package by provenance)
+    assert.match(lines[0], new RegExp(`could not fetch this release from the npm registry \\(the packument of countinghouse could not be fetched \\(ENOTFOUND\\)\\); nothing was installed\\. Run \`${cmd(h, 'install')}\`(?: \\(with COUNTINGHOUSE_HOME set to "[^"]+"\\))? again once the registry can be reached\\.`));
+    assert.doesNotMatch(io2.err, /--from/, 'no --from route offered');
   } finally {
     nr.fetchRelease = real;
   }
@@ -1650,18 +1906,18 @@ test('Windows: install makes a new home private, and refuses an existing one ano
   const made = [];
   const h = path.join(home(), 'new-home');
   const ME0 = 'S-1-5-21-1-2-3-1001';
-  const PRIVATE0 = {user: ME0, owner: ME0, otherAces: false, rules: [{sid: ME0, rights: 2032127, type: 'Allow', inheritOnly: false}]};
+  const PRIVATE0 = {user: ME0, owner: ME0, otherAces: false, reader: 'directory', rules: [{sid: ME0, rights: 2032127, type: 'Allow', inheritOnly: false}]};
   assert.strictEqual(ensureHome(h, 'win32', {makePrivateDirs: (dirs, read) => { made.push([dirs, read]); return [PRIVATE0]; }}), true);
   // (read is never empty: makePrivateDirs refuses an empty list)
   assert.deepStrictEqual(made, [[[h], [h]]], 'made private as it is made, its ACL read back');
   const ME = 'S-1-5-21-1-2-3-1001';
-  const OPEN = {user: ME, owner: ME, otherAces: false, rules: [{sid: 'S-1-1-0', rights: 1245631, type: 'Allow', inheritOnly: false}]};
-  const PRIVATE = {user: ME, owner: ME, otherAces: false, rules: [{sid: ME, rights: 2032127, type: 'Allow', inheritOnly: false}]};
+  const OPEN = {user: ME, owner: ME, otherAces: false, reader: 'directory', rules: [{sid: 'S-1-1-0', rights: 1245631, type: 'Allow', inheritOnly: false}]};
+  const PRIVATE = {user: ME, owner: ME, otherAces: false, reader: 'directory', rules: [{sid: ME, rights: 2032127, type: 'Allow', inheritOnly: false}]};
   // (a lookup that names none: on a Windows runner Windows' own would name S-1-1-0, in the runner's language)
   const unnamed = () => ({names: {}, machine: null, localAppData: null});
   assert.strictEqual(unsafeHomeLine(h, 'win32', {fileAcl: () => PRIVATE}), null);
   assert.strictEqual(unsafeHomeLine(h, 'win32', {fileAcl: () => OPEN, principalNames: unnamed}), 'this home can be changed by S-1-1-0, so another account could change what runs from it; it may already have been changed: move it aside and install again');
-  const READABLE = {user: ME, owner: ME, otherAces: false, rules: [{sid: 'S-1-1-0', rights: 1179817, type: 'Allow', inheritOnly: false}]};
+  const READABLE = {user: ME, owner: ME, otherAces: false, reader: 'directory', rules: [{sid: 'S-1-1-0', rights: 1179817, type: 'Allow', inheritOnly: false}]};
   assert.match(String(unsafeHomeLine(h, 'win32', {fileAcl: () => READABLE, principalNames: unnamed})), /^this home is readable by S-1-1-0, so another account could read what is stored in it, its credentials included; make it a folder only you can read, in Windows PowerShell \(powershell\.exe\): icacls '/);
 });
 
@@ -1739,7 +1995,7 @@ test('install writes its launcher 0600, even over an older 0664 one (high L6)', 
 test('Windows: a new home whose DACL is not private after makePrivateDirs is refused (high L5)', () => {
   const {ensureHome} = require('../lib/home');
   const ME = 'S-1-5-21-1-2-3-1001';
-  const OPEN = {user: ME, owner: ME, otherAces: false, rules: [{sid: 'S-1-1-0', rights: 1245631, type: 'Allow', inheritOnly: false}]};
+  const OPEN = {user: ME, owner: ME, otherAces: false, reader: 'directory', rules: [{sid: 'S-1-1-0', rights: 1245631, type: 'Allow', inheritOnly: false}]};
   assert.throws(() => ensureHome(path.join(home(), 'h2'), 'win32', {makePrivateDirs: () => [OPEN]}), /could not be made private: it is accessible by S-1-1-0/);
 });
 
@@ -1748,7 +2004,7 @@ test('Windows: a new home whose DACL is not private after makePrivateDirs is ref
 test('a first install under a folder another user could write in is refused, and makes nothing', {skip: process.platform === 'win32' && 'POSIX modes'}, async () => {
   const r = release();
   const os = require('node:os');
-  const parent = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-first-above-')));
+  const parent = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-first-above-')));
   fs.chmodSync(parent, 0o777);
   try {
     const h = path.join(parent, 'new-home');
@@ -1766,7 +2022,7 @@ test('a first install under a folder another user could write in is refused, and
 test('Windows: a new home that is not empty once its DACL is set is refused (F4)', () => {
   const {ensureHome} = require('../lib/home');
   const ME = 'S-1-5-21-1-2-3-1001';
-  const PRIVATE = {user: ME, owner: ME, otherAces: false, rules: [{sid: ME, rights: 2032127, type: 'Allow', inheritOnly: false}]};
+  const PRIVATE = {user: ME, owner: ME, otherAces: false, reader: 'directory', rules: [{sid: ME, rights: 2032127, type: 'Allow', inheritOnly: false}]};
   const h = path.join(home(), 'planted');
   assert.throws(() => ensureHome(h, 'win32', {makePrivateDirs: ([d]) => { fs.writeFileSync(path.join(d, 'planted.js'), 'x'); return [PRIVATE]; }}), /is not empty/);
 });
@@ -1789,8 +2045,8 @@ test('install replaces a launcher that is a link, never writing through it (F8)'
 test('fixHint on a folder grants inheritable full control, so its own files stay reachable (F13)', () => {
   const {fixHint} = require('../lib/win-acl');
   const acl = {user: 'S-1-5-21-1-2-3-1001', owner: 'S-1-5-21-1-2-3-1001', rules: [{sid: 'S-1-1-0'}]};
-  assert.match(fixHint('C:\\h', acl, {directory: true}), /'\*S-1-5-21-1-2-3-1001:\(OI\)\(CI\)F' '\*S-1-5-18:\(OI\)\(CI\)F'/);
-  assert.match(fixHint('C:\\h\\f', acl), /'\*S-1-5-21-1-2-3-1001:F' '\*S-1-5-18:F'/);
+  assert.match(fixHint('C:\\h', {...acl, reader: 'directory'}, {directory: true}), /'\*S-1-5-21-1-2-3-1001:\(OI\)\(CI\)F' '\*S-1-5-18:\(OI\)\(CI\)F'/);
+  assert.match(fixHint('C:\\h\\f', {...acl, reader: 'file'}), /'\*S-1-5-21-1-2-3-1001:F' '\*S-1-5-18:F'/);
 });
 
 test('only lib/ceiling.js says "the operator\'s ceiling file": an open home is said as the home\'s (F7)', () => {

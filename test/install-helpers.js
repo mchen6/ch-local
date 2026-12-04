@@ -12,8 +12,8 @@ const {tarballName} = require('../lib/install');
 const integrityOf = (bytes) => 'sha512-' + crypto.createHash('sha512').update(bytes).digest('base64');
 const RUNTIME = [['@countinghouse/ch-local', '0.2.0'], ['countinghouse', '8.0.0']];
 // (as ch-access-github 0.2.0 declares it: the short form, its own
-// GITHUB_TOKEN)
-const GITHUB_REMOTE = {name: 'github', url: 'https://api.githubcopilot.com/mcp/', credential: 'GITHUB_TOKEN'};
+// GITHUB_TOKEN; and the tools its key is given for, which every remote names)
+const GITHUB_REMOTE = {name: 'github', url: 'https://api.githubcopilot.com/mcp/', credential: 'GITHUB_TOKEN', tools: ['actions_list', 'get_job_logs', 'list_commits']};
 // name -> [version, countinghouse block, extra manifest fields]
 const PACKAGES = {
   '@countinghouse/ch-pack-ci-failure-triage': ['0.1.0', {role: 'scenario', calls: ['ch-access-github/githubService.listRuns', 'ch-step-redact/redactService.redact']}],

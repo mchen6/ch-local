@@ -15,7 +15,7 @@ const {installedPacks} = require('../lib/packs');
 const {ALLOWED_ORIGINS} = require('../lib/allowlist');
 
 const GITHUB = {name: 'github', transport: 'streamable-http', url: 'https://api.githubcopilot.com/mcp/',
-  credential: {env: 'COUNTINGHOUSE_GITHUB_TOKEN', fallbackEnv: 'GITHUB_TOKEN', header: 'Authorization', scheme: 'Bearer'}};
+  credential: {env: 'COUNTINGHOUSE_GITHUB_TOKEN', fallbackEnv: 'GITHUB_TOKEN', header: 'Authorization', scheme: 'Bearer'}, tools: ['actions_list', 'get_job_logs', 'list_commits']};
 
 // each package in a directory of its own, as the store holds it -> {name: dir}
 function app(packages) {
