@@ -1419,7 +1419,9 @@ mod tests {
         let t = home();
         let out = t.home.root().join("daemon-saw");
         let script = t.home.root().join("fake-ch-local.sh");
-        fs::write(&script, format!("{{ echo \"args:$*\"; echo \"cwd:$(pwd -P)\"; echo \"pid:$$ pgid:$(ps -o pgid= -p $$ | tr -d ' ')\"; /usr/bin/env; }} > '{}'\n", out.display())).unwrap();
+        // (written aside, then moved into place: the redirect creates the file empty and env writes it a line at a
+        // time, so a read could miss a name written after PATH)
+        fs::write(&script, format!("{{ echo \"args:$*\"; echo \"cwd:$(pwd -P)\"; echo \"pid:$$ pgid:$(ps -o pgid= -p $$ | tr -d ' ')\"; /usr/bin/env; }} > '{0}.part' && mv '{0}.part' '{0}'\n", out.display())).unwrap();
         let shim = serde_json::json!({"node": "/bin/sh", "chLocal": script, "env": {"PATH": "/usr/bin:/bin", "HOME": t.home.root()}});
         private(&t.home.shim_json(), shim.to_string().as_bytes());
         // no daemon.json: the attach starts the daemon, then gives up (the
@@ -1429,12 +1431,14 @@ mod tests {
             Err(AttachError::GaveUp(_))
         ));
         for _ in 0..50 {
-            if out.exists() && fs::read_to_string(&out).unwrap().contains("PATH=") {
+            if out.exists() {
                 break;
             }
             thread::sleep(Duration::from_millis(50));
         }
-        let saw = fs::read_to_string(&out).unwrap();
+        let saw = fs::read_to_string(&out).unwrap_or_else(|e| {
+            panic!("{}: {e} (its .part there: {})", out.display(), out.with_extension("part").exists())
+        });
         assert!(saw.contains(&format!("args:daemon --home {}\n", t.home.root().display())), "{saw}");
         assert!(saw.contains(&format!("cwd:{}\n", fs::canonicalize(t.home.root()).unwrap().display())), "{saw}");
         let ids: Vec<&str> = saw.lines().find(|l| l.starts_with("pid:")).unwrap().split(' ').collect();
