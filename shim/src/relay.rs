@@ -4289,10 +4289,11 @@ printf '{{"status":"ok","conditions":"no","repo":"run-%s","token":null}}\n' "$((
 
     /// A `settled` the reader had already queued when the settle deadline left the connection: the deadline came first, so
     /// the connection is gone and the late `settled` must not open it. The records' replay and the held lines are never
-    /// written to the shut connection, the reader's own late Lost crash-answers nothing, and the held lines stay held for the
-    /// next connection. Driven event by event, so the order is the test's, not a race's.
-    #[test]
-    fn a_settled_queued_behind_the_settle_deadline_leaves_the_held_lines_held() {
+    /// written to the shut connection, the reader's own late Lost crash-answers nothing, the held lines stay held for the
+    /// next connection, and the late `settled` doesn't reset the count of connections left at the deadline. Driven event by
+    /// event, so the order is the test's, not a race's. Both with records held (their replay's answer would hold the lines
+    /// anyway) and with none (a first connection: the held lines would go at once, `initialize` among them).
+    fn settled_behind_the_deadline(with_records: bool) {
         let (home, sock) = home();
         // (the reattach the loss starts finds a listener, never starting a daemon; it is never answered)
         let _listener = UnixListener::bind(&sock).unwrap();
@@ -4312,21 +4313,42 @@ printf '{{"status":"ok","conditions":"no","repo":"run-%s","token":null}}\n' "$((
         relay.writer = Some(Box::new(ours));
         relay.generation = 1;
         relay.state = State::Unsettled;
-        assert!(relay.records.record(serde_json::value::RawValue::from_string(r#"{"setting":"x"}"#.into()).unwrap()));
-        assert!(relay.held.hold(br#"{"jsonrpc":"2.0","id":7,"method":"tools/list"}"#.to_vec(), 1 << 20).is_ok());
+        if with_records {
+            assert!(
+                relay.records.record(serde_json::value::RawValue::from_string(r#"{"setting":"x"}"#.into()).unwrap())
+            );
+        }
+        assert!(
+            relay.held.hold(br#"{"jsonrpc":"2.0","id":7,"method":"initialize","params":{}}"#.to_vec(), 1 << 20).is_ok()
+        );
         assert!(relay.on(Ev::SettleDeadline { generation: 1 }).is_none());
         let raw = br#"{"op":"settled"}"#.to_vec();
         let Ok(Value::Object(op)) = serde_json::from_slice::<Value>(&raw) else { panic!("a settled frame") };
         assert!(relay.on(Ev::Reader { generation: 1, event: reader::Event::Control(op, raw) }).is_none());
         assert!(relay.on(Ev::Reader { generation: 1, event: reader::Event::Lost("ended".into()) }).is_none());
-        assert_eq!(relay.state, State::Attaching, "left at the deadline, attaching again");
-        assert!(relay.writer.is_none(), "the connection is let go at the deadline");
-        assert!(!relay.held.is_empty(), "the held line stays held for the next connection");
-        assert!(relay.nothing_in_flight(), "nothing was sent on the shut connection");
+        let case = if with_records { "records held" } else { "no records" };
+        assert_eq!(relay.state, State::Attaching, "{case}: left at the deadline, attaching again");
+        assert!(relay.writer.is_none(), "{case}: the connection is let go at the deadline");
+        assert!(!relay.held.is_empty(), "{case}: the held line stays held for the next connection");
+        assert!(relay.nothing_in_flight(), "{case}: nothing was sent on the shut connection");
+        assert_eq!(
+            relay.settle_losses, 1,
+            "{case}: the late settled doesn't reset the count of connections left at the deadline"
+        );
         let mut sent = Vec::new();
         let _ = theirs.read_to_end(&mut sent);
-        assert!(sent.is_empty(), "no replay frame and no held line reached the shut connection");
-        assert!(sink.lines().is_empty(), "nothing answered to the client as crashed");
+        assert!(sent.is_empty(), "{case}: no replay frame and no held line reached the shut connection");
+        assert!(sink.lines().is_empty(), "{case}: nothing answered to the client as crashed");
+    }
+
+    #[test]
+    fn a_settled_queued_behind_the_settle_deadline_leaves_the_held_lines_held() {
+        settled_behind_the_deadline(true);
+    }
+
+    #[test]
+    fn a_settled_queued_behind_the_settle_deadline_on_a_first_connection_leaves_initialize_held() {
+        settled_behind_the_deadline(false);
     }
 
     #[test]
