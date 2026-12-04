@@ -772,3 +772,16 @@ test('earlier generations\' traces don\'t count toward MAX_UNKEPT: a runtime tel
   assert.deepStrictEqual(t.restore(KEEPS).sessions.map((r) => r.session), [ID(6)]);
   assert.strictEqual(t.told({type: 'session-resume', session: ID(5), hash: HASH}), false, 'its own trace stays');
 });
+
+test('told(decline, {gen}): a replaced runtime\'s decline carries its own, earlier generation; one not earlier is the current one\'s', () => {
+  const t = createSessionTable({warn: () => {}});
+  const at = Date.now();
+  const one = t.nextGeneration();
+  const two = t.nextGeneration();
+  assert.deepStrictEqual([one, two], [1, 2], 'nextGeneration() answers the generation it starts');
+  t.told({type: 'decline', kind: 'zKindLater', at}, {gen: one});
+  t.told({type: 'decline', kind: 'pack', at}, {gen: two + 5});
+  t.told({type: 'decline', kind: 'enabled', at});
+  t.refused('CONTROL_BAD_RESTORE');
+  assert.deepStrictEqual(t.restore(KEEPS).declines, [{kind: 'pack', at}, {kind: 'enabled', at}]);
+});
