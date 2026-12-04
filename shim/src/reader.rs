@@ -11,7 +11,10 @@
 //!   whose notices it writes (R-cold-prompts); counted in `streaming` while
 //!   it is read, and nothing written once the session is closed.
 //! - C: an object with a string `op`, handed to the relay.
-//! - anything else, a malformed M or C, or the connection ending: Lost.
+//! - a C frame that can't be read whole (over its cap, cut short, not an
+//!   object with a string op): ControlUnread, which may have been a record or
+//!   a replace, so the relay marks what it holds lost.
+//! - anything else, a malformed M, or the connection ending: Lost.
 
 use std::collections::HashSet;
 use std::io::{self, Read};
@@ -36,6 +39,10 @@ pub enum Event {
     Control(Map<String, Value>, Vec<u8>),
     /// The connection is over: why.
     Lost(String),
+    /// The connection is over at a control frame that couldn't be read
+    /// whole -- over its cap, cut short, not an object with a string op --
+    /// which may have been a record or a replace: why.
+    ControlUnread(String),
     /// stdout failed: the client is gone, and the shim ends.
     StdoutGone(String),
 }
@@ -73,6 +80,7 @@ fn tell_declared(body: &[u8], shared: &Shared) -> Result<(), Ended> {
 /// Why the reader stopped.
 enum Ended {
     Lost(String),
+    ControlUnread(String),
     Stdout(String),
 }
 
@@ -106,6 +114,7 @@ pub fn run<R: Read>(mut conn: R, from_runtime: Caps, shared: Shared, tx: SyncSen
                 }
             }
             Err(Ended::Lost(why)) => break Event::Lost(why),
+            Err(Ended::ControlUnread(why)) => break Event::ControlUnread(why),
             Err(Ended::Stdout(why)) => break Event::StdoutGone(why),
         }
     };
@@ -113,7 +122,10 @@ pub fn run<R: Read>(mut conn: R, from_runtime: Caps, shared: Shared, tx: SyncSen
 }
 
 fn one<R: Read>(conn: &mut R, caps: Caps, shared: &Shared) -> Result<Event, Ended> {
-    let (kind, len) = frame::read_head(conn, caps).map_err(|e| Ended::Lost(e.to_string()))?;
+    let (kind, len) = frame::read_head(conn, caps).map_err(|e| match e {
+        frame::FrameError::OverCap { kind: Kind::Control, .. } => Ended::ControlUnread(e.to_string()),
+        e => Ended::Lost(e.to_string()),
+    })?;
     match kind {
         Kind::Message => {
             let (seq, rest) = message::read_header(conn, len).map_err(|e| match e {
@@ -192,10 +204,10 @@ fn one<R: Read>(conn: &mut R, caps: Caps, shared: &Shared) -> Result<Event, Ende
         }
         Kind::Control => {
             let mut payload = vec![0u8; len as usize];
-            conn.read_exact(&mut payload).map_err(|e| Ended::Lost(e.to_string()))?;
+            conn.read_exact(&mut payload).map_err(|e| Ended::ControlUnread(e.to_string()))?;
             match serde_json::from_slice::<Value>(&payload) {
                 Ok(Value::Object(o)) if o.get("op").is_some_and(Value::is_string) => Ok(Event::Control(o, payload)),
-                _ => Err(Ended::Lost("a malformed control frame".into())),
+                _ => Err(Ended::ControlUnread("a malformed control frame".into())),
             }
         }
         other => Err(Ended::Lost(format!("the runtime sent a {other:?} frame after WELCOME"))),
@@ -355,7 +367,7 @@ mod tests {
         .concat();
         let (events, _, _) = read_all(frames, InFlight::default(), &[]);
         assert!(matches!(&events[0], Event::Control(o, _) if o["op"] == "drain"));
-        assert!(matches!(&events[1], Event::Lost(w) if w.contains("malformed control")));
+        assert!(matches!(&events[1], Event::ControlUnread(w) if w.contains("malformed control")));
     }
 
     #[test]
