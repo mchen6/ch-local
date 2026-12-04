@@ -6,7 +6,7 @@ require('./tmp-dirs');
 // the runtime's check (lib/session-transport/restore.js) accepts.
 const test = require('node:test');
 const assert = require('node:assert');
-const {createSessionTable, MAX_ROWS, MAX_DECLINES, DECLINE_KEEP_MS, EMPTY_STATE, KEEPS} = require('../lib/session-table');
+const {createSessionTable, MAX_ROWS, MAX_DECLINES, DECLINE_KEEP_MS, EMPTY_STATE, KEEPS, MAX_UNKEPT} = require('../lib/session-table');
 
 const ID = (n) => n.toString(16).padStart(32, '0');
 const HASH = 'f'.repeat(64);
@@ -433,4 +433,91 @@ test('a marked row with no resume hash is freed by a restore to a runtime that c
   assert.strictEqual(t.size(), 1, 'reads unknown: kept');
   t.restore([]);
   assert.strictEqual(t.size(), 0, 'a known non-reader: freed');
+});
+
+// A state the table never kept (the table full, or a state it refuses) leaves
+// a trace: that session's later resume hash makes no row, so a restart never
+// restores it at the empty state, looser than it was (its runtime told the
+// state once, and tells it again only when it changes). The trace goes with
+// the session's end, and with a restore: the new runtime never had that
+// session, so what it tells of it is whole.
+const BIG = {name: 'maxOutputBytes', value: 512 * 1024 * 1024, loosening: false, over: null, version: null};
+
+test('a marked state not kept because the table is full: a later resume hash makes no row, and a restart never restores it unmarked', () => {
+  const t = createSessionTable({warn: () => {}});
+  for (let i = 1; i <= MAX_ROWS; i++) t.told({type: 'session-resume', session: ID(i), hash: HASH});
+  const s = ID(MAX_ROWS + 1);
+  assert.strictEqual(t.told({type: 'session-state', session: s, state: MARKED}), false, 'full: not kept');
+  t.told({type: 'session-gone', session: ID(1)});
+  assert.strictEqual(t.told({type: 'session-resume', session: s, hash: HASH2}), false, 'its resume hash makes no row');
+  assert.strictEqual(t.told({type: 'session-state', session: s, state: EMPTY_STATE}), false, 'nor a later state');
+  const r = t.restore(KEEPS);
+  assert.strictEqual(r.sessions.some((x) => x.session === s), false);
+  assert.strictEqual(r.sessions.length, MAX_ROWS - 1);
+});
+
+test('a marked state the table refuses (outside its bounds) on an unmarked row: the row goes, and a later resume hash makes none', () => {
+  const t = createSessionTable({warn: () => {}});
+  t.told({type: 'session-resume', session: ID(1), hash: HASH});
+  t.told({type: 'session-state', session: ID(1), state: STATE});
+  const out = {overrides: [BIG], locks: [], formsLeft: 3, tighteningsLost: true};
+  assert.strictEqual(t.told({type: 'session-state', session: ID(1), state: out}), false);
+  assert.strictEqual(t.told({type: 'session-resume', session: ID(1), hash: HASH2}), false);
+  assert.deepStrictEqual(t.restore(KEEPS).sessions, []);
+  assert.strictEqual(t.size(), 0);
+});
+
+test('an unmarked state the table refuses: a later resume hash makes no row either (its tightenings were in it)', () => {
+  const t = createSessionTable({warn: () => {}});
+  assert.strictEqual(t.told({type: 'session-state', session: ID(1), state: {overrides: [BIG], locks: ['pack'], formsLeft: 3}}), false);
+  assert.strictEqual(t.told({type: 'session-resume', session: ID(1), hash: HASH}), false);
+  assert.deepStrictEqual(t.restore(KEEPS).sessions, []);
+});
+
+test('a state not kept is forgotten at the session\'s end, and at a restore (a new runtime tells it whole)', () => {
+  const t = createSessionTable({warn: () => {}});
+  const bad = {overrides: 'x', locks: [], formsLeft: 3};
+  t.told({type: 'session-state', session: ID(1), state: bad});
+  t.told({type: 'session-gone', session: ID(1)});
+  assert.strictEqual(t.told({type: 'session-resume', session: ID(1), hash: HASH}), true, 'gone: forgotten');
+  t.told({type: 'session-state', session: ID(2), state: bad});
+  t.restore(KEEPS);
+  assert.strictEqual(t.told({type: 'session-resume', session: ID(2), hash: HASH}), true, 'restored to a new runtime: forgotten');
+  assert.deepStrictEqual(t.restore(KEEPS).sessions.map((x) => x.session), [ID(1), ID(2)]);
+});
+
+test('past MAX_UNKEPT states not kept, the next restore hands no session and the table starts over; declines are kept', () => {
+  const warned = [];
+  const t = createSessionTable({warn: (w) => warned.push(w)});
+  t.told({type: 'decline', kind: 'pack', at: Date.now()});
+  for (let i = 1; i <= 3; i++) t.told({type: 'session-resume', session: ID(i), hash: HASH});
+  const bad = {overrides: 'x', locks: [], formsLeft: 3};
+  for (let i = 0; i <= MAX_UNKEPT; i++) t.told({type: 'session-state', session: ID(1000 + i), state: bad});
+  const r = t.restore(KEEPS);
+  assert.deepStrictEqual(r.sessions, [], 'one it forgot could be among them: none is handed');
+  assert.deepStrictEqual(r.tells, KEEPS, 'the runtime still learns the table keeps the mark');
+  assert.strictEqual(r.declines.length, 1);
+  assert.strictEqual(t.size(), 0, 'rows a runtime is never handed are never told gone: they go');
+  assert.ok(warned.some((w) => /no session/.test(w)), warned.join(' | '));
+  // and the table is as new after it
+  t.told({type: 'session-resume', session: ID(1000), hash: HASH});
+  assert.deepStrictEqual(t.restore(KEEPS).sessions.map((x) => x.session), [ID(1000)]);
+});
+
+test('MAX_UNKEPT states not kept, and no more: the restore is as usual', () => {
+  const t = createSessionTable({warn: () => {}});
+  t.told({type: 'session-resume', session: ID(1), hash: HASH});
+  const bad = {overrides: 'x', locks: [], formsLeft: 3};
+  for (let i = 0; i < MAX_UNKEPT; i++) t.told({type: 'session-state', session: ID(1000 + i), state: bad});
+  assert.deepStrictEqual(t.restore(KEEPS).sessions.map((x) => x.session), [ID(1)]);
+});
+
+test('a session not kept, then told gone: a new session after it, sharing nothing, is kept and restored as usual', () => {
+  const t = createSessionTable({warn: () => {}});
+  t.told({type: 'session-state', session: ID(1), state: {overrides: 'x', locks: [], formsLeft: 3}});
+  assert.strictEqual(t.told({type: 'session-resume', session: ID(1), hash: HASH}), false, 'not kept: no row');
+  t.told({type: 'session-gone', session: ID(1)});
+  assert.strictEqual(t.told({type: 'session-resume', session: ID(2), hash: HASH2}), true);
+  assert.strictEqual(t.told({type: 'session-state', session: ID(2), state: STATE}), true);
+  assert.deepStrictEqual(t.restore(KEEPS).sessions, [{session: ID(2), resume: HASH2, state: STATE}]);
 });
