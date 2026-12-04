@@ -15,6 +15,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const {daemon, encodeHandoff} = require('../lib/daemon');
+const {KEEPS} = require('../lib/session-table');
 const {requestUpgrade, requestRestart} = require('../lib/daemon-requests');
 const {ADOPT_MS, fakeRuntime, daemonIo, tmpHome, runDirOf, stopLeftDaemons} = require('./daemon-fakes');
 // a test that fails before it stops its daemon leaves none running
@@ -32,7 +33,12 @@ function scripted(home) {
     const rt = await fakeRuntime(runDirOf(home), opts.socket);
     let end = null;
     const exited = new Promise((res) => { end = res; });
-    const call = {opts, restore: opts.restore(), requests: [], ended: false};
+    // (r.lateRestore: the nth runtime (from 1) asks for the table only when its test says, call.askRestore(), as
+    // start.js builds it once the control channel is ready)
+    // (one nth, or a list of them; askRestore(reads): the row keys it names, as its ready would)
+    const late = [].concat(r.lateRestore).includes(r.calls.length + 1);
+    const call = {opts, restore: late ? null : opts.restore(), requests: [], ended: false};
+    call.askRestore = (reads) => { call.restore = opts.restore(reads); return call.restore; };
     call.exit = async(code) => { if (call.ended) return; call.ended = true; await rt.close(); if (typeof r.onEnd === 'function') r.onEnd(call); end(code); };
     call.tell = (m) => opts.onTold(m);
     // (r.hangDrain: this runtime never answers a drain request; r.drainReply:
@@ -45,7 +51,9 @@ function scripted(home) {
       if (msg.type === 'drain' && r.drainHold != null) return r.drainHold.then(() => ({ok: true}));
       return Promise.resolve({ok: true});
     });
-    opts.signal.addEventListener('abort', () => { call.exit(143); });
+    // (r.ignoresStop: the nth runtime (from 1) outlives its stop, ended only by its test)
+    const nth = r.calls.length + 1;
+    opts.signal.addEventListener('abort', () => { if (r.ignoresStop !== nth) call.exit(143); });
     r.calls.push(call);
     // r.delay: this runtime is slow to listen (ms)
     const delay = typeof r.delay === 'function' ? r.delay(r.calls.length) : 0;
@@ -1966,6 +1974,267 @@ test('the handoff carries every key the table keeps: a refused session\'s marked
     const body = JSON.parse(spawned.handoff.subarray(4, 4 + n).toString('utf8'));
     assert.deepStrictEqual(body.sessions, [{session: ID(7), resume: HASH, state: marked}]);
   } finally {
+    fs.rmSync(home, {recursive: true, force: true});
+  }
+});
+
+// A runtime the daemon has replaced is no longer its runtime: one that
+// outlived its stop (the bound ran out) may still tell, and still ask for
+// the table, and neither reaches it. A runtime started while the one before
+// is still running is handed no session (declines kept): that one may still
+// change what its sessions hold, past what the table was told. So is the
+// next daemon, on a handoff.
+const decoded = (buf) => JSON.parse(buf.subarray(4, 4 + buf.readUInt32BE(0)).toString('utf8'));
+
+test('a runtime replaced while still running (its stop ran out): its later session tells never reach the table; its declines do', async() => {
+  const {home, io} = setup();
+  io.daemonStopMs = 200;
+  const s = scripted(home);
+  s.ignoresStop = 1;
+  try {
+    const done = daemon({home}, io, {run: s.run});
+    const one = await s.nth(0);
+    await adopted(home);
+    await requestRestart(home);
+    const two = await s.nth(1);
+    assert.strictEqual(one.ended, false, 'the first outlived its stop');
+    one.tell({type: 'session-resume', session: ID(9), hash: HASH});
+    one.tell({type: 'session-state', session: ID(2), state: {overrides: [], locks: [], formsLeft: 3}});
+    one.tell({type: 'session-gone', session: ID(2)});
+    one.tell({type: 'decline', kind: 'pack', at: Date.now()});
+    two.tell({type: 'session-resume', session: ID(2), hash: HASH});
+    await one.exit(137);   // (its stop's SIGKILL, at last: the loop then watches the second)
+    await two.exit(1);   // a crash: the next one is handed the table
+    const three = await s.nth(2);
+    assert.deepStrictEqual(three.restore.sessions.map((r) => r.session), [ID(2)], 'its resume, state and gone never reach the table');
+    assert.deepStrictEqual(three.restore.declines.map((d) => d.kind), ['pack'], 'a decline only adds refusals: kept, from any runtime');
+    io.signal('SIGTERM');
+    assert.strictEqual(await done, 0);
+  } finally {
+    for (const c of s.calls) await c.exit(0);
+    fs.rmSync(home, {recursive: true, force: true});
+  }
+});
+
+// (the table seeded with what a wrong answer would spend: a handoff's row
+// with a pending reset, a marked row, a decline; and a trace of a state not
+// kept. The replaced runtime asks after the current one started, and before it
+// asks: what the current one is handed shows the table untouched)
+const SEEDED = () => encodeHandoff({type: 'restore', declines: [{kind: 'pack', at: Date.now()}], sessions: [
+  {session: ID(3), resume: HASH, state: {overrides: [{name: 'requestTimeout', value: 120000, loosening: true, over: 30000, version: null}], locks: [], formsLeft: 3}},
+  {session: ID(5), resume: HASH, state: {overrides: [], locks: ['pack'], formsLeft: 1, tighteningsLost: true}}]});
+async function replacedAsks(answer) {
+  const {home, io} = setup();
+  const s = scripted(home);
+  s.lateRestore = [1, 2];
+  try {
+    const done = daemon({home, handoff: SEEDED()}, io, {run: s.run});
+    const one = await s.nth(0);
+    await adopted(home);
+    one.tell({type: 'session-state', session: ID(7), state: {overrides: 'x', locks: [], formsLeft: 3}});
+    await requestRestart(home);
+    const two = await s.nth(1);
+    await answer(one.opts.restore(KEEPS.slice()), one.opts.restore([]));
+    two.tell({type: 'session-resume', session: ID(7), hash: HASH});
+    const r = two.askRestore(KEEPS.slice());
+    assert.deepStrictEqual(r.sessions.map((x) => x.session), [ID(3), ID(5)], 'both rows kept; the trace still holds ID(7) back');
+    assert.strictEqual(r.sessions[1].state.tighteningsLost, true);
+    assert.deepStrictEqual(r.reset, [ID(3)], 'the reset still pending');
+    assert.deepStrictEqual(r.declines.map((d) => d.kind), ['pack']);
+    io.signal('SIGTERM');
+    assert.strictEqual(await done, 0);
+  } finally {
+    for (const c of s.calls) await c.exit(0);
+    fs.rmSync(home, {recursive: true, force: true});
+  }
+}
+
+test('a replaced runtime asking for the table late is handed no session, and the table is untouched: its reset, marked row, trace and declines', async() => {
+  await replacedAsks((late) => assert.deepStrictEqual(late.sessions, []));
+});
+
+test('a replaced runtime asking late is answered in the usual shape, with the table\'s declines (an empty list would read looser), tells for one that reads the mark', async() => {
+  await replacedAsks((marks, plain) => {
+    assert.deepStrictEqual(Object.keys(marks).sort(), ['declines', 'reset', 'sessions', 'tells', 'type']);
+    assert.deepStrictEqual([marks.sessions, marks.reset, marks.tells], [[], [], KEEPS]);
+    assert.deepStrictEqual(marks.declines.map((d) => Object.keys(d).sort().join() + ':' + d.kind), ['at,kind:pack']);
+    assert.deepStrictEqual(Object.keys(plain).sort(), ['declines', 'reset', 'sessions', 'type']);
+    assert.deepStrictEqual(plain.declines.map((d) => d.kind), ['pack']);
+  });
+});
+
+test('a restart whose old runtime outlived its stop: the new one is handed no session, declines kept, and it is said', async() => {
+  const {home, io} = setup();
+  io.daemonStopMs = 200;
+  const s = scripted(home);
+  s.ignoresStop = 1;
+  try {
+    const done = daemon({home}, io, {run: s.run});
+    const one = await s.nth(0);
+    await adopted(home);
+    one.tell({type: 'session-resume', session: ID(1), hash: HASH});
+    one.tell({type: 'decline', kind: 'pack', at: Date.now()});
+    await requestRestart(home);
+    const two = await s.nth(1);
+    assert.deepStrictEqual(two.restore.sessions, []);
+    assert.strictEqual(two.restore.declines.length, 1);
+    assert.match(io.err, /a runtime outlived its stop since the session table was last handed on: this runtime is handed no session; each session resumes by its shim's replay/);
+    await one.exit(137);   // (its stop's SIGKILL, at last)
+    io.signal('SIGTERM');
+    assert.strictEqual(await done, 0);
+  } finally {
+    for (const c of s.calls) await c.exit(0);
+    fs.rmSync(home, {recursive: true, force: true});
+  }
+});
+
+test('a handoff whose runtime outlived its stop hands the next daemon no session, declines kept', async() => {
+  const {home, io, self, set} = setup();
+  io.daemonStopMs = 200;
+  const s = scripted(home);
+  s.ignoresStop = 1;
+  try {
+    let spawned = null;
+    io.spawnDaemon = (args, {handoff}) => {
+      // (the handoff is built before this is called: the old runtime ends after it, as start's SIGKILL would end it)
+      spawned = {handoff, aliveThen: s.calls[0].ended === false};
+      setImmediate(() => s.calls[0].exit(137));
+      fs.writeFileSync(daemonJson(home), JSON.stringify({pid: 999999, socket: 'x', runtimeVersion: 'y', daemonVersion: '2.0.0', started: 'z'}), {mode: 0o600});
+      return true;
+    };
+    const done = daemon({home}, io, {run: s.run});
+    const one = await s.nth(0);
+    await adopted(home);
+    one.tell({type: 'session-resume', session: ID(7), hash: HASH});
+    one.tell({type: 'decline', kind: 'pack', at: Date.now()});
+    set(self, '2.0.0');
+    await requestUpgrade(home);
+    assert.strictEqual(await done, 0, io.err);
+    assert.strictEqual(spawned.aliveThen, true, 'it outlived its stop: still running at the handoff');
+    const body = decoded(spawned.handoff);
+    assert.deepStrictEqual(body.sessions, []);
+    assert.strictEqual(body.declines.length, 1);
+    assert.match(io.err, /a runtime outlived its stop since the session table was last handed on: the new daemon is handed no session; each resumes by its shim's replay/);
+  } finally {
+    for (const c of s.calls) await c.exit(0);
+    fs.rmSync(home, {recursive: true, force: true});
+  }
+});
+
+test('a restart whose old runtime outlived its stop, its new one asking for the table only after the old one ended: still handed no session', async() => {
+  const {home, io} = setup();
+  io.daemonStopMs = 200;
+  const s = scripted(home);
+  s.ignoresStop = 1;
+  s.lateRestore = 2;
+  try {
+    const done = daemon({home}, io, {run: s.run});
+    const one = await s.nth(0);
+    await adopted(home);
+    one.tell({type: 'session-resume', session: ID(1), hash: HASH});
+    await requestRestart(home);
+    const two = await s.nth(1);
+    // the old one's tells after it was replaced are dropped; then it ends, and only then does the new one ask
+    one.tell({type: 'session-gone', session: ID(1)});
+    await one.exit(137);
+    await new Promise((r) => setImmediate(r));   // (the daemon has seen it end: its handle's own then has run)
+    const r = two.askRestore();
+    assert.deepStrictEqual(r.sessions, [], 'what the table holds missed the old one\'s last tells: no row is shown complete');
+    assert.match(io.err, /a runtime outlived its stop since the session table was last handed on: this runtime is handed no session; each session resumes by its shim's replay/);
+    io.signal('SIGTERM');
+    assert.strictEqual(await done, 0);
+  } finally {
+    for (const c of s.calls) await c.exit(0);
+    fs.rmSync(home, {recursive: true, force: true});
+  }
+});
+
+test('a start beside a running runtime that dies before asking for the table leaves the mark: the next start is handed no session, and it is said', async() => {
+  const {home, io} = setup();
+  io.daemonStopMs = 200;
+  const s = scripted(home);
+  s.ignoresStop = 1;
+  s.lateRestore = 2;
+  try {
+    const done = daemon({home}, io, {run: s.run});
+    const one = await s.nth(0);
+    await adopted(home);
+    one.tell({type: 'session-resume', session: ID(1), hash: HASH});
+    await requestRestart(home);
+    const two = await s.nth(1);
+    await one.exit(137);
+    await two.exit(1);   // (it never asked)
+    const three = await s.nth(2);
+    assert.deepStrictEqual(three.restore.sessions, [], 'no runtime runs beside it now, but the rows are still the ones the first may have outrun');
+    assert.match(io.err, /a runtime outlived its stop since the session table was last handed on: this runtime is handed no session; each session resumes by its shim's replay/);
+    io.signal('SIGTERM');
+    assert.strictEqual(await done, 0);
+  } finally {
+    for (const c of s.calls) await c.exit(0);
+    fs.rmSync(home, {recursive: true, force: true});
+  }
+});
+
+test('a third runtime started while the first still outlives its stop is handed no session either', async() => {
+  const {home, io} = setup();
+  io.daemonStopMs = 200;
+  const s = scripted(home);
+  s.ignoresStop = 1;
+  try {
+    const done = daemon({home}, io, {run: s.run});
+    const one = await s.nth(0);
+    await adopted(home);
+    await requestRestart(home);
+    const two = await s.nth(1);
+    assert.deepStrictEqual(two.restore.sessions, []);
+    two.tell({type: 'session-resume', session: ID(2), hash: HASH});
+    await requestRestart(home);
+    const three = await s.nth(2);
+    assert.strictEqual(one.ended, false, 'the first still runs');
+    assert.deepStrictEqual(three.restore.sessions, [], 'the first may still change its sessions: none is handed');
+    assert.strictEqual(io.err.split('this runtime is handed no session').length - 1, 2, io.err);
+    await one.exit(137);
+    io.signal('SIGTERM');
+    assert.strictEqual(await done, 0);
+  } finally {
+    for (const c of s.calls) await c.exit(0);
+    fs.rmSync(home, {recursive: true, force: true});
+  }
+});
+
+test('a handoff after a start beside a running runtime, before that start asked for the table, hands the next daemon no session, though no runtime runs then', async() => {
+  const {home, io, self, set} = setup();
+  io.daemonStopMs = 200;
+  const s = scripted(home);
+  s.ignoresStop = 1;
+  s.lateRestore = 2;
+  try {
+    let spawned = null;
+    io.spawnDaemon = (args, {handoff}) => {
+      spawned = {handoff, live: s.calls.filter((c) => !c.ended).length};
+      fs.writeFileSync(daemonJson(home), JSON.stringify({pid: 999999, socket: 'x', runtimeVersion: 'y', daemonVersion: '2.0.0', started: 'z'}), {mode: 0o600});
+      return true;
+    };
+    const done = daemon({home}, io, {run: s.run});
+    const one = await s.nth(0);
+    await adopted(home);
+    one.tell({type: 'session-resume', session: ID(7), hash: HASH});
+    await requestRestart(home);
+    await s.nth(1);
+    // (the second ready, daemon.json naming its socket again, before the first
+    // ends: the fakes share the socket path, and the first's close unlinks it)
+    const until = Date.now() + ADOPT_MS;
+    const named = () => { try { return JSON.parse(fs.readFileSync(daemonJson(home), 'utf8')).socket != null; } catch { return false; } };
+    while (!named() && Date.now() < until) await tick();
+    assert.ok(named(), 'the second runtime was taken up');
+    await one.exit(137);
+    set(self, '2.0.0');
+    await requestUpgrade(home);
+    assert.strictEqual(await done, 0, io.err);
+    assert.strictEqual(spawned.live, 0, 'every runtime had ended by the handoff');
+    assert.deepStrictEqual(decoded(spawned.handoff).sessions, [], 'the mark alone keeps it from handing the rows');
+  } finally {
+    for (const c of s.calls) await c.exit(0);
     fs.rmSync(home, {recursive: true, force: true});
   }
 });

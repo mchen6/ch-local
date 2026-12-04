@@ -542,6 +542,23 @@ test('past MAX_UNKEPT, a handoff carries no session: the next daemon seeds none'
   assert.strictEqual(next.size(), 0);
 });
 
+test('restore(reads, {sessions: false}) (the daemon\'s, when a runtime before still runs): no session, the rows and resets gone; declines and tells as usual', () => {
+  const warned = [];
+  const t = createSessionTable({warn: (w) => warned.push(w)});
+  const loose = {name: 'maxOutputBytes', value: 268435456, loosening: true, over: 1048576, version: null};
+  t.seed({sessions: [{session: ID(1), resume: HASH, state: {overrides: [loose], locks: [], formsLeft: 3}}], declines: [{kind: 'pack', at: Date.now()}]});
+  t.told({type: 'session-resume', session: ID(2), hash: HASH2});
+  const r = t.restore(KEEPS.slice(), {sessions: false});
+  assert.deepStrictEqual(r.sessions, []);
+  assert.deepStrictEqual(r.reset, []);
+  assert.deepStrictEqual(r.tells, KEEPS);
+  assert.strictEqual(r.declines.length, 1);
+  assert.strictEqual(t.size(), 0, 'rows no runtime is handed are never told gone: they go');
+  assert.deepStrictEqual(warned, [], 'the daemon says why, not the table');
+  t.told({type: 'session-resume', session: ID(1), hash: HASH});
+  assert.deepStrictEqual(t.restore(KEEPS).reset, [], 'its reset went with the rows');
+});
+
 // clear() runs only when the current runtime refused its restore, after
 // that restore() already forgot every trace: one there now was told since,
 // by a live runtime, and stays
