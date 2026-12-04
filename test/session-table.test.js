@@ -157,12 +157,44 @@ test('declines are kept two windows (60 minutes): one 59 minutes old reaches a r
   assert.deepStrictEqual(t.restore().declines, [], '61 minutes old: gone');
 });
 
-test('clear() empties the table (a restore the runtime refused, #34 review)', () => {
-  const t = createSessionTable();
+// a restore the current runtime refused (#34 review): the rows earlier
+// runtimes told are never told gone by it, so they go; what it told since its
+// start is its own and stays, as do the declines
+test('refused() drops the rows told before the current generation, and their resets; the current generation\'s rows and every decline stay', () => {
+  const t = createSessionTable({warn: () => {}});
+  const at = Date.now();
+  // (a handoff's row that lost a loosening: its reset is pending)
+  t.seed({sessions: [{session: ID(1), resume: HASH, state: STATE}], declines: [{kind: 'pack', at}]});
+  t.told({type: 'session-resume', session: ID(2), hash: HASH});
+  t.nextGeneration();
+  t.told({type: 'session-resume', session: ID(3), hash: HASH2});
+  t.told({type: 'decline', kind: 'enabled', at});
+  t.refused();
+  assert.strictEqual(t.size(), 1);
+  assert.deepStrictEqual(t.restore(), {type: 'restore', sessions: [{session: ID(3), resume: HASH2, state: EMPTY_STATE}], declines: [{kind: 'pack', at}, {kind: 'enabled', at}], reset: []});
+});
+
+test('a row told again in the current generation is stamped again: its resume or its state; a bad state or a refused mark is no telling', () => {
+  const t = createSessionTable({warn: () => {}});
+  for (const n of [1, 2, 3, 4]) t.told({type: 'session-resume', session: ID(n), hash: HASH});
+  t.told({type: 'session-state', session: ID(4), state: MARKED});
+  t.nextGeneration();
+  assert.strictEqual(t.told({type: 'session-resume', session: ID(1), hash: HASH2}), true);
+  assert.strictEqual(t.told({type: 'session-state', session: ID(2), state: STATE}), true);
+  // (a marked row stays as it was on a bad state: not told again)
+  assert.strictEqual(t.told({type: 'session-state', session: ID(4), state: {overrides: 'x', locks: [], formsLeft: 3}}), false);
+  t.refused();
+  assert.deepStrictEqual(t.restore(KEEPS).sessions.map((r) => r.session), [ID(1), ID(2)]);
+});
+
+test('a generation starts only at nextGeneration(): a restore starts none, so what was told before and after it in one generation stays at a refusal', () => {
+  const t = createSessionTable({warn: () => {}});
+  t.nextGeneration();
   t.told({type: 'session-resume', session: ID(1), hash: HASH});
-  t.told({type: 'decline', kind: 'pack', at: Date.now()});
-  t.clear();
-  assert.deepStrictEqual(t.restore(), {type: 'restore', sessions: [], declines: [], reset: []});
+  t.restore(KEEPS);
+  t.told({type: 'session-resume', session: ID(2), hash: HASH});
+  t.refused();
+  assert.deepStrictEqual(t.restore(KEEPS).sessions.map((r) => r.session), [ID(1), ID(2)]);
 });
 
 test('the shared vectors\' restoreRows (#270): each accepted row is kept as told, each refused one never (one shape with countinghouse\'s restore.js and B2)', () => {
@@ -559,23 +591,25 @@ test('restore(reads, {sessions: false}) (the daemon\'s, when a runtime before st
   assert.deepStrictEqual(t.restore(KEEPS).reset, [], 'its reset went with the rows');
 });
 
-// clear() runs only when the current runtime refused its restore, after
+// refused() runs only when the current runtime refused its restore, after
 // that restore() already forgot every trace: one there now was told since,
 // by a live runtime, and stays
-test('clear() keeps what was not kept: a trace told after the restore stays, and that session\'s resume still makes no row', () => {
+test('refused() keeps what was not kept: a trace told after the restore stays, and that session\'s resume still makes no row', () => {
   const t = createSessionTable({warn: () => {}});
+  t.nextGeneration();
   t.restore(KEEPS);
   assert.strictEqual(t.told({type: 'session-state', session: ID(1), state: {overrides: 'x', locks: [], formsLeft: 3}}), false);
-  t.clear();
-  assert.strictEqual(t.told({type: 'session-resume', session: ID(1), hash: HASH}), false, 'the trace outlives clear()');
+  t.refused();
+  assert.strictEqual(t.told({type: 'session-resume', session: ID(1), hash: HASH}), false, 'the trace outlives refused()');
   assert.deepStrictEqual(t.restore(KEEPS).sessions, []);
 });
 
-test('clear() keeps the overflow: past MAX_UNKEPT, a clear() still leaves the next restore handing no session', () => {
+test('refused() keeps the overflow: past MAX_UNKEPT, a refused() still leaves the next restore handing no session', () => {
   const t = createSessionTable({warn: () => {}});
+  t.nextGeneration();
   t.restore(KEEPS);
   for (let i = 0; i <= MAX_UNKEPT; i++) t.told({type: 'session-state', session: ID(1000 + i), state: {overrides: 'x', locks: [], formsLeft: 3}});
-  t.clear();
+  t.refused();
   t.told({type: 'session-resume', session: ID(1), hash: HASH});
   assert.deepStrictEqual(t.restore(KEEPS).sessions, []);
 });

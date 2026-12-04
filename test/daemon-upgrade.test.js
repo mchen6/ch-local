@@ -2146,3 +2146,83 @@ test('a replaced runtime asking for the table late is answered in the usual shap
     fs.rmSync(home, {recursive: true, force: true});
   }
 });
+
+// A restore the current runtime refused (CONTROL_RESTORE_DONE: the daemon
+// answered past its wait; CONTROL_BAD_RESTORE: a row it won't take, both
+// mapped to onRestoreRefused by start.js, pinned in test/start.test.js) drops
+// what runtimes before it told, never what it told itself since its start:
+// each runtime started is a generation of the table
+test('a refusal by the current runtime drops what earlier runtimes told; its own rows since its start, and the declines, stay', async() => {
+  const {home, io} = setup();
+  const s = scripted(home);
+  try {
+    const done = daemon({home}, io, {run: s.run});
+    const one = await s.nth(0);
+    await adopted(home);
+    one.tell({type: 'session-resume', session: ID(1), hash: HASH});
+    one.tell({type: 'decline', kind: 'pack', at: Date.now()});
+    await one.exit(1);
+    const two = await s.nth(1);
+    two.tell({type: 'session-resume', session: ID(2), hash: HASH});
+    two.tell({type: 'session-state', session: ID(2), state: {overrides: [], locks: ['pack'], formsLeft: 1}});
+    two.tell({type: 'decline', kind: 'enabled', at: Date.now()});
+    two.opts.onRestoreRefused();
+    await two.exit(1);
+    const three = await s.nth(2);
+    assert.deepStrictEqual(three.restore.sessions, [{session: ID(2), resume: HASH, state: {overrides: [], locks: ['pack'], formsLeft: 1}}], 'the refusing runtime\'s own session stays; the earlier one\'s goes');
+    assert.deepStrictEqual(three.restore.declines.map((d) => d.kind), ['pack', 'enabled'], 'declines are kept');
+    assert.match(io.err, /the runtime refused the session table: what earlier runtimes told is dropped; its own sessions and the declines are kept/);
+    io.signal('SIGTERM');
+    assert.strictEqual(await done, 0);
+  } finally {
+    for (const c of s.calls) await c.exit(0);
+    fs.rmSync(home, {recursive: true, force: true});
+  }
+});
+
+test('a row an earlier runtime told and the current one told again (its state, or its resume) is its own: a refusal keeps it', async() => {
+  const {home, io} = setup();
+  const s = scripted(home);
+  try {
+    const done = daemon({home}, io, {run: s.run});
+    const one = await s.nth(0);
+    await adopted(home);
+    for (const n of [1, 2, 3]) one.tell({type: 'session-resume', session: ID(n), hash: HASH});
+    // (a restart asked for: the generation is the start's, whichever path starts it)
+    await requestRestart(home);
+    const two = await s.nth(1);
+    two.tell({type: 'session-state', session: ID(1), state: {overrides: [], locks: [], formsLeft: 2}});
+    two.tell({type: 'session-resume', session: ID(2), hash: HASH});
+    two.opts.onRestoreRefused();
+    await two.exit(1);
+    const three = await s.nth(2);
+    assert.deepStrictEqual(three.restore.sessions.map((r) => r.session).sort(), [ID(1), ID(2)], 'both told again stay; the one not told again goes');
+    io.signal('SIGTERM');
+    assert.strictEqual(await done, 0);
+  } finally {
+    for (const c of s.calls) await c.exit(0);
+    fs.rmSync(home, {recursive: true, force: true});
+  }
+});
+
+test('a handoff\'s rows are an earlier generation: the new daemon\'s first runtime refusing its restore drops them, and keeps its own', async() => {
+  const {home, io} = setup();
+  const s = scripted(home);
+  try {
+    const handoff = encodeHandoff({type: 'restore', sessions: [{session: ID(3), resume: HASH, state: {overrides: [], locks: ['pack'], formsLeft: 1}}], declines: [{kind: 'pack', at: Date.now()}]});
+    const done = daemon({home, handoff}, io, {run: s.run});
+    const one = await s.nth(0);
+    await adopted(home);
+    one.tell({type: 'session-resume', session: ID(4), hash: HASH});
+    one.opts.onRestoreRefused();
+    await one.exit(1);
+    const two = await s.nth(1);
+    assert.deepStrictEqual(two.restore.sessions.map((r) => r.session), [ID(4)]);
+    assert.strictEqual(two.restore.declines.length, 1, 'the handoff\'s decline is kept');
+    io.signal('SIGTERM');
+    assert.strictEqual(await done, 0);
+  } finally {
+    for (const c of s.calls) await c.exit(0);
+    fs.rmSync(home, {recursive: true, force: true});
+  }
+});

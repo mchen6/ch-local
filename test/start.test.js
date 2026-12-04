@@ -1387,6 +1387,39 @@ test('start in session mode: a runtime that ends during its restore never report
   assert.strictEqual(await runWith((m, deliver) => deliver({id: m.id, ok: false, code: 'CONTROL_RESTORE_DONE'})), 1);
 });
 
+// Either refusal (the restore answered past the runtime's wait, or a row it
+// won't take) comes after what the runtime told since its start, on the same
+// channel: the daemon sees those tells first, so its table keeps them as the
+// refusing runtime's own (test/daemon-upgrade.test.js, the generations)
+test('start in session mode: either refusal of the restore reaches the daemon after the tells the runtime sent before it', async () => {
+  for (const code of ['CONTROL_RESTORE_DONE', 'CONTROL_BAD_RESTORE']) {
+    const home = installedHome();
+    const f = ghLoggedIn(io(home));
+    let deliver = null;
+    let end = null;
+    f.spawn = (cmd, args) => {
+      f.spawned.push({cmd, args});
+      return {kill: () => {}, exited: new Promise((r) => { end = r; }), onMessage: (fn) => { deliver = fn; },
+        send: (m) => {
+          if (m.type !== 'restore') return;
+          setTimeout(() => {
+            deliver({type: 'session-resume', session: '2'.repeat(32), hash: 'e'.repeat(64)});
+            deliver({id: m.id, ok: false, code});
+          }, 10);
+        }};
+    };
+    const seen = [];
+    const done = start({passThrough: [], session: {socket: path.join(home, 'run', 'daemon', 'sessions.sock'), home,
+      restore: () => ({type: 'restore', sessions: [], declines: []}), onTold: (m) => seen.push(m.type), onRestoreRefused: () => seen.push('refused')}}, f);
+    for (let i = 0; i < 100 && deliver == null; i++) await new Promise((r) => setTimeout(r, 10));
+    deliver({type: 'ready'});
+    for (let i = 0; i < 100 && !seen.includes('refused'); i++) await new Promise((r) => setTimeout(r, 10));
+    end(0);
+    await done;
+    assert.deepStrictEqual(seen, ['session-resume', 'refused'], code);
+  }
+});
+
 // the Reviewer's high review of L5a, 1: a runtime of its own starts from an
 // allowlist, never the client's whole environment
 test('a runtime of its own gets an allowlisted environment: no client credential of any name, whatever the modules declare', {skip: process.platform === 'win32' && 'the POSIX allowlist'}, async () => {
