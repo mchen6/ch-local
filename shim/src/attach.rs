@@ -701,7 +701,13 @@ mod tests {
     // other attach keeps its own deadline, so the contract's "attaches within
     // its 20 s" stays true for them.
     // A stand-in daemon that takes start.lock as itself (a real first start
-    // holds it until its runtime is ready), then runs `after`.
+    // holds it until its runtime is ready), then runs `after`. It takes the
+    // lock as a daemon does: its holder written aside, then hard-linked into
+    // place (an exclusive create, never an empty lock), tried again until
+    // the shim's own is gone, bounded as wait_for is (1200 tries, while the
+    // test's home is there). A plain write could land between the shim's last
+    // look at its own holder and its removal on release, and be removed with
+    // it. It never clears a stale lock: each test's home is its own.
     fn stand_in(t: &TestHome, holder: &str, after: &str) -> std::path::PathBuf {
         stand_in_on(t, holder, &crate::lock::this_host(), after)
     }
@@ -716,7 +722,7 @@ mod tests {
         fs::write(
             &script,
             format!(
-                "{before}\ncd '{root}' || exit 0\numask 077\nmkdir -p '{run}'\nprintf '{{\"pid\":%s,\"host\":\"{host}\",\"at\":\"a\"}}\\n' {holder} > '{lock}'\ntouch '{spawned}'\n{after}\n",
+                "{before}\ncd '{root}' || exit 0\numask 077\nmkdir -p '{run}'\nprintf '{{\"pid\":%s,\"host\":\"{host}\",\"at\":\"a\"}}\\n' {holder} > '{lock}.stand-in'\nn=0\nuntil ln '{lock}.stand-in' '{lock}' 2>/dev/null; do [ -d '{root}' ] && [ $n -lt 1200 ] || exit 0; sleep 0.05; n=$((n+1)); done\nrm -f '{lock}.stand-in'\ntouch '{spawned}'\n{after}\n",
                 root = t.home.root().display(),
                 run = run.strip_prefix(t.home.root()).unwrap().display(),
                 lock = t.home.start_lock().display(),
@@ -1419,7 +1425,9 @@ mod tests {
         let t = home();
         let out = t.home.root().join("daemon-saw");
         let script = t.home.root().join("fake-ch-local.sh");
-        fs::write(&script, format!("{{ echo \"args:$*\"; echo \"cwd:$(pwd -P)\"; echo \"pid:$$ pgid:$(ps -o pgid= -p $$ | tr -d ' ')\"; /usr/bin/env; }} > '{}'\n", out.display())).unwrap();
+        // (written aside, then moved into place: the redirect creates the file empty and env writes it a line at a
+        // time, so a read could miss a name written after PATH)
+        fs::write(&script, format!("{{ echo \"args:$*\"; echo \"cwd:$(pwd -P)\"; echo \"pid:$$ pgid:$(ps -o pgid= -p $$ | tr -d ' ')\"; /usr/bin/env; }} > '{0}.part' && mv '{0}.part' '{0}'\n", out.display())).unwrap();
         let shim = serde_json::json!({"node": "/bin/sh", "chLocal": script, "env": {"PATH": "/usr/bin:/bin", "HOME": t.home.root()}});
         private(&t.home.shim_json(), shim.to_string().as_bytes());
         // no daemon.json: the attach starts the daemon, then gives up (the
@@ -1429,12 +1437,14 @@ mod tests {
             Err(AttachError::GaveUp(_))
         ));
         for _ in 0..50 {
-            if out.exists() && fs::read_to_string(&out).unwrap().contains("PATH=") {
+            if out.exists() {
                 break;
             }
             thread::sleep(Duration::from_millis(50));
         }
-        let saw = fs::read_to_string(&out).unwrap();
+        let saw = fs::read_to_string(&out).unwrap_or_else(|e| {
+            panic!("{}: {e} (its .part there: {})", out.display(), out.with_extension("part").exists())
+        });
         assert!(saw.contains(&format!("args:daemon --home {}\n", t.home.root().display())), "{saw}");
         assert!(saw.contains(&format!("cwd:{}\n", fs::canonicalize(t.home.root()).unwrap().display())), "{saw}");
         let ids: Vec<&str> = saw.lines().find(|l| l.starts_with("pid:")).unwrap().split(' ').collect();
