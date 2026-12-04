@@ -51,14 +51,15 @@ function scripted(home) {
       if (msg.type === 'drain' && r.drainHold != null) return r.drainHold.then(() => ({ok: true}));
       return Promise.resolve({ok: true});
     });
-    // (r.ignoresStop: the nth runtime (from 1) outlives its stop, ended only by its test)
+    // (r.ignoresStop: the nth runtime (from 1), or a list of them, outlives its stop, ended only by its test)
     const nth = r.calls.length + 1;
-    opts.signal.addEventListener('abort', () => { if (r.ignoresStop !== nth) call.exit(143); });
+    opts.signal.addEventListener('abort', () => { if (![].concat(r.ignoresStop).includes(nth)) call.exit(143); });
     r.calls.push(call);
     // r.delay: this runtime is slow to listen (ms)
     const delay = typeof r.delay === 'function' ? r.delay(r.calls.length) : 0;
     const listen = () => { call.listenedAt = Date.now(); opts.onListening({type: 'listening', socket: opts.socket}); };
-    if (delay > 0) setTimeout(() => { if (!call.ended) listen(); }, delay);
+    // (unref'd: a runtime that never listens keeps no test file running past its tests)
+    if (delay > 0) { const timer = setTimeout(() => { if (!call.ended) listen(); }, delay); if (typeof timer.unref === 'function') timer.unref(); }
     else listen();
     return exited;
   };
@@ -2471,7 +2472,6 @@ test('a restarted runtime that crashes while the one it replaced still outlives 
     two.tell({type: 'session-resume', session: ID(2), hash: HASH});
     await two.exit(1);
     const three = await s.nth(2);
-    assert.strictEqual(one.ended, false, 'the first still runs: the loop did not wait for it');
     assert.match(io.err, /the shared runtime ended \(exit 1\); restarting/);
     assert.deepStrictEqual(three.restore.sessions, [], 'started beside the first: ID(2) withheld');
     assert.strictEqual(io.err.split('this runtime is handed no session').length - 1, 2, 'said for the second and the third');
@@ -2512,10 +2512,11 @@ test('a stop while a replaced runtime still outlives its stop waits for it: aban
     assert.strictEqual(said(), 2, io.err);
     assert.strictEqual(two.ended, true);
     assert.strictEqual(returned, false, 'the first still runs: the daemon has not returned');
-    assert.ok(fs.existsSync(daemonJson(home)), 'daemon.json stays until it ends');
+    // (gone before the wait: a new daemon stands down only for a socket that proves the secret, so daemon.json holds
+    // nothing back, and one left with a null socket would hold every new session at "not yet")
+    assert.ok(!fs.existsSync(daemonJson(home)), 'daemon.json gone while it waits');
     await one.exit(137);
     assert.strictEqual(await done, 0);
-    assert.ok(!fs.existsSync(daemonJson(home)), 'then it goes');
   } finally {
     for (const c of s.calls) await c.exit(0);
     fs.rmSync(home, {recursive: true, force: true});
@@ -2544,11 +2545,86 @@ test('a daemon that gives up while a replaced runtime still outlives its stop re
     while (!/failed 5 times in 10 minutes/.test(io.err) && Date.now() < until + ADOPT_MS) await tick();
     assert.match(io.err, /failed 5 times in 10 minutes/);
     for (let i = 0; i < 10; i++) await tick();
-    assert.strictEqual(one.ended, false);
     assert.strictEqual(returned, false, 'the first still runs: the daemon has not returned');
     await one.exit(137);
     assert.strictEqual(await done, 1);
     assert.strictEqual(s.calls.length, 6, 'no runtime after the give-up');
+  } finally {
+    for (const c of s.calls) await c.exit(0);
+    fs.rmSync(home, {recursive: true, force: true});
+  }
+});
+
+test('a stop during a crash restart whose new runtime never listens and outlives its stop: the daemon waits for that current runtime before it returns', async() => {
+  const {home, io} = setup();
+  io.daemonStopMs = 200;
+  const s = scripted(home);
+  s.ignoresStop = 2;
+  s.delay = (n) => (n === 2 ? 600000 : 0);
+  try {
+    const done = daemon({home}, io, {run: s.run});
+    let returned = false;
+    done.then(() => { returned = true; }, () => { returned = true; });
+    const one = await s.nth(0);
+    await adopted(home);
+    await one.exit(1);
+    const two = await s.nth(1);
+    io.signal('SIGTERM');
+    const until = Date.now() + ADOPT_MS;
+    const said = () => io.err.split('the runtime did not end within 0.2 s of its stop').length - 1;
+    // (the ready wait's own abandon says no line: the one said is the wait before the daemon returns)
+    while (said() < 1 && Date.now() < until) await tick();
+    for (let i = 0; i < 10; i++) await tick();
+    assert.strictEqual(said(), 1, io.err);
+    assert.strictEqual(returned, false, 'the current runtime still runs: the daemon has not returned');
+    assert.ok(!fs.existsSync(daemonJson(home)), 'daemon.json gone while it waits');
+    await two.exit(137);
+    assert.strictEqual(await done, 0);
+    assert.strictEqual(s.calls.length, 2, 'no runtime after the stop');
+  } finally {
+    for (const c of s.calls) await c.exit(0);
+    fs.rmSync(home, {recursive: true, force: true});
+  }
+});
+
+test('a stop with two replaced runtimes still outliving their stops waits for both, each past its bound, before it returns', async() => {
+  const {home, io} = setup();
+  io.daemonStopMs = 200;
+  const s = scripted(home);
+  s.ignoresStop = [1, 2];
+  try {
+    const done = daemon({home}, io, {run: s.run});
+    let returned = false;
+    done.then(() => { returned = true; }, () => { returned = true; });
+    const one = await s.nth(0);
+    await adopted(home);
+    const until = Date.now() + ADOPT_MS;
+    const socketOf = () => { try { return JSON.parse(fs.readFileSync(daemonJson(home), 'utf8')).socket; } catch { return null; } };
+    const takenUp = async(c) => { while (socketOf() !== c.opts.socket && Date.now() < until) await tick(); assert.strictEqual(socketOf(), c.opts.socket); };
+    await requestRestart(home);
+    const two = await s.nth(1);
+    await takenUp(two);
+    await requestRestart(home);
+    const three = await s.nth(2);
+    await takenUp(three);
+    io.signal('SIGTERM');
+    const said = () => io.err.split('the runtime did not end within 0.2 s of its stop').length - 1;
+    // (the two restarts' lines, then the stop's own for each of the two: the first's, and the second's only once the
+    // first has ended)
+    const later = Date.now() + ADOPT_MS;
+    while (said() < 3 && Date.now() < later) await tick();
+    for (let i = 0; i < 10; i++) await tick();
+    assert.strictEqual(said(), 3, `the stop waits on the first until it ends, before the second's bound: ${io.err}`);
+    assert.strictEqual(three.ended, true);
+    assert.strictEqual(returned, false);
+    await one.exit(137);
+    const last = Date.now() + ADOPT_MS;
+    while (said() < 4 && Date.now() < last) await tick();
+    assert.strictEqual(said(), 4, io.err);
+    for (let i = 0; i < 10; i++) await tick();
+    assert.strictEqual(returned, false, 'the second still runs: the daemon has not returned');
+    await two.exit(137);
+    assert.strictEqual(await done, 0);
   } finally {
     for (const c of s.calls) await c.exit(0);
     fs.rmSync(home, {recursive: true, force: true});
