@@ -39,6 +39,22 @@
     "en": "7575f55fbfe8c0c7",
     "text": "升级到 {to}？(yes/no) "
   },
+  "ask.ghToken": {
+    "en": "37ddcf2c9b4d000f",
+    "text": "把你 gh 登录的 token 用于 {module}？{rights} [y/N]（输入不会显示）： "
+  },
+  "value.ghWrite": {
+    "en": "47450836a253dd2d",
+    "text": "它能写入你有写权限的所有仓库；只读 token 的权限更小（回答 N，改为粘贴一个）。"
+  },
+  "value.ghFineGrained": {
+    "en": "6584e492ed1ea87a",
+    "text": "这是细粒度（fine-grained）token，权限就是创建时选定的那些。"
+  },
+  "value.ghUnknown": {
+    "en": "6b341d8fa01804c7",
+    "text": "无法确定它的权限。"
+  },
   "ask.credential": {
     "en": "17147834f7b35a4a",
     "text": "{module} 的 {variable}（输入不会显示）： "
