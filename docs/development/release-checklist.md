@@ -158,6 +158,12 @@ release 1 and say so; each release checks them again for what it changes.
       release tag.
     - Evidence: the marketplace.json commit, and the test install's
       `claude plugin list --json` entry.
+    - Also: the plugin's own version
+      (`clients/claude-code/.claude-plugin/plugin.json`) moves with
+      package.json's, in the release commit. Claude Code updates an
+      installed plugin only when that string changes, so a version that
+      stood still would leave every install on its old copy.
+      `test/plugin.test.js` pins it to package.json's.
 
 21. **The release pins no part below its floor.**
     - Why: a home's parts are only as new as its release's pins. A floor

@@ -31,6 +31,14 @@ test('the marketplace lists ch-packs from a relative source that exists', () => 
   assert.strictEqual(json(path.join(PLUGIN, '.claude-plugin', 'plugin.json')).name, 'ch-packs');
 });
 
+// The plugin's version is the release's (package.json's): Claude Code keys an
+// installed plugin's cache by that version and updates it only when the
+// string changes, so a version that stood still would leave every install on
+// its old copy (the release checklist's item 20).
+test('the plugin\'s version is package.json\'s', () => {
+  assert.strictEqual(json(path.join(PLUGIN, '.claude-plugin', 'plugin.json')).version, require('../package.json').version);
+});
+
 // the plugin's entry runs `session`, as every entry clients add does: the
 // shared runtime through the installed shim when it can be used, else the
 // session's own (B's #120; the reviewer, 2026-11-21). launch.js passes the
