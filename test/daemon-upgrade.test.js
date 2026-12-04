@@ -2349,7 +2349,7 @@ test('a bad restore over a decline the runtime won\'t take is refused once: the 
   }
 });
 
-test('an earlier runtime\'s trace is out of reach once the generation moves: the replaced runtime\'s resume of that session makes no row', async() => {
+test('a session an earlier runtime left unkept is out of reach once that runtime is replaced: its resume, told by the replaced runtime, makes no row', async() => {
   const {home, io} = setup();
   io.daemonStopMs = 200;
   const s = scripted(home);
@@ -2440,6 +2440,9 @@ test('a restarted runtime that crashes while the one it replaced still outlives 
   io.daemonStopMs = 200;
   const s = scripted(home);
   s.ignoresStop = 1;
+test('a refusal with a code the daemon doesn\'t know says neither refusal line: neither says what refused() did', async() => {
+  const {home, io} = setup();
+  const s = scripted(home);
   try {
     const done = daemon({home}, io, {run: s.run});
     const one = await s.nth(0);
@@ -2457,6 +2460,8 @@ test('a restarted runtime that crashes while the one it replaced still outlives 
     assert.match(io.err, /the shared runtime ended \(exit 1\); restarting/);
     assert.deepStrictEqual(three.restore.sessions, [], 'started beside the first: handed no session');
     await one.exit(137);
+    one.opts.onRestoreRefused('CONTROL_SOMETHING_LATER');
+    assert.doesNotMatch(io.err, /the runtime (refused|started without) the session table/);
     io.signal('SIGTERM');
     assert.strictEqual(await done, 0);
   } finally {

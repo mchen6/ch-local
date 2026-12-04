@@ -171,7 +171,9 @@ test('refused() drops the rows told before the current generation, and their res
   t.told({type: 'decline', kind: 'enabled', at});
   t.refused('CONTROL_RESTORE_DONE');
   assert.strictEqual(t.size(), 1);
-  assert.deepStrictEqual(t.restore(), {type: 'restore', sessions: [{session: ID(3), resume: HASH2, state: EMPTY_STATE}], declines: [{kind: 'pack', at}, {kind: 'enabled', at}], reset: []});
+  // (its reset went with it: the session made again before the next restore is never told it lost a loosening)
+  t.told({type: 'session-resume', session: ID(1), hash: HASH});
+  assert.deepStrictEqual(t.restore(), {type: 'restore', sessions: [{session: ID(3), resume: HASH2, state: EMPTY_STATE}, {session: ID(1), resume: HASH, state: EMPTY_STATE}], declines: [{kind: 'pack', at}, {kind: 'enabled', at}], reset: []});
 });
 
 // (unreachable today: a runtime that refused its restore never holds an
@@ -221,8 +223,8 @@ test('a marked row the current runtime tells of (a bad state, or a state the mar
 // restore may have held a decline that runtime won't take (an older one), so
 // earlier generations' declines go, as every row of theirs does; the
 // refusing runtime's own stay. CONTROL_RESTORE_DONE: nothing was judged bad,
-// so every decline stays. Any other code: as a bad restore (fail closed:
-// never kept past what main kept)
+// so every decline stays. Any other code, or none: every decline stays too
+// (a code not known judges nothing the table can act on; kept is tighter)
 test('a refusal\'s declines: a bad restore drops the earlier generations\' and keeps the refusing runtime\'s own; a late restore, or a code not known, keeps every one', () => {
   // (a code the table doesn't know, or none, keeps every decline: only a bad restore drops)
   const all = ['pack', 'zKindLater', 'enabled'];
@@ -734,17 +736,14 @@ test('past MAX_UNKEPT, the restore that hands no session drops the handoff\'s re
 // and its own rows go with the rest; their sessions run on in it, and a
 // later resume of one alone would restore it at the empty state)
 test('a late restore that hands no session remembers the current runtime\'s own rows as not kept: their later resume makes no row', () => {
-  for (const how of ['sessions: false', 'past MAX_UNKEPT']) {
+  for (const how of ['sessions: false']) {
     const t = createSessionTable({warn: () => {}});
     t.told({type: 'session-resume', session: ID(9), hash: HASH});
     t.nextGeneration();
     t.told({type: 'session-resume', session: ID(1), hash: HASH});
     t.told({type: 'session-state', session: ID(1), state: STATE});
-    if (how === 'past MAX_UNKEPT') for (let i = 0; i <= MAX_UNKEPT; i++) t.told({type: 'session-state', session: ID(1000 + i), state: {overrides: 'x', locks: [], formsLeft: 3}});
-    assert.deepStrictEqual(t.restore(KEEPS, {sessions: how !== 'sessions: false' ? true : false}).sessions, [], how);
-    // (past the bound the trace is full: the overflow, kept for this generation, is what holds it back)
-    const again = t.told({type: 'session-resume', session: ID(1), hash: HASH});
-    if (how === 'sessions: false') assert.strictEqual(again, false, `${how}: its resume alone makes no row`);
+    assert.deepStrictEqual(t.restore(KEEPS, {sessions: false}).sessions, [], how);
+    assert.strictEqual(t.told({type: 'session-resume', session: ID(1), hash: HASH}), false, `${how}: its resume alone makes no row`);
     t.nextGeneration();
     assert.deepStrictEqual(t.restore(KEEPS).sessions, [], `${how}: never restored looser than it was`);
   }
@@ -840,4 +839,18 @@ test('past MAX_DECLINES, earlier generations\' declines go before the current ru
   const r = t.restore(KEEPS).declines;
   assert.strictEqual(r.length, MAX_DECLINES);
   assert.strictEqual(r[0].kind, 'enabled', 'the current runtime\'s own stays');
+});
+
+test('past MAX_DECLINES with every decline the current runtime\'s, a replaced runtime\'s decline just told stays: the oldest goes', () => {
+  const t = createSessionTable({warn: () => {}});
+  const at = Date.now();
+  const one = t.nextGeneration();
+  t.nextGeneration();
+  t.told({type: 'decline', kind: 'enabled', at});
+  for (let i = 1; i < MAX_DECLINES; i++) t.told({type: 'decline', kind: 'pack', at: at + 1});
+  t.told({type: 'decline', kind: 'enabled', at: at + 2}, {gen: one});
+  const r = t.restore(KEEPS).declines;
+  assert.strictEqual(r.length, MAX_DECLINES);
+  assert.strictEqual(r[0].kind, 'pack', 'the oldest went');
+  assert.deepStrictEqual(r[r.length - 1], {kind: 'enabled', at: at + 2}, 'the one just told stays');
 });
