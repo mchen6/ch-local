@@ -521,3 +521,23 @@ test('a session not kept, then told gone: a new session after it, sharing nothin
   assert.strictEqual(t.told({type: 'session-state', session: ID(2), state: STATE}), true);
   assert.deepStrictEqual(t.restore(KEEPS).sessions, [{session: ID(2), resume: HASH2, state: STATE}]);
 });
+
+test('past MAX_UNKEPT by the full table (sessions it had no room for): the next restore hands no session', () => {
+  const t = createSessionTable({warn: () => {}});
+  for (let i = 1; i <= MAX_ROWS; i++) t.told({type: 'session-resume', session: ID(i), hash: HASH});
+  assert.ok(MAX_UNKEPT > MAX_ROWS, 'a full table and a burst beside it, before every session is refused');
+  for (let i = 0; i < MAX_UNKEPT; i++) assert.strictEqual(t.told({type: 'session-state', session: ID(5000 + i), state: STATE}), false);
+  assert.strictEqual(t.restore(KEEPS.slice()).sessions.length, MAX_ROWS, 'at the bound: as usual');
+  for (let i = 1; i <= MAX_ROWS; i++) t.told({type: 'session-resume', session: ID(i), hash: HASH});
+  for (let i = 0; i <= MAX_UNKEPT; i++) t.told({type: 'session-state', session: ID(5000 + i), state: STATE});
+  assert.deepStrictEqual(t.restore(KEEPS).sessions, []);
+});
+
+test('past MAX_UNKEPT, a handoff carries no session: the next daemon seeds none', () => {
+  const t = createSessionTable({warn: () => {}});
+  t.told({type: 'session-resume', session: ID(1), hash: HASH});
+  for (let i = 0; i <= MAX_UNKEPT; i++) t.told({type: 'session-state', session: ID(1000 + i), state: {overrides: 'x', locks: [], formsLeft: 3}});
+  const next = createSessionTable({warn: () => {}});
+  assert.deepStrictEqual(next.seed(t.restore(KEEPS)), {kept: 0, loosened: 0});
+  assert.strictEqual(next.size(), 0);
+});
