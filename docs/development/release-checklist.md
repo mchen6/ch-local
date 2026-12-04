@@ -150,10 +150,21 @@ release 1 and say so; each release checks them again for what it changes.
       can't name itself. `test/plugin.test.js` pins the ref to
       `v<package.json's version>`, so a release commit that moves the
       version and not the ref fails.
+    - When: the tag goes on the release commit as soon as that commit is on
+      `main` (the ruleset takes a tag only on a commit `main` reaches).
+      Until it exists, `claude plugin install` and `claude plugin
+      marketplace update` fail to fetch the plugin. If the release stops
+      after its commit landed, a commit puts the ref back to the last
+      release's tag at once.
     - Check: after the tag exists, add the marketplace in a scratch Claude
       config directory (`CLAUDE_CONFIG_DIR`), install the plugin, and
       confirm the installed files are the tag's: `installed_plugins.json`
-      records the tag's commit as `gitCommitSha`.
+      records the tag's commit as `gitCommitSha`. If they are not, put the
+      relative path (`./clients/claude-code`) back and say on
+      docs/install/claude-code.md that the plugin follows the default
+      branch. The first pinned entry (`v1.0.1`) was checked so on Claude
+      Code 2.1.332 and 2.1.336: the tag's files, `gitCommitSha` the tag's
+      commit.
     - Evidence: the release commit, and the scratch install's
       `installed_plugins.json` entry.
 
