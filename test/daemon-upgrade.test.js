@@ -2434,3 +2434,33 @@ test('a decline a replaced runtime tells after the current one\'s restore went o
     fs.rmSync(home, {recursive: true, force: true});
   }
 });
+
+test('a restarted runtime that crashes while the one it replaced still outlives its stop is restarted at once, not when the old one ends', async() => {
+  const {home, io} = setup();
+  io.daemonStopMs = 200;
+  const s = scripted(home);
+  s.ignoresStop = 1;
+  try {
+    const done = daemon({home}, io, {run: s.run});
+    const one = await s.nth(0);
+    await adopted(home);
+    await requestRestart(home);
+    const two = await s.nth(1);
+    // (the second ready: daemon.json names its socket again, before it crashes)
+    const until = Date.now() + ADOPT_MS;
+    const named = () => { try { return JSON.parse(fs.readFileSync(daemonJson(home), 'utf8')).socket != null; } catch { return false; } };
+    while (!named() && Date.now() < until) await tick();
+    assert.ok(named(), 'the second runtime was taken up');
+    await two.exit(1);
+    const three = await s.nth(2);
+    assert.strictEqual(one.ended, false, 'the first still runs: the loop did not wait for it');
+    assert.match(io.err, /the shared runtime ended \(exit 1\); restarting/);
+    assert.deepStrictEqual(three.restore.sessions, [], 'started beside the first: handed no session');
+    await one.exit(137);
+    io.signal('SIGTERM');
+    assert.strictEqual(await done, 0);
+  } finally {
+    for (const c of s.calls) await c.exit(0);
+    fs.rmSync(home, {recursive: true, force: true});
+  }
+});
