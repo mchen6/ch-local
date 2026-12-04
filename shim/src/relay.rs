@@ -323,7 +323,8 @@ pub struct Relay {
     /// retried every deadline for ever.
     settle_losses: u32,
     /// The current connection was left at the settle deadline: shut, its writer gone, its reader's queued events still
-    /// read in order until its Lost (or LEFT_WAIT), only its tightening controls applied (op).
+    /// read in order until its Lost (or until it is let go: LEFT_WAIT, then LEFT_SHUT_WAIT), only its tightening
+    /// controls applied (op).
     left: bool,
     /// That left connection itself, its writer no longer used: shut both ways past LEFT_WAIT, or when it is let go.
     left_conn: Option<Box<dyn Conn>>,
@@ -601,7 +602,9 @@ impl Relay {
                     // and the reader reads what it had already sent first, so on Unix a `record` behind the deadline
                     // is kept (a full shutdown can discard it, on macOS). A limit on Windows: a pipe has no half-close,
                     // and its cancel ends the reader's read at once, so a control the runtime wrote that the reader
-                    // had not read yet is dropped unmarked (the runtime sends its records again at the next attach).
+                    // had not read yet is dropped unmarked. A runtime still running sends its records again at the
+                    // next attach; one restarted in between has lost the tightening, and the next replay doesn't say
+                    // so: a fail-open, on Windows only (a follow-up).
                     // The held lines wait for the next connection, as on any loss. The wait for that Lost is bounded,
                     // whatever the shutdown returned (a peer already gone fails it, and its Lost is sure): past
                     // LEFT_WAIT (a runtime that answers nothing), the connection is shut both ways, which wakes the
@@ -1322,9 +1325,10 @@ impl Relay {
         }
     }
 
-    /// A connection left at the settle deadline whose reader's Lost never came (LEFT_WAIT, then LEFT_SHUT_WAIT after its
-    /// shutdown both ways, passed; or a refusal let it go): its generation is ended, so what its reader still holds is dropped unseen -- a `record` among it would be
-    /// a tightening lost, so the records are marked lost (fail closed: the next replay says so) -- and it is lost at once.
+    /// A connection left at the settle deadline whose reader's Lost never came (LEFT_WAIT, then LEFT_SHUT_WAIT after
+    /// its shutdown both ways, passed): its generation is ended, so what its reader still holds is dropped unseen -- a
+    /// `record` among it would be a tightening lost, so the records are marked lost (fail closed: the next replay says
+    /// so) -- and it is lost at once.
     fn leave_without_reader(&mut self, why: &str) -> Option<Exit> {
         // (shut both ways now, so a reader still blocked on it returns and ends)
         if let Some(c) = self.left_conn.take() {
@@ -4389,7 +4393,9 @@ printf '{{"status":"ok","conditions":"no","repo":"run-%s","token":null}}\n' "$((
     fn a_runtime_that_never_settles_is_left_at_the_deadline_and_attached_to_again() {
         let (home, sock) = home();
         let listener = UnixListener::bind(&sock).unwrap();
-        let timing = Timing { settle: Duration::from_millis(300), ..Timing::default() };
+        // (a quick loss waits two retry units before the reattach: short, so the bound below has its margin)
+        let timing =
+            Timing { settle: Duration::from_millis(300), retry_unit: Duration::from_millis(50), ..Timing::default() };
         let (client_in, _sink, done) = start_with(home, timing);
         let (mut s, _) = listener.accept().unwrap();
         welcome(&mut s, "rt1");
@@ -4419,7 +4425,8 @@ printf '{{"status":"ok","conditions":"no","repo":"run-%s","token":null}}\n' "$((
     fn a_record_sent_after_the_half_close_reaches_the_next_replay_not_marked_lost() {
         let (home, sock) = home();
         let listener = UnixListener::bind(&sock).unwrap();
-        let timing = Timing { settle: Duration::from_millis(300), ..Timing::default() };
+        let timing =
+            Timing { settle: Duration::from_millis(300), retry_unit: Duration::from_millis(50), ..Timing::default() };
         let (client_in, _sink, done) = start_with(home, timing);
         let (mut s, _) = listener.accept().unwrap();
         welcome(&mut s, "rt1");
@@ -4443,6 +4450,60 @@ printf '{{"status":"ok","conditions":"no","repo":"run-%s","token":null}}\n' "$((
         );
         drop(client_in);
         drop(s2);
+        let _ = done.join();
+    }
+
+    /// Over a real socket, a runtime that stays silent past the settle deadline and holds its end open: the half-close
+    /// ends nothing, so only LEFT_WAIT's shutdown both ways can end the shim's reader, blocked on that connection. It
+    /// must: the reader's Lost reattaches well within LEFT_SHUT_WAIT (not let go at its bound, the records marked lost
+    /// everywhere), and the record from before is replayed, marked lost only where that shutdown discards.
+    #[test]
+    fn a_silent_runtime_holding_its_end_open_is_shut_at_left_wait_and_its_reader_wakes_within_left_shut_wait() {
+        const DISCARDS_HERE: bool = !cfg!(target_os = "linux");
+        let (home, sock) = home();
+        let listener = UnixListener::bind(&sock).unwrap();
+        let timing = Timing {
+            settle: Duration::from_millis(300),
+            left_wait: Duration::from_millis(300),
+            left_shut_wait: Duration::from_secs(20),
+            retry_unit: Duration::from_millis(50),
+            ..Timing::default()
+        };
+        let (client_in, _sink, done) = start_with(home, timing);
+        let (mut s, _) = listener.accept().unwrap();
+        welcome(&mut s, "rt1");
+        until_op(&mut s, "client");
+        settled(&mut s);
+        frame::write_frame(&mut s, Kind::Control, br#"{"op":"record","entry":{"maxOutputBytes":1048576}}"#, BIG)
+            .unwrap();
+        drop(s);
+        let (mut s2, _) = listener.accept().unwrap();
+        assert_eq!(welcome(&mut s2, "rt2").as_deref(), Some("rt1"), "a resume");
+        until_op(&mut s2, "client");
+        // (silent from here, s2 held open: no settled, no end)
+        let silent = Instant::now();
+        let (mut s3, _) = listener.accept().unwrap();
+        assert!(
+            silent.elapsed() < Duration::from_secs(10),
+            "the reader woke at LEFT_WAIT's shutdown, not let go at LEFT_SHUT_WAIT's bound: {:?}",
+            silent.elapsed()
+        );
+        assert_eq!(welcome(&mut s3, "rt3").as_deref(), Some("rt2"), "a resume");
+        until_op(&mut s3, "client");
+        let replay = settled(&mut s3);
+        assert_eq!(
+            replay["lost"] == Value::Bool(true),
+            DISCARDS_HERE,
+            "lost only where the shutdown discards: {replay}"
+        );
+        assert_eq!(
+            replay["entries"],
+            serde_json::json!([{"maxOutputBytes": 1048576}]),
+            "the record, replayed: {replay}"
+        );
+        drop(s2);
+        drop(client_in);
+        drop(s3);
         let _ = done.join();
     }
 
@@ -4623,6 +4684,25 @@ printf '{{"status":"ok","conditions":"no","repo":"run-%s","token":null}}\n' "$((
         assert!(conn.written.lock().unwrap().is_empty());
         // (the held initialize answered with the refusal, never sent)
         assert_eq!(sink.lines().len(), 1, "{:?}", sink.lines());
+    }
+
+    /// A Reattach (a backoff's, queued earlier) while a left connection still waits for its reader attaches nothing: the
+    /// reader's Lost is what reattaches, and the runtime would refuse a resume of a session still connected.
+    #[test]
+    fn a_reattach_while_a_left_connection_waits_attaches_nothing() {
+        let (mut relay, _conn, _sink, listener) = unsettled(true, Kept::default(), Timing::default());
+        assert!(relay.on(Ev::SettleDeadline { generation: 1 }).is_none());
+        assert!(relay.on(Ev::Reattach).is_none());
+        assert!(relay.left && relay.generation == 1 && relay.state == State::Attaching, "still waiting for the reader");
+        listener.set_nonblocking(true).unwrap();
+        let until = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < until {
+            assert!(listener.accept().is_err(), "no attach was made");
+            thread::sleep(Duration::from_millis(20));
+        }
+        // (and the reader's Lost is what reattaches)
+        assert!(relay.on(lost_by_reader()).is_none());
+        assert!(!relay.left, "the left connection gone");
     }
 
     /// The client ends while a left connection (no records) waits for its reader: the held `initialize` reached no runtime
