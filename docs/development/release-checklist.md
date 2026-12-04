@@ -140,30 +140,33 @@ release 1 and say so; each release checks them again for what it changes.
       marketplace.json` from this repository's default branch, and a
       relative-path source (`./clients/claude-code`) gives whatever that
       branch holds, not the release's checked files.
-    - How: set the `ch-packs` entry's source to a pinned one (Claude Code's
+    - How: every release moves the `ch-packs` entry's `ref` to its own tag,
+      in the release commit: `{"source": "git-subdir", "url":
+      "https://github.com/mchen6/ch-local.git", "path":
+      "clients/claude-code", "ref": "v<version>"}` (Claude Code's
       marketplace reference, "Plugin sources": `git-subdir` with `url`,
-      `path`, and `ref` set to a tag or `sha` to a full commit), e.g.
-      `{"source": "git-subdir", "url": "mchen6/ch-local", "path":
-      "clients/claude-code", "ref": "v<version>", "sha": "<the tag's
-      commit>"}`, on the default branch, after the tag exists. The tag is
-      protected by the ruleset (item 12). `test/plugin.test.js` pins the
-      entry's source: change it in the same commit as the entry.
-    - Check: the docs do not say whether `git-subdir` may point into the
-      marketplace's own repository. Before the first release, add the
-      marketplace on a test machine, install the plugin and confirm the
-      files are the tag's (the installed directory's commit). If it isn't
-      supported, keep the relative path, and docs/install/claude-code.md's
-      Updates already says the plugin follows the default branch. If it is,
-      change that sentence with the entry: the plugin then follows the
-      release tag.
-    - Evidence: the marketplace.json commit, and the test install's
-      `claude plugin list --json` entry.
-    - Also: the plugin's own version
-      (`clients/claude-code/.claude-plugin/plugin.json`) moves with
-      package.json's, in the release commit. Claude Code updates an
-      installed plugin only when that string changes, so a version that
-      stood still would leave every install on its old copy.
-      `test/plugin.test.js` pins it to package.json's.
+      `path` and `ref`, a branch or tag). The tag is made on that commit
+      and protected by the ruleset (item 12); no `sha`, since a commit
+      can't name itself. `test/plugin.test.js` pins the ref to
+      `v<package.json's version>`, so a release commit that moves the
+      version and not the ref fails.
+    - When: the tag goes on the release commit as soon as that commit is on
+      `main` (the ruleset takes a tag only on a commit `main` reaches).
+      Until it exists, `claude plugin install` and `claude plugin
+      marketplace update` fail to fetch the plugin. If the release stops
+      after its commit landed, a commit puts the ref back to the last
+      release's tag at once.
+    - Check: after the tag exists, add the marketplace in a scratch Claude
+      config directory (`CLAUDE_CONFIG_DIR`), install the plugin, and
+      confirm the installed files are the tag's: `installed_plugins.json`
+      records the tag's commit as `gitCommitSha`. If they are not, put the
+      relative path (`./clients/claude-code`) back and say on
+      docs/install/claude-code.md that the plugin follows the default
+      branch. The first pinned entry (`v1.0.1`) was checked so on Claude
+      Code 2.1.332 and 2.1.336: the tag's files, `gitCommitSha` the tag's
+      commit.
+    - Evidence: the release commit, and the scratch install's
+      `installed_plugins.json` entry.
 
 21. **The release pins no part below its floor.**
     - Why: a home's parts are only as new as its release's pins. A floor
@@ -394,7 +397,12 @@ with the pins and floors moved to match.
       bytes' own sha512, `npm pack --json`, and `npm view <package>@<version>
       dist.integrity`), then the runtime lockfile, the module descriptions
       (items 21, 22, 24), and `release.security` (item 18). It removes any
-      before-a-release text.
+      before-a-release text. The plugin's own version
+      (`clients/claude-code/.claude-plugin/plugin.json`) moves with
+      package.json's in the same commit: Claude Code updates an installed
+      plugin only when that string changes, so a version that stood still
+      would leave every install on its old copy. `test/plugin.test.js` pins
+      it to package.json's.
     - Check:
       - the runtime lockfile's dependencies are the ones the release
         candidate ran, and any that moved is a stop until it is ruled on;
