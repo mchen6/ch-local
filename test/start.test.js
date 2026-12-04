@@ -1566,6 +1566,33 @@ test('start gives the runtime the setting extraCaCerts as its private copy, neve
   assert.strictEqual(g.spawned.length, 0, 'no runtime started without the trust the setting asks for');
 });
 
+// The same trust for a session runtime, the daemon's: the shim starts the daemon with a cleared environment
+// (shim/src/daemon.rs), so the runtime under it has a company CA only if start adds the setting's own copy there too
+test('a session runtime under the daemon gets the setting extraCaCerts as its private copy, not the daemon\'s environment', async () => {
+  const home = installedHome();
+  const where = require('../lib/home').layout({COUNTINGHOUSE_HOME: home});
+  const pem = path.join(fs.realpathSync.native(tmp('ch-start-ca-session-')), 'ca.pem');
+  fs.writeFileSync(pem, require('node:tls').rootCertificates[0] + '\n', {mode: 0o644});
+  const now = fs.existsSync(where.settings) ? JSON.parse(fs.readFileSync(where.settings, 'utf8')) : {version: 1, values: {}};
+  fs.writeFileSync(where.settings, JSON.stringify({...now, values: {...(now.values || {}), extraCaCerts: pem}}));
+  // (the daemon's environment: the shim.json keys only, and a client's variable the allowlist never carries)
+  const f = io(home, {env: {PATH: '/usr/bin', HOME: '/home/dev', NODE_EXTRA_CA_CERTS: '/client/ca.pem'}});
+  let there = null;
+  let seen = null;
+  f.duringRun = () => { seen = f.spawned[0].env.NODE_EXTRA_CA_CERTS; there = typeof seen === 'string' && fs.existsSync(seen) ? fs.readFileSync(seen, 'utf8') : null; };
+  const socket = path.join(home, 'run', 'daemon', 'sessions.sock');
+  // (the daemon's mode: session.signal, the daemon owning the stop)
+  assert.strictEqual(await start({passThrough: [], session: {socket, home, signal: new AbortController().signal}}, ghLoggedIn(f)), 0, f.err);
+  const copy = f.spawned[0].env.NODE_EXTRA_CA_CERTS;
+  assert.strictEqual(typeof copy, 'string', 'the session runtime is given the setting\'s trust');
+  assert.ok(copy !== '/client/ca.pem', 'never the daemon\'s variable');
+  assert.ok(seen === copy, 'the runtime saw the same copy');
+  // (this start's own run folder, never a copy shared between sessions)
+  assert.match(path.relative(where.run, copy), /^box-1-4242-[0-9a-f]{8}[\\/]extra-ca\.pem$/);
+  assert.strictEqual(there, require('node:tls').rootCertificates[0].trim() + '\n');
+  assert.ok(!fs.existsSync(copy), 'the copy is gone with the session runtime');
+});
+
 // 2b: a key stored before endpoints were bound is narrowed, once, to the endpoint its module declares now: the store
 // records it (a tightening, never asked) and history says so, which status shows; a key bound already is left alone
 test('start narrows an old key to the tools its module declares, once: recorded in the store and in history', async () => {
