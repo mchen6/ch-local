@@ -233,6 +233,7 @@ test('a refusal\'s declines: a bad restore drops the earlier generations\' and k
     t.told({type: 'decline', kind: 'zKindLater', at});
     t.nextGeneration();
     t.told({type: 'decline', kind: 'enabled', at});
+    t.restore(KEEPS);   // (the restore it refuses: every decline handed)
     t.refused(code);
     const r = t.restore(KEEPS);
     assert.deepStrictEqual(r.declines, kinds.map((kind) => ({kind, at})), String(code));
@@ -782,6 +783,61 @@ test('told(decline, {gen}): a replaced runtime\'s decline carries its own, earli
   t.told({type: 'decline', kind: 'zKindLater', at}, {gen: one});
   t.told({type: 'decline', kind: 'pack', at}, {gen: two + 5});
   t.told({type: 'decline', kind: 'enabled', at});
+  t.restore(KEEPS);
   t.refused('CONTROL_BAD_RESTORE');
   assert.deepStrictEqual(t.restore(KEEPS).declines, [{kind: 'pack', at}, {kind: 'enabled', at}]);
+});
+
+test('a bad restore drops only the earlier declines it was handed: one an earlier runtime tells after the restore was built stays', () => {
+  const t = createSessionTable({warn: () => {}});
+  const at = Date.now();
+  t.told({type: 'decline', kind: 'zKindLater', at});
+  const one = t.nextGeneration();
+  t.nextGeneration();
+  assert.deepStrictEqual(t.restore(KEEPS).declines.map((d) => d.kind), ['zKindLater']);
+  // (the replaced runtime, still running, after the restore went out)
+  t.told({type: 'decline', kind: 'pack', at}, {gen: one});
+  t.refused('CONTROL_BAD_RESTORE');
+  assert.deepStrictEqual(t.restore(KEEPS).declines.map((d) => d.kind), ['pack'], 'never handed: not what it refused');
+});
+
+test('a no-session restore that traces the live runtime\'s rows past the bound says nothing then: the next restore says it', () => {
+  const warned = [];
+  const t = createSessionTable({warn: (m) => warned.push(m)});
+  t.nextGeneration();
+  for (let i = 0; i < MAX_UNKEPT; i++) t.told({type: 'session-state', session: ID(1000 + i), state: {overrides: 'x', locks: [], formsLeft: 3}});
+  t.told({type: 'session-resume', session: ID(1), hash: HASH});
+  warned.length = 0;
+  assert.deepStrictEqual(t.restore(KEEPS, {sessions: false}).sessions, []);
+  assert.deepStrictEqual(warned, [], 'a handoff\'s restore, the daemon exiting: no restart follows on this table');
+  t.nextGeneration();
+  assert.deepStrictEqual(t.restore(KEEPS).sessions, []);
+  assert.strictEqual(warned.length, 1);
+});
+
+test('told(m, opts): a gen that is no earlier generation, or opts null, counts as the current one', () => {
+  const t = createSessionTable({warn: () => {}});
+  const at = Date.now();
+  t.told({type: 'decline', kind: 'zKindLater', at});
+  t.nextGeneration();
+  t.nextGeneration();
+  assert.strictEqual(t.told({type: 'decline', kind: 'pack', at}, null), true);
+  t.told({type: 'decline', kind: 'enabled', at}, {gen: 0});
+  t.told({type: 'decline', kind: 'pack', at: at + 1}, {gen: -1});
+  t.told({type: 'decline', kind: 'enabled', at: at + 1}, {gen: 1.5});
+  t.restore(KEEPS);
+  t.refused('CONTROL_BAD_RESTORE');
+  assert.deepStrictEqual(t.restore(KEEPS).declines.map((d) => d.kind), ['pack', 'enabled', 'pack', 'enabled']);
+});
+
+test('past MAX_DECLINES, earlier generations\' declines go before the current runtime\'s own', () => {
+  const t = createSessionTable({warn: () => {}});
+  const at = Date.now();
+  const one = t.nextGeneration();
+  t.nextGeneration();
+  t.told({type: 'decline', kind: 'enabled', at});
+  for (let i = 0; i < MAX_DECLINES; i++) t.told({type: 'decline', kind: 'pack', at: at + 1}, {gen: one});
+  const r = t.restore(KEEPS).declines;
+  assert.strictEqual(r.length, MAX_DECLINES);
+  assert.strictEqual(r[0].kind, 'enabled', 'the current runtime\'s own stays');
 });

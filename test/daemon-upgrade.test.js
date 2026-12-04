@@ -2405,3 +2405,32 @@ test('a decline told by a replaced runtime is its own generation\'s: the current
     fs.rmSync(home, {recursive: true, force: true});
   }
 });
+
+test('a decline a replaced runtime tells after the current one\'s restore went out is kept through that runtime\'s bad restore: never handed, never refused', async() => {
+  const {home, io} = setup();
+  io.daemonStopMs = 200;
+  const s = scripted(home);
+  s.ignoresStop = 1;
+  s.lateRestore = 2;
+  try {
+    const done = daemon({home}, io, {run: s.run});
+    const one = await s.nth(0);
+    await adopted(home);
+    await requestRestart(home);
+    const two = await s.nth(1);
+    const at = Date.now();
+    one.tell({type: 'decline', kind: 'zKindLater', at});
+    two.askRestore(KEEPS.slice());
+    one.tell({type: 'decline', kind: 'pack', at});
+    two.opts.onRestoreRefused('CONTROL_BAD_RESTORE');
+    await one.exit(137);
+    await two.exit(1);
+    const three = await s.nth(2);
+    assert.deepStrictEqual(three.restore.declines.map((d) => d.kind), ['pack']);
+    io.signal('SIGTERM');
+    assert.strictEqual(await done, 0);
+  } finally {
+    for (const c of s.calls) await c.exit(0);
+    fs.rmSync(home, {recursive: true, force: true});
+  }
+});
