@@ -251,6 +251,17 @@ test('the VS Code page says its MCP servers start with the first chat message', 
   const page = fs.readFileSync(path.join(DOCS, 'vscode.md'), 'utf8');
   const add = page.slice(page.search(/^## Add$/m), page.search(/^## Credentials$/m)).replace(/\s+/g, ' ');
   assert.ok(add.includes('In VS Code\'s Copilot chat, MCP servers start with your first chat message: starting one by hand from MCP: List Servers before that fails with \'Cannot start an MCP server before the session runtime has been created\'.'), 'the line, in Add');
+  // (Copilot CLI: a new session after the add, and another if a slow first start missed its first answer)
+  assert.ok(add.includes('In Copilot CLI, start a new session after `add vscode`. If its first answer comes without the countinghouse tools (a first start on a busy machine can take a while), start another session.'), 'the Copilot CLI line, in Add');
+});
+
+// (a first start on a busy machine can outlast Codex's first answer, its 90 s
+// startup wait notwithstanding: the page says what to do then)
+test('the Codex page says a slow first start can miss the first answer, and the step then, in its Add section', () => {
+  const page = fs.readFileSync(path.join(DOCS, 'codex.md'), 'utf8');
+  const from = page.search(/^## Add$/m), rest = page.slice(from + 1), to = rest.search(/^## /m);
+  const section = (to < 0 ? rest : rest.slice(0, to)).replace(/\s+/g, ' ');
+  assert.ok(from >= 0 && section.includes('On a busy machine, countinghouse\'s first start can take longer than Codex\'s first answer. If that answer comes without the countinghouse tools, quit Codex and run `codex` again: the next session finds them.'), 'codex.md: the line, word for word, in its Add section');
 });
 
 // Claude Code on Windows: the native installer leaves its folder off PATH

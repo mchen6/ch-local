@@ -23,6 +23,10 @@ countinghouse's longest request timeout. An entry added by an earlier
 ch-local has neither: run `ch-local add codex` again to add them. To an
 entry you pasted yourself, add the two lines by hand.
 
+On a busy machine, countinghouse's first start can take longer than Codex's
+first answer. If that answer comes without the countinghouse tools, quit Codex
+and run `codex` again: the next session finds them.
+
 The entry forwards no variable of Codex's environment
 ([docs](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)): a module's
 credential comes from ch-local's store. The config-file entry is preferred

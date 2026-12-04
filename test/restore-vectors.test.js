@@ -26,6 +26,12 @@ test('the restore message has exactly the keys the runtime requires, with the id
   assert.deepStrictEqual(msg.reset, [], 'the daemon resets no session today (a handoff that drops loosenings is C3b\'s)');
 });
 
+test('to a runtime that reads the lost mark, the restore adds tells, a key restore.js takes only then', () => {
+  const msg = Object.assign({id: 'r1'}, createSessionTable().restore(['tighteningsLost']));
+  assert.deepStrictEqual(Object.keys(msg).sort(), [...RUNTIME_KEYS, 'tells'].sort());
+  assert.deepStrictEqual(msg.tells, ['tighteningsLost']);
+});
+
 test('every accepted vector row, told to the table, is restored exactly', () => {
   const t = createSessionTable();
   for (const row of restoreRows.accepted) {

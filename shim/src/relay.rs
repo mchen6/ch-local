@@ -1241,8 +1241,18 @@ impl Relay {
         }
         // stdin ended during an attach (eof deferred it until the attach
         // decided, and it found a runtime): that connection is gone before
-        // it settled, so nothing more can reach a runtime; the held requests
-        // say they didn't run, and the shim ends, not reattaching for ever (L1)
+        // the session ran a line (never settled, or its replay unanswered,
+        // or a drain), so nothing more can reach a runtime, and the shim
+        // ends, not reattaching for ever (L1). An ordinary end, even for a
+        // session holding records: the client is gone, so no line of it can
+        // ever run, looser or not, and each held one never reached a runtime
+        // -- "did not run" is its true answer. (The deferral is for what an
+        // attach finds -- a failed.json's refusal -- not for every end whose
+        // replay went unjudged; and a refusal here would be wrong for a
+        // drain, which never refuses, and for a replay never sent.) The one
+        // refusal on this path is the bound above, as with stdin open: a
+        // loss in the answer wait that is the MAX_ANSWER_LOSSES-th refuses
+        // the session, exiting non-zero.
         if self.stdin_done {
             for line in self.held.take() {
                 if let Some((ids, batch)) = Self::ids_of(&message::classify(&line)) {
@@ -1417,7 +1427,10 @@ impl Relay {
         }
         // a session holding records, mid-reattach: what the attach finds
         // decides (a failed.json means the refusal, its answers and a
-        // non-zero exit), so nothing ends before it does
+        // non-zero exit), so nothing ends before it does; a connection it finds,
+        // then lost before the session runs a line, ends as lost() says (an
+        // ordinary end, the held lines "did not run"; or the answer-loss
+        // bound's refusal)
         if self.writer.is_none() && self.state == State::Attaching && self.records.holds_any() {
             return None;
         }
@@ -4851,10 +4864,38 @@ printf '{{"status":"ok","conditions":"no","repo":"run-%s","token":null}}\n' "$((
     // attach that succeeds: the end follows what the runtime does
     type Deferred = (Exit, Vec<String>, Vec<(Option<u64>, Vec<u8>)>, Duration);
 
-    fn eof_deferred_then_attached(settle: bool) -> Deferred {
+    /// How the attach after the deferred EOF ends.
+    #[derive(PartialEq)]
+    enum Then {
+        /// settled, its replay answered kept: the session runs, then bye
+        Settles,
+        /// never settled: closed at the settle deadline
+        NeverSettles,
+        /// settled, then the connection lost before the replay's answer
+        LostInTheWait,
+        /// settled, then a drain (the runtime restarting) and the connection
+        /// closed, the replay unanswered
+        DrainedThenLost,
+    }
+
+    fn eof_deferred_then_attached(then: Then) -> Deferred {
+        eof_deferred_then_attached_after(then, 0)
+    }
+
+    /// earlier: connections lost in the answer wait before the EOF (each a
+    /// settle whose replay goes unanswered), counted toward MAX_ANSWER_LOSSES
+    fn eof_deferred_then_attached_after(then: Then, earlier: u32) -> Deferred {
         let (home, sock) = home();
         let listener = UnixListener::bind(&sock).unwrap();
-        let timing = Timing { settle: Duration::from_millis(500), ..Timing::default() };
+        // (with earlier losses, a shorter backoff unit: each quick loss
+        // doubles the wait; the last, eight units, still holds the EOF)
+        let retry_unit = if earlier > 0 { Duration::from_millis(100) } else { Timing::default().retry_unit };
+        let timing = Timing {
+            settle: Duration::from_millis(500),
+            retry_unit,
+            tightenings_wait: Duration::from_secs(60),
+            ..Timing::default()
+        };
         let (mut client_in, sink, done) = start_with(home.clone(), timing);
         let (mut s, _) = listener.accept().unwrap();
         welcome(&mut s, "rt1");
@@ -4863,6 +4904,13 @@ printf '{{"status":"ok","conditions":"no","repo":"run-%s","token":null}}\n' "$((
         frame::write_frame(&mut s, Kind::Control, br#"{"op":"record","entry":{"tighten":"x"}}"#, BIG).unwrap();
         thread::sleep(Duration::from_millis(100));
         drop(s); // lost: the backoff waits before the reattach
+        for n in 0..earlier {
+            let (mut e, _) = listener.accept().unwrap();
+            welcome(&mut e, &format!("rt1.{n}"));
+            until_op(&mut e, "client");
+            settled(&mut e); // (its replay, never answered)
+            drop(e);
+        }
         thread::sleep(Duration::from_millis(100));
         client_in.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"a\"}\n").unwrap();
         drop(client_in); // EOF inside the backoff: deferred until the attach decides
@@ -4870,12 +4918,26 @@ printf '{{"status":"ok","conditions":"no","repo":"run-%s","token":null}}\n' "$((
         welcome(&mut s2, "rt2");
         let started = Instant::now();
         let mut seen = Vec::new();
-        if settle {
+        if then == Then::Settles {
             until_op(&mut s2, "client");
             settled(&mut s2);
             // (it holds a record: its replay is answered, kept)
             answer(&mut s2, true, "replay");
             seen = until_op(&mut s2, "bye");
+        } else if then == Then::LostInTheWait || then == Then::DrainedThenLost {
+            until_op(&mut s2, "client");
+            // (settled() reads the replay: it was sent, and is never answered)
+            settled(&mut s2);
+            if then == Then::DrainedThenLost {
+                frame::write_frame(&mut s2, Kind::Control, br#"{"op":"drain"}"#, BIG).unwrap();
+                // (the shim has the drain once it answers a later frame on
+                // the same connection)
+                frame::write_frame(&mut s2, Kind::Control, br#"{"op":"conditions?","seq":2}"#, BIG).unwrap();
+                until_op(&mut s2, "client");
+            }
+            drop(s2);
+            let exit = done.join().unwrap();
+            return (exit, sink.lines(), seen, started.elapsed());
         } else {
             // never settled: the connection is closed at the settle deadline
             while frame::read_frame(&mut s2, BIG).is_ok() {}
@@ -4889,7 +4951,7 @@ printf '{{"status":"ok","conditions":"no","repo":"run-%s","token":null}}\n' "$((
     // L1: it ends at the settle deadline, not reattaching for ever
     #[test]
     fn eof_deferred_then_an_attach_that_never_settles_ends_at_the_settle_deadline() {
-        let (exit, lines, _, took) = eof_deferred_then_attached(false);
+        let (exit, lines, _, took) = eof_deferred_then_attached(Then::NeverSettles);
         assert!(matches!(exit, Exit::Done));
         assert!(took < Duration::from_secs(10), "ended at the deadline, took {took:?}");
         assert_eq!(lines.len(), 1, "the held request is answered once: {lines:?}");
@@ -4899,12 +4961,50 @@ printf '{{"status":"ok","conditions":"no","repo":"run-%s","token":null}}\n' "$((
     // and a runtime that does settle still gets the held request
     #[test]
     fn eof_deferred_then_an_attach_that_settles_still_forwards_the_held_request() {
-        let (exit, _, seen, _) = eof_deferred_then_attached(true);
+        let (exit, _, seen, _) = eof_deferred_then_attached(Then::Settles);
         assert!(matches!(exit, Exit::Done), "an ordinary end: answered, then bye");
         assert!(
             seen.iter().any(|(_, body)| body.windows(6).any(|w| w == b"\"id\":4")),
             "id 4 reached the runtime before bye: {seen:?}"
         );
+    }
+
+    // and a connection lost while its replay's answer is awaited, or after a
+    // drain: an ordinary end. The client is gone, so nothing of the session
+    // can run; the held request never reached a runtime, and says so. No
+    // refusal is claimed: whether its tightenings were kept was never the
+    // question for a line that can't run (a drain never refuses)
+    fn ends_ordinarily(then: Then, earlier: u32) {
+        let (exit, lines, _, took) = eof_deferred_then_attached_after(then, earlier);
+        assert!(matches!(exit, Exit::Done), "an ordinary end, exit 0");
+        assert!(took < Duration::from_secs(10), "ended at the loss, took {took:?}");
+        assert_eq!(lines, [String::from_utf8(answer::crash(b"4", false)).unwrap()], "did not run, once");
+        assert!(!lines[0].contains("SESSION_TIGHTENINGS_LOST"), "no refusal claimed: {lines:?}");
+    }
+
+    #[test]
+    fn eof_deferred_then_a_connection_lost_in_the_answer_wait_ends_ordinarily_the_held_request_did_not_run() {
+        ends_ordinarily(Then::LostInTheWait, 0);
+    }
+
+    // (with MAX_ANSWER_LOSSES - 1 losses before it, only a drain handled as
+    // one keeps this loss from being the bound's)
+    #[test]
+    fn eof_deferred_then_a_drain_and_a_lost_connection_never_refuses() {
+        ends_ordinarily(Then::DrainedThenLost, MAX_ANSWER_LOSSES - 1);
+    }
+
+    // the one refusal on this path: a loss in the answer wait that reaches
+    // MAX_ANSWER_LOSSES is the bound's, as with stdin open -- refused, exiting
+    // non-zero, the held request answered with the refusal once
+    #[test]
+    fn eof_deferred_then_a_loss_in_the_answer_wait_at_the_bound_refuses_and_exits_non_zero() {
+        let (exit, lines, _, took) = eof_deferred_then_attached_after(Then::LostInTheWait, MAX_ANSWER_LOSSES - 1);
+        assert!(matches!(exit, Exit::Refused), "the bound's refusal");
+        assert!(took < Duration::from_secs(10), "ended at the loss, took {took:?}");
+        let v: Value = serde_json::from_str(include_str!("../tests/vectors/contract-2.json")).unwrap();
+        let want = v["sessionTighteningsLostAnswer"]["json"].as_str().unwrap().replace("\"id\":7", "\"id\":4");
+        assert_eq!(lines, [want], "the held request answered once, refused");
     }
 
     #[test]

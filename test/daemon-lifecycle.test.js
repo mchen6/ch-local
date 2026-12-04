@@ -29,7 +29,9 @@ function scripted(home) {
     const rt = await fakeRuntime(runDirOf(home), opts.socket);
     let end = null;
     const exited = new Promise((res) => { end = res; });
-    const call = {opts, restore: opts.restore(), requests: [], answers: {}, ended: false};
+    // (r.reads: the row keys this runtime's ready names, as start.js hands
+    // them to the daemon's restore; none by default)
+    const call = {opts, restore: opts.restore(r.reads), requests: [], answers: {}, ended: false};
     call.exit = async(code) => { if (call.ended) return; call.ended = true; await rt.close(); end(code); };
     call.tell = (m) => opts.onTold(m);
     opts.onControl((msg) => {
@@ -645,5 +647,64 @@ test('a start inside its plain bound writes no starting.json and says nothing; "
       if (done != null && !ended) { io.signal('SIGTERM'); await done.catch(() => {}); }
       fs.rmSync(home, {recursive: true, force: true});
     }
+  }
+});
+
+// The daemon's own run (no run injected: daemon() as the CLI calls it) hands
+// start.js the progress callback, so a start that makes progress is waited
+// for past the plain bound outside tests too
+test('the daemon\'s own run forwards a start\'s progress: a progressing first start is waited for past the plain bound', async() => {
+  const bounds = {daemonReadyMs: 300, daemonProgressMs: 1200, daemonHardReadyMs: 6000, daemonGraceMs: 100, daemonStopMs: 2000, daemonStopDrainMs: 200};
+  const home = tmpHome();
+  const startModule = require('../lib/start');
+  const realStart = startModule.start;
+  const io = Object.assign(fast(home), bounds);
+  let done = null;
+  try {
+    const s = scripted(home);
+    s.progress = {what: 'control', at: 100};
+    s.listenAfterMs = 900;
+    // (start.js as the daemon's own run calls it: what it is handed is what
+    // a real start would see)
+    startModule.start = ({session}) => s.run(session);
+    done = daemon({home}, io);
+    await adopted(home);
+    assert.ok(!fs.existsSync(failedJson(home)), io.err);
+    assert.match(io.err, /the runtime is still starting \(its control channel is up\)/);
+  } finally {
+    // (the daemon ended before start.js is put back and its home removed,
+    // on a failed assertion too: a restart then never reaches the real one)
+    if (done != null) {
+      io.signal('SIGTERM');
+      let timer = null;
+      await Promise.race([done, new Promise((res) => { timer = setTimeout(res, 5000); })]);
+      clearTimeout(timer);
+    }
+    startModule.start = realStart;
+    fs.rmSync(home, {recursive: true, force: true});
+  }
+});
+
+test('a runtime\'s restore is built with the row keys its ready names: one that reads the mark is handed a refused session\'s row, with tells', async() => {
+  const home = tmpHome();
+  try {
+    const io = fast(home);
+    const s = scripted(home);
+    s.io = io;
+    s.reads = ['tighteningsLost'];
+    const done = daemon({home}, io, {run: s.run});
+    const one = await s.nth(0);
+    await adopted(home);
+    const marked = {overrides: [], locks: [], formsLeft: 3, tighteningsLost: true};
+    one.tell({type: 'session-resume', session: ID(1), hash: HASH});
+    one.tell({type: 'session-state', session: ID(1), state: marked});
+    await one.exit(1);   // a crash
+    const two = await s.nth(1);
+    assert.deepStrictEqual(two.restore.sessions, [{session: ID(1), resume: HASH, state: marked}]);
+    assert.deepStrictEqual(two.restore.tells, ['tighteningsLost']);
+    two.tell({type: 'idle'});
+    assert.strictEqual(await done, 0, io.err);
+  } finally {
+    fs.rmSync(home, {recursive: true, force: true});
   }
 });
