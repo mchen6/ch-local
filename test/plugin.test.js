@@ -20,14 +20,19 @@ const LAUNCH = path.join(PLUGIN, 'bin', 'launch.js');
 const SCOPE = require('../package.json').name.split('/')[0];
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\/]/g, (c) => `\\${c}`);
 
-test('the marketplace lists ch-packs from a relative source that exists', () => {
+// The marketplace entry is this repository's plugin directory at the release's
+// tag, never the default branch's: Claude Code installs the plugin as it was
+// released. Every release moves the ref, in its release commit (the release
+// checklist's item 20).
+test('the marketplace lists ch-packs from this repository\'s plugin directory at the release\'s tag', () => {
   const m = json(path.join(ROOT, '.claude-plugin', 'marketplace.json'));
   assert.strictEqual(m.name, 'ch-packs');
   assert.strictEqual(m.owner.name, 'mchen6');
   assert.deepStrictEqual(m.plugins.map((p) => p.name), ['ch-packs']);
   const source = m.plugins[0].source;
-  assert.match(source, /^\.\//);
-  assert.strictEqual(path.resolve(ROOT, source), PLUGIN);
+  assert.deepStrictEqual(source, {source: 'git-subdir', url: 'https://github.com/mchen6/ch-local.git', path: 'clients/claude-code',
+    ref: `v${require('../package.json').version}`});
+  assert.strictEqual(path.resolve(ROOT, source.path), PLUGIN);
   assert.strictEqual(json(path.join(PLUGIN, '.claude-plugin', 'plugin.json')).name, 'ch-packs');
 });
 
