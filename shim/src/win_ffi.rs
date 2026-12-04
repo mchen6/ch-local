@@ -390,11 +390,14 @@ impl Job {
         Ok(())
     }
 
-    /// Kills every process in the job.
-    pub fn terminate(&self) {
+    /// Kills every process in the job; an error if it could not.
+    pub fn terminate(&self) -> io::Result<()> {
         use windows_sys::Win32::System::JobObjects::TerminateJobObject;
-        // SAFETY: the job's handle is live and owned by self; a failure leaves the child's own kill to follow.
-        let _ = unsafe { TerminateJobObject(self.0.as_raw_handle(), 1) };
+        // SAFETY: the job's handle is live and owned by self; a failure is returned, the child's own kill to follow.
+        if unsafe { TerminateJobObject(self.0.as_raw_handle(), 1) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
     }
 }
 
@@ -404,8 +407,10 @@ pub const CREATE_SUSPENDED: u32 = windows_sys::Win32::System::Threading::CREATE_
 
 /// Resumes the threads of `pid`, a child this process started suspended (it has the one thread it was created with). Ok
 /// only if every thread of it was opened and resumed and at least one had been suspended (a thread something else added,
-/// running already, does not count as the start resumed); otherwise the first error. The snapshot handle and each thread
-/// handle are closed on every path.
+/// running already, does not count as the start resumed); otherwise the first error. A thread whose count was above 1
+/// counts as resumed: the suspension this process made is lifted, and one something else added (a debugger's, a security
+/// product's) is left for it to lift, so the child runs when it does, or meets its timeout. The snapshot handle and each
+/// thread handle are closed on every path.
 pub fn resume_threads(pid: u32) -> io::Result<()> {
     // SAFETY: a thread snapshot of the whole system (the pid argument is ignored for threads); the handle, if valid, is
     // closed below on every path.

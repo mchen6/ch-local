@@ -58,7 +58,7 @@ impl Running {
     fn kill(&mut self) {
         #[cfg(windows)]
         if let Some(job) = &self.job {
-            job.terminate();
+            let _ = job.terminate();
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -198,6 +198,14 @@ thread_local! {
     static BEFORE_ASSIGN: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
 }
 
+/// After a start that couldn't be resumed: whether waiting for the child is sure to end. Only when the child is ending,
+/// killed by its own handle or ended through the job it joined; a wait on a suspended process that neither reached
+/// would never return, and holds the children's lock.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn wait_ends(joined: bool, job_ended: bool, killed: bool) -> bool {
+    killed || (joined && job_ended)
+}
+
 /// Runs the child for the client `for_pid`; what it printed, or why it failed. A shim with no parent, or one it can't
 /// read, starts no child: the check fails with why (the conditions-failed hand-over says it), never run for process 0.
 pub fn run(
@@ -250,16 +258,16 @@ pub fn run(
             Some(j) => {
                 let joined = j.assign(&spawned).is_ok();
                 // (started suspended: it runs from here; one that can't be resumed would only wait out its timeout, so it
-                // is killed, by its job if it joined, and waited for only if it was, never blocking the lock on a process
-                // that may not end)
+                // is ended, through its job if it joined and by its own kill, and waited for only if one of them ended it,
+                // never blocking the lock on a process that may not end)
                 if let Err(e) = crate::win_ffi::resume_threads(spawned.id()) {
-                    if joined {
-                        j.terminate();
-                    }
-                    if spawned.kill().is_ok() || joined {
+                    let job_ended = joined && j.terminate().is_ok();
+                    let killed = spawned.kill().is_ok();
+                    if wait_ends(joined, job_ended, killed) {
                         let _ = spawned.wait();
+                        return Err(format!("the conditions child could not be started ({e})"));
                     }
-                    return Err(format!("the conditions child could not be started ({e})"));
+                    return Err(format!("the conditions child could not be started ({e}), and could not be ended"));
                 }
                 joined.then_some(j)
             }
@@ -343,6 +351,17 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A child that couldn't be resumed is waited for only when it is sure to end: a job it joined but that couldn't be
+    /// ended, with a kill that failed too, leaves it suspended, and a wait on it would never return.
+    #[test]
+    fn a_child_that_could_not_be_resumed_is_waited_for_only_when_something_ended_it() {
+        assert!(wait_ends(true, true, false));
+        assert!(wait_ends(false, false, true));
+        assert!(wait_ends(true, false, true));
+        assert!(!wait_ends(true, false, false), "joined, but neither the job nor the kill ended it");
+        assert!(!wait_ends(false, false, false));
+    }
 
     fn vectors() -> Value {
         serde_json::from_str(include_str!("../tests/vectors/contract-2.json")).unwrap()
@@ -511,6 +530,16 @@ mod tests {
         let dir = std::env::temp_dir();
         let pid = dir.join(format!("ch-shim-early-{}.pid", std::process::id()));
         let script = dir.join(format!("ch-shim-early-{}.js", std::process::id()));
+        // (removed on every path, a failed assert included)
+        struct Remove(Vec<std::path::PathBuf>);
+        impl Drop for Remove {
+            fn drop(&mut self) {
+                for p in &self.0 {
+                    let _ = std::fs::remove_file(p);
+                }
+            }
+        }
+        let _remove = Remove(vec![pid.clone(), script.clone(), pid.with_extension("pid.part")]);
         // (its first act: a grandchild that would live a minute, its pid written whole; then the child waits as long. Detached,
         // so it is outside the kill-on-close job Node's libuv keeps for the children it starts: only the shim's job, if the
         // child was in it when it started the grandchild, ends it with the child)
