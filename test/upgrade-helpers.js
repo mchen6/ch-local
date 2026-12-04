@@ -373,4 +373,8 @@ async function startAndCall(home, work, env = process.env, {alsoCall = null} = {
 // The ch-local a home runs (its launcher's version)
 const launcherVersion = (home) => JSON.parse(fs.readFileSync(path.join(home, 'app', 'node_modules', '@countinghouse', 'ch-local', 'package.json'), 'utf8')).version;
 
-module.exports = {TAR, removeTree, OWN, writeOwnModule, hasOwnModules, ownWith, ownFiles, commitHere, session, startAndCall, launcherVersion, ROOT, SCENARIO, STEP, CREDENTIAL, SETTING, run, realIo, setVersion, treeAt, workingTree, releaseFor, installWith, userDataWith, summaryWith, dataFiles, DATA_FILES};
+// Release 1.0.1's published commit (npm's gitHead for @countinghouse/ch-local@1.0.1), one copy for
+// every test that builds a home with that release's own code.
+const RELEASE_1_0_1 = 'e8cb5d1ebd5454de03eab9edd1b533c8a35020e5';
+
+module.exports = {RELEASE_1_0_1, TAR, removeTree, OWN, writeOwnModule, hasOwnModules, ownWith, ownFiles, commitHere, session, startAndCall, launcherVersion, ROOT, SCENARIO, STEP, CREDENTIAL, SETTING, run, realIo, setVersion, treeAt, workingTree, releaseFor, installWith, userDataWith, summaryWith, dataFiles, DATA_FILES};

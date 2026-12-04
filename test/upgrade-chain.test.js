@@ -168,6 +168,35 @@ test('the 1.0 path: a home built and upgraded by ch-local 1.0.0\'s own code, to 
   });
 });
 
+// The 1.0 path, automatic: on a 1.0 home that turned them on, what installs this tree is 1.0.1's own auto-apply
+// (lib/auto-apply.js at that release's commit, called in this process as start's `upgrade --apply-auto` child calls it;
+// the child takes no test argument by design, so the registry and the root reach it only here): its 72-hour wait, its
+// checks, its install. (Both releases are published 100 h back, so the wait runs from first seen: the publish-time
+// branch of 1.0.1's wait is not exercised.)
+test('the 1.0 path, automatic: a 1.0.1 home that turned them on is upgraded by its own auto-apply, 71 h waits, 73 h installs this tree, and it starts', {timeout: 2400000, skip}, async () => {
+  await world(async (w) => {
+    const {home, env, at} = await installedHome(w, {tree: (dir, version) => h.treeAt(h.RELEASE_1_0_1, dir, version), version: '1.0.1'});
+    // on, as a 1.0 user turned it on: the home's own `upgrade --auto on`, a yes at a terminal
+    const on = c.chainIo(env, ['y']);
+    assert.strictEqual(await c.upgradeFromHome(home, on, w.fromNpm, {auto: 'on'}), 0, `${on.out}\n${on.err}`);
+    assert.strictEqual(settingsOf(home).autoUpgrade, true, 'turned on by 1.0.1\'s own code');
+    await publishNext(w, env, at, {version: '1.1.0'});
+    const T0 = Date.now();
+    const apply = (dt) => c.autoApplyFromHome(home, c.chainIo(env), w.fromNpm, T0 + dt);
+    const seen = await apply(0);
+    assert.strictEqual(seen.outcome, 'waiting', JSON.stringify(seen));
+    assert.match(seen.line, /ch-local 1\.1\.0 is available; it installs automatically after /);
+    assert.strictEqual((await apply(71 * H)).outcome, 'waiting', '71 h after it was first seen: too soon');
+    const done = await apply(73 * H);
+    assert.strictEqual(done.outcome, 'installed', JSON.stringify(done));
+    assert.match(done.line, /^upgraded ch-local 1\.0\.1 -> 1\.1\.0; .*rollback undoes it/);
+    assert.strictEqual(h.launcherVersion(home), '1.1.0');
+    assert.ok(fs.existsSync(path.join(home, 'previous', 'app')), 'release 1.0.1 kept for rollback');
+    const s = await h.startAndCall(home, w.work, env);
+    assert.deepStrictEqual(s.tools, TOOLS, 'this tree starts on the home 1.0.1 made and upgraded');
+  });
+});
+
 // until get() is true, within ms, polled: something observable, never a fixed sleep
 async function until(get, ms, what) {
   for (const end = Date.now() + ms; Date.now() < end;) { if (get()) return; await new Promise((r) => setTimeout(r, 200)); }
