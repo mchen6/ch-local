@@ -43,9 +43,9 @@
 One page per client:
 
 - [Claude Code](claude-code.md)
-- [Cursor](cursor.md)
-- [VS Code (Copilot)](vscode.md)
-- [Codex CLI](codex.md)
+- [Cursor (now Grok Build)](cursor.md)
+- [VS Code (Copilot) or Copilot CLI](vscode.md)
+- [Codex](codex.md)
 - [Claude Desktop](claude-desktop.md)
 
 No client has been run on macOS yet; on macOS, install and uninstall are checked automatically (the acceptance run).
