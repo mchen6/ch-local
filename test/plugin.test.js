@@ -36,6 +36,18 @@ test('the marketplace lists ch-packs from this repository\'s plugin directory at
   assert.strictEqual(json(path.join(PLUGIN, '.claude-plugin', 'plugin.json')).name, 'ch-packs');
 });
 
+// The plugin's version is the release's (package.json's): Claude Code keys an
+// installed plugin's cache by that version and updates it only when the
+// string changes, so a version that stood still would leave every install on
+// its old copy (the release checklist's item 28). A plain x.y.z, as upgrade
+// reads it (lib/npm-upgrade.js pluginVersionOf): any other shape there would
+// drop the plugin step without a word.
+test('the plugin\'s version is package.json\'s, a plain x.y.z', () => {
+  const version = json(path.join(PLUGIN, '.claude-plugin', 'plugin.json')).version;
+  assert.strictEqual(version, require('../package.json').version);
+  assert.match(version, /^\d+\.\d+\.\d+$/, 'upgrade reads only a plain x.y.z plugin version');
+});
+
 // the plugin's entry runs `session`, as every entry clients add does: the
 // shared runtime through the installed shim when it can be used, else the
 // session's own (B's #120; the reviewer, 2026-11-21). launch.js passes the
