@@ -1,4 +1,7 @@
 {
   "commit": "63d7faf6a162b23a1813c2af3b12659f81e031ec",
-  "version": "0.1.0-from.63d7faf6"
+  "release": "0.1.0",
+  "installedAs": "0.1.0-from.63d7faf6",
+  "shape": "unreleased",
+  "about": "unreleased shape (a checkout install of the release commit): the record says unreleased, the packs' from is an unreleased hash, the launcher is 0.1.0-from.<commit>; not the home an npm install of the release makes"
 }

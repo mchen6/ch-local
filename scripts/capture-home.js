@@ -41,6 +41,9 @@ if (commit == null || label == null || !/^[a-z0-9][a-z0-9.-]*$/.test(label) || r
 // previous/), run state (run/) and the history log are a release's own or
 // this machine's -- rebuilt by every install, or holding this machine's
 // paths -- and are never captured.
+// what from.json says of the shape: a checkout install of the release
+// commit, not the home npm's install of that release makes
+const SHAPE_ABOUT = 'unreleased shape (a checkout install of the release commit): the record says unreleased, the packs\' from is an unreleased hash, the launcher is 0.1.0-from.<commit>; not the home an npm install of the release makes';
 const KEEP = ['modules.json', 'settings.json', 'installed-clients.json', 'upgrade-check.json', 'credentials', 'module-store', 'own.json', 'own'];
 // own.json records the folder each own module was added from, an absolute
 // path of the capturing machine's: it is replaced by this one, in that file
@@ -87,15 +90,16 @@ const OWN_FROM = '/own-module-source';
       if (fs.existsSync(src)) fs.cpSync(src, path.join(dest, 'home', name), {recursive: true});
     }
     // (the own copies are kept read-only in a home; git keeps no modes, so
-    // the fixture is made writable by its owner, as a checkout is)
+    // they are made writable by their owner, as a checkout is, and
+    // test/home-formats.test.js locks them again; nothing else is touched)
     const writable = (p) => {
       const st = fs.lstatSync(p);
       if (st.isDirectory()) { fs.chmodSync(p, 0o755); fs.readdirSync(p).forEach((n) => writable(path.join(p, n))); }
       else if (st.isFile()) fs.chmodSync(p, (st.mode & 0o111) !== 0 ? 0o755 : 0o644);
     };
-    writable(path.join(dest, 'home'));
+    if (fs.existsSync(path.join(dest, 'home', 'own'))) writable(path.join(dest, 'home', 'own'));
     fs.writeFileSync(path.join(dest, 'expected.json'), JSON.stringify(expected, null, 2) + '\n');
-    fs.writeFileSync(path.join(dest, 'from.json'), JSON.stringify({commit: full, release, installedAs: rel.version, shape: 'unreleased'}, null, 2) + '\n');
+    fs.writeFileSync(path.join(dest, 'from.json'), JSON.stringify({commit: full, release, installedAs: rel.version, shape: 'unreleased', about: SHAPE_ABOUT}, null, 2) + '\n');
     // (nothing of this machine's in a fixture: a path under the temporary
     // home, the user's home or the node binary refuses the capture)
     // (each in either spelling: as given and by its real path -- /private/var

@@ -265,7 +265,8 @@ function summaryWith(code, env) {
       own = r == null ? {record: null} : {v: r.v, modules: Object.fromEntries(Object.keys(r.modules).sort()
         .map((n) => [n, {...r.modules[n], copy: copyState(where, n, r.modules[n].tree)}]))};
     } catch (err) {
-      own = {error: homeless(err.message), code: err.code || null};
+      // (by its words, without this machine's paths: the home's, the tree's)
+      own = {error: homeless(err.message).split(code).join('<code>'), code: err.code || null};
     }
   }
   return plain({
