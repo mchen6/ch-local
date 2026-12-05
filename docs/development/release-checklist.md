@@ -403,9 +403,11 @@ with the pins and floors moved to match.
       before-a-release text. The plugin's own version
       (`clients/claude-code/.claude-plugin/plugin.json`) moves with
       package.json's in the same commit: Claude Code updates an installed
-      plugin only when that string changes, so a version that stood still
-      would leave every install on its old copy. `test/plugin.test.js` pins
-      it to package.json's.
+      plugin only when that string changes (Claude Code's plugin docs,
+      "Release a new version":
+      https://code.claude.com/docs/en/plugins/host-marketplace), so a
+      version that stood still would leave every install on its old copy.
+      `test/plugin.test.js` pins it to package.json's.
     - Check:
       - the runtime lockfile's dependencies are the ones the release
         candidate ran, and any that moved is a stop until it is ruled on;
