@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "modules": {
+    "upgrade-own-probe": {
+      "tree": "3f3faca047d81ed601eea81bca2c7cb9e0bc9a1000b42895659e9378639be677",
+      "version": "1.0.0",
+      "friendlyName": "upgrade-own-probe",
+      "addedAt": "2026-12-05T04:21:45.982Z",
+      "from": "/own-module-source",
+      "calls": []
+    }
+  }
+}
