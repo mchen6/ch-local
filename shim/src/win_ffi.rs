@@ -410,7 +410,10 @@ pub const CREATE_SUSPENDED: u32 = windows_sys::Win32::System::Threading::CREATE_
 /// running already, does not count as the start resumed); otherwise the first error. A thread whose count was above 1
 /// counts as resumed: the suspension this process made is lifted, and one something else added (a debugger's, a security
 /// product's) is left for it to lift, so the child runs when it does, or meets its timeout. The snapshot handle and each
-/// thread handle are closed on every path.
+/// thread handle are closed on every path. A walk of the snapshot that stops on an error other than its end is that
+/// error. (The snapshot holds every thread on the system, taken under the children's lock: a cost of each conditions
+/// start, of milliseconds on a busy host; the thread handle `CreateProcessW` returns would avoid it, a spawn std does not
+/// give.)
 pub fn resume_threads(pid: u32) -> io::Result<()> {
     // SAFETY: a thread snapshot of the whole system (the pid argument is ignored for threads); the handle, if valid, is
     // closed below on every path.
@@ -446,6 +449,11 @@ pub fn resume_threads(pid: u32) -> io::Result<()> {
         }
         // SAFETY: as above.
         ok = unsafe { Thread32Next(snap, &mut entry) } != 0;
+    }
+    // (the walk ends with ERROR_NO_MORE_FILES; any other error is its own, read before the handle closes)
+    let walk = io::Error::last_os_error();
+    if walk.raw_os_error() != Some(windows_sys::Win32::Foundation::ERROR_NO_MORE_FILES as i32) {
+        failed.get_or_insert(walk);
     }
     // SAFETY: snap was opened above and is closed once.
     unsafe { CloseHandle(snap) };

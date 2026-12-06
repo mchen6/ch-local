@@ -199,11 +199,11 @@ thread_local! {
 }
 
 /// After a start that couldn't be resumed: whether waiting for the child is sure to end. Only when the child is ending,
-/// killed by its own handle or ended through the job it joined; a wait on a suspended process that neither reached
-/// would never return, and holds the children's lock.
+/// ended through the job it joined (`job_ended`, false when it joined none) or killed by its own handle; a wait on a
+/// suspended process that neither reached would never return, and holds the children's lock.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn wait_ends(joined: bool, job_ended: bool, killed: bool) -> bool {
-    killed || (joined && job_ended)
+fn wait_ends(job_ended: bool, killed: bool) -> bool {
+    job_ended || killed
 }
 
 /// Runs the child for the client `for_pid`; what it printed, or why it failed. A shim with no parent, or one it can't
@@ -259,15 +259,25 @@ pub fn run(
                 let joined = j.assign(&spawned).is_ok();
                 // (started suspended: it runs from here; one that can't be resumed would only wait out its timeout, so it
                 // is ended, through its job if it joined and by its own kill, and waited for only if one of them ended it,
-                // never blocking the lock on a process that may not end)
+                // never blocking the lock on a process that may not end. One that joined is ended anyway when its job's
+                // handle closes, on the return; one that joined none, and whose kill failed, is left suspended, with
+                // nothing left to end it by: the reason names its pid)
                 if let Err(e) = crate::win_ffi::resume_threads(spawned.id()) {
                     let job_ended = joined && j.terminate().is_ok();
                     let killed = spawned.kill().is_ok();
-                    if wait_ends(joined, job_ended, killed) {
+                    if wait_ends(job_ended, killed) {
                         let _ = spawned.wait();
                         return Err(format!("the conditions child could not be started ({e})"));
                     }
-                    return Err(format!("the conditions child could not be started ({e}), and could not be ended"));
+                    if joined {
+                        return Err(format!(
+                            "the conditions child could not be started ({e}); its job ends it as it closes"
+                        ));
+                    }
+                    return Err(format!(
+                        "the conditions child could not be started ({e}), and could not be ended: process {} is left suspended",
+                        spawned.id()
+                    ));
                 }
                 joined.then_some(j)
             }
@@ -356,11 +366,21 @@ mod tests {
     /// ended, with a kill that failed too, leaves it suspended, and a wait on it would never return.
     #[test]
     fn a_child_that_could_not_be_resumed_is_waited_for_only_when_something_ended_it() {
-        assert!(wait_ends(true, true, false));
-        assert!(wait_ends(false, false, true));
-        assert!(wait_ends(true, false, true));
-        assert!(!wait_ends(true, false, false), "joined, but neither the job nor the kill ended it");
-        assert!(!wait_ends(false, false, false));
+        assert!(wait_ends(true, false), "ended through its job");
+        assert!(wait_ends(false, true), "killed by its own handle");
+        assert!(wait_ends(true, true));
+        assert!(!wait_ends(false, false), "neither the job nor the kill ended it");
+    }
+
+    /// Removes its files when dropped: on every path, a failed assert included.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    struct Remove(Vec<std::path::PathBuf>);
+    impl Drop for Remove {
+        fn drop(&mut self) {
+            for p in &self.0 {
+                let _ = std::fs::remove_file(p);
+            }
+        }
     }
 
     fn vectors() -> Value {
@@ -479,6 +499,7 @@ mod tests {
         let dir = std::env::temp_dir();
         let pid = dir.join(format!("ch-shim-tree-{}.pid", std::process::id()));
         let script = dir.join(format!("ch-shim-tree-{}.js", std::process::id()));
+        let _remove = Remove(vec![pid.clone(), script.clone(), pid.with_extension("pid.part")]);
         // (a grandchild that would live a minute; its pid written whole, then the child waits as long. Detached, so it is
         // outside the kill-on-close job Node's libuv keeps for the children it starts: only the shim's job ends it)
         std::fs::write(
@@ -507,7 +528,6 @@ mod tests {
         assert!(crate::win_ffi::process_alive(grandchild), "the grandchild never ran");
         children.kill_all();
         let _ = handle.join().unwrap();
-        let _ = (std::fs::remove_file(&pid), std::fs::remove_file(&script));
         let until = Instant::now() + Duration::from_secs(5);
         while crate::win_ffi::process_alive(grandchild) && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(50));
@@ -530,15 +550,6 @@ mod tests {
         let dir = std::env::temp_dir();
         let pid = dir.join(format!("ch-shim-early-{}.pid", std::process::id()));
         let script = dir.join(format!("ch-shim-early-{}.js", std::process::id()));
-        // (removed on every path, a failed assert included)
-        struct Remove(Vec<std::path::PathBuf>);
-        impl Drop for Remove {
-            fn drop(&mut self) {
-                for p in &self.0 {
-                    let _ = std::fs::remove_file(p);
-                }
-            }
-        }
         let _remove = Remove(vec![pid.clone(), script.clone(), pid.with_extension("pid.part")]);
         // (its first act: a grandchild that would live a minute, its pid written whole; then the child waits as long. Detached,
         // so it is outside the kill-on-close job Node's libuv keeps for the children it starts: only the shim's job, if the
@@ -569,14 +580,12 @@ mod tests {
             // (the run's own answer says why: a start that failed, say)
             children.kill_all();
             let ran = handle.join().unwrap();
-            let _ = std::fs::remove_file(&script);
             panic!("the child never started its grandchild: {ran:?}");
         }
         let grandchild: u32 = std::fs::read_to_string(&pid).unwrap().trim().parse().unwrap();
         assert!(crate::win_ffi::process_alive(grandchild), "the grandchild never ran");
         children.kill_all();
         let _ = handle.join().unwrap();
-        let _ = (std::fs::remove_file(&pid), std::fs::remove_file(&script));
         let until = Instant::now() + Duration::from_secs(5);
         while crate::win_ffi::process_alive(grandchild) && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(50));
