@@ -222,31 +222,37 @@ fn after_unresumed<C>(
     joined: bool,
     terminate: impl FnOnce() -> bool,
     kill: impl FnOnce(&mut C) -> Result<(), String>,
-    exited: impl FnOnce(&mut C) -> bool,
+    exited: impl FnOnce(&mut C) -> Result<(), String>,
 ) -> Unresumed {
     let job_ended = joined && terminate();
     let killed = kill(child);
-    if (job_ended || killed.is_ok()) && exited(child) {
-        return Unresumed::Ended;
+    let mut waited = None;
+    if job_ended || killed.is_ok() {
+        match exited(child) {
+            Ok(()) => return Unresumed::Ended,
+            Err(why) => waited = Some(why),
+        }
     }
     if joined {
         return Unresumed::JobCloses;
     }
-    Unresumed::Left(match killed {
-        Err(e) => e,
-        Ok(()) => "it had not exited 2 seconds after its kill".to_string(),
+    Unresumed::Left(match (killed, waited) {
+        (Err(e), _) => e,
+        (Ok(()), Some(why)) => why,
+        (Ok(()), None) => String::new(),
     })
 }
 
-/// Whether `child` exits within `bound`: polled, never a wait that may not return.
+/// Whether `child` exits within `bound`: polled, never a wait that may not return; if not, why not.
 #[cfg(windows)]
-fn exits_within(child: &mut std::process::Child, bound: Duration) -> bool {
+fn exits_within(child: &mut std::process::Child, bound: Duration) -> Result<(), String> {
     let until = Instant::now() + bound;
     loop {
         match child.try_wait() {
-            Ok(Some(_)) => return true,
+            Ok(Some(_)) => return Ok(()),
             Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
-            _ => return false,
+            Ok(None) => return Err(format!("it had not exited {} s after its kill", bound.as_secs())),
+            Err(e) => return Err(format!("its exit could not be read: {e}")),
         }
     }
 }
@@ -424,7 +430,7 @@ mod tests {
     /// nothing waits.
     #[test]
     fn a_child_that_could_not_be_resumed_is_waited_for_only_when_something_ended_it() {
-        let no = |_: &mut ()| -> bool { panic!("waited for a child nothing ended") };
+        let no = |_: &mut ()| -> Result<(), String> { panic!("waited for a child nothing ended") };
         assert_eq!(
             after_unresumed(
                 &mut (),
@@ -435,14 +441,17 @@ mod tests {
             ),
             Unresumed::Left("denied".into())
         );
-        assert_eq!(after_unresumed(&mut (), true, || true, |_| Err("denied".into()), |_| true), Unresumed::Ended);
-        assert_eq!(after_unresumed(&mut (), false, || panic!("asked"), |_| Ok(()), |_| true), Unresumed::Ended);
+        assert_eq!(after_unresumed(&mut (), true, || true, |_| Err("denied".into()), |_| Ok(())), Unresumed::Ended);
+        assert_eq!(after_unresumed(&mut (), false, || panic!("asked"), |_| Ok(()), |_| Ok(())), Unresumed::Ended);
         assert_eq!(after_unresumed(&mut (), true, || false, |_| Err("denied".into()), no), Unresumed::JobCloses);
         // (a kill that answered Ok but didn't end it within the bound: not waited for again)
-        assert_eq!(after_unresumed(&mut (), true, || false, |_| Ok(()), |_| false), Unresumed::JobCloses);
         assert_eq!(
-            after_unresumed(&mut (), false, || panic!("asked"), |_| Ok(()), |_| false),
-            Unresumed::Left("it had not exited 2 seconds after its kill".into())
+            after_unresumed(&mut (), true, || false, |_| Ok(()), |_| Err("not yet".into())),
+            Unresumed::JobCloses
+        );
+        assert_eq!(
+            after_unresumed(&mut (), false, || panic!("asked"), |_| Ok(()), |_| Err("not yet".into())),
+            Unresumed::Left("not yet".into())
         );
     }
 
@@ -616,10 +625,11 @@ mod tests {
     }
 
     /// A start that can't be resumed answers at once that the child could not be started, the child ended through its job
-    /// and waited for, never left to its timeout; and the relay's end isn't held up by it.
+    /// and waited for, never left to its timeout (a short one here: a runner that made no job would meet it, and its
+    /// answer says so), and nothing of it is left registered.
     #[cfg(windows)]
     #[test]
-    fn on_windows_a_start_that_cannot_be_resumed_fails_at_once_and_holds_nothing_up() {
+    fn on_windows_a_start_that_cannot_be_resumed_fails_at_once_and_leaves_nothing_registered() {
         let node = match Command::new("node").args(["-p", "process.execPath"]).output() {
             Ok(o) => String::from_utf8(o.stdout).unwrap().trim().to_string(),
             Err(_) => {
@@ -637,13 +647,12 @@ mod tests {
         let env = child_env(std::env::vars_os());
         let r = std::thread::spawn(move || {
             FAIL_RESUME.with(|f| f.set(true));
-            run(&shim, std::path::Path::new("C:\\h"), Parent::Pid(1), env, Duration::from_secs(60), &theirs)
+            run(&shim, std::path::Path::new("C:\\h"), Parent::Pid(1), env, Duration::from_secs(15), &theirs)
         })
         .join()
         .unwrap();
         assert_eq!(r, Err("the conditions child could not be started (refused by the test)".to_string()));
         assert!(started.elapsed() < Duration::from_secs(15), "it waited: {:?}", started.elapsed());
-        children.kill_all();
         assert!(children.none_running());
     }
 
