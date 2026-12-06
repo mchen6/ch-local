@@ -58,7 +58,7 @@ impl Running {
     fn kill(&mut self) {
         #[cfg(windows)]
         if let Some(job) = &self.job {
-            job.terminate();
+            let _ = job.terminate();
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -82,7 +82,7 @@ impl Children {
     }
 
     /// Whether no child runs (tests).
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     fn none_running(&self) -> bool {
         self.0.lock().map(|r| r.running.is_empty()).unwrap_or(false)
     }
@@ -191,6 +191,72 @@ pub fn client_frame(seq: Option<u64>, printed: Result<Vec<u8>, String>) -> Vec<u
     out
 }
 
+// Tests: a pause between the child's spawn and its joining the job, set on the thread that runs it; a child that ran before
+// it joined, and started something, would show it
+// (and a resume refused, as if the system had refused it)
+#[cfg(all(test, windows))]
+thread_local! {
+    static BEFORE_ASSIGN: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+    static FAIL_RESUME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// How a start that couldn't be resumed ends.
+#[derive(Debug, PartialEq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+enum Unresumed {
+    /// Ended, and waited for.
+    Ended,
+    /// In the job it joined, which ends it as its handle closes.
+    JobCloses,
+    /// Neither: why its kill didn't end it.
+    Left(String),
+}
+
+/// After a start that couldn't be resumed: the child is ended through its job only if it joined one (`terminate` is
+/// asked only then: an empty job's terminate succeeds and ends nothing) and by its own `kill`, and waited for, bounded
+/// (`exited`), only if one of them succeeded. A wait on a process that neither ended would not return, and holds the
+/// children's lock.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn after_unresumed<C>(
+    child: &mut C,
+    joined: bool,
+    terminate: impl FnOnce() -> bool,
+    kill: impl FnOnce(&mut C) -> Result<(), String>,
+    exited: impl FnOnce(&mut C) -> Result<(), String>,
+) -> Unresumed {
+    let job_ended = joined && terminate();
+    let killed = kill(child);
+    let mut waited = None;
+    if job_ended || killed.is_ok() {
+        match exited(child) {
+            Ok(()) => return Unresumed::Ended,
+            Err(why) => waited = Some(why),
+        }
+    }
+    if joined {
+        return Unresumed::JobCloses;
+    }
+    Unresumed::Left(match (killed, waited) {
+        (Err(e), _) => e,
+        (Ok(()), Some(why)) => why,
+        (Ok(()), None) => String::new(),
+    })
+}
+
+/// Whether `child` exits within `bound`: polled, never a wait that may not return; if not, why not.
+#[cfg(windows)]
+fn exits_within(child: &mut std::process::Child, bound: Duration) -> Result<(), String> {
+    let until = Instant::now() + bound;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return Ok(()),
+            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) => return Err(format!("it had not exited {} s after its kill", bound.as_secs())),
+            Err(e) => return Err(format!("its exit could not be read: {e}")),
+        }
+    }
+}
+
 /// Runs the child for the client `for_pid`; what it printed, or why it failed. A shim with no parent, or one it can't
 /// read, starts no child: the check fails with why (the conditions-failed hand-over says it), never run for process 0.
 pub fn run(
@@ -223,14 +289,63 @@ pub fn run(
         if r.stopped {
             return Err("the shim has stopped relaying".into());
         }
-        // (Windows: in a job that kills its tree, made before the spawn so that only the assign sits between the child's
-        // start and its joining it, a gap that remains, though Node's start makes it far shorter than any process it
-        // starts; a job that can't be made, or joined, leaves the child to its own kill)
+        // (Windows: in a job that kills its tree. The child starts suspended, joins the job, and only then runs, so nothing
+        // it starts is outside it. A job that can't be made, or joined, leaves the child to run outside one, to its own
+        // kill, as before)
         #[cfg(windows)]
         let job = crate::win_ffi::Job::kill_on_close().ok();
-        let mut spawned = cmd.spawn().map_err(|e| format!("the conditions child could not be started ({e})"))?;
         #[cfg(windows)]
-        let job = job.filter(|j| j.assign(&spawned).is_ok());
+        if job.is_some() {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(crate::win_ffi::CREATE_SUSPENDED);
+        }
+        let mut spawned = cmd.spawn().map_err(|e| format!("the conditions child could not be started ({e})"))?;
+        #[cfg(all(test, windows))]
+        if let Some(pause) = BEFORE_ASSIGN.with(|p| p.get()) {
+            std::thread::sleep(pause);
+        }
+        #[cfg(windows)]
+        let job = match job {
+            Some(j) => {
+                let joined = j.assign(&spawned).is_ok();
+                // (started suspended: it runs from here; one that can't be resumed would only wait out its timeout, so it
+                // is ended as after_unresumed says. One that joined is ended anyway when its job's handle closes, on the
+                // return; one that joined none, and that its kill didn't end, may still be there, suspended or running (a resume
+                // can fail after its first thread ran), with nothing left to end it by: the reason names its pid and how
+                // to end it)
+                #[cfg(all(test, windows))]
+                let refused = FAIL_RESUME.with(|f| f.get());
+                #[cfg(not(test))]
+                let refused = false;
+                let resumed = if refused {
+                    Err(std::io::Error::other("refused by the test"))
+                } else {
+                    crate::win_ffi::resume_threads(spawned.id())
+                };
+                if let Err(e) = resumed {
+                    let pid = spawned.id();
+                    return Err(
+                        match after_unresumed(
+                            &mut spawned,
+                            joined,
+                            || j.terminate().is_ok(),
+                            |c| c.kill().map_err(|e| e.to_string()),
+                            |c| exits_within(c, Duration::from_secs(2)),
+                        ) {
+                            Unresumed::Ended => format!("the conditions child could not be started ({e})"),
+                            Unresumed::JobCloses => {
+                                format!("the conditions child could not be started ({e}); its job ends it as it closes")
+                            }
+                            Unresumed::Left(why) => format!(
+                                "the conditions child could not be started ({e}), and could not be ended ({why}): process {pid} may still be there, suspended or running; end it with `taskkill /PID {pid} /T /F`"
+                            ),
+                        },
+                    );
+                }
+                joined.then_some(j)
+            }
+            None => None,
+        };
         let stdout = spawned.stdout.take().expect("piped");
         let running = std::sync::Arc::new(std::sync::Mutex::new(Running {
             child: spawned,
@@ -309,6 +424,47 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A child that couldn't be resumed is waited for only when something ended it: its job's terminate is asked only
+    /// when it joined one (an empty job's terminate succeeds and ends nothing), and with no job and a failed kill
+    /// nothing waits.
+    #[test]
+    fn a_child_that_could_not_be_resumed_is_waited_for_only_when_something_ended_it() {
+        let no = |_: &mut ()| -> Result<(), String> { panic!("waited for a child nothing ended") };
+        assert_eq!(
+            after_unresumed(
+                &mut (),
+                false,
+                || panic!("an empty job's terminate was asked"),
+                |_| Err("denied".into()),
+                no
+            ),
+            Unresumed::Left("denied".into())
+        );
+        assert_eq!(after_unresumed(&mut (), true, || true, |_| Err("denied".into()), |_| Ok(())), Unresumed::Ended);
+        assert_eq!(after_unresumed(&mut (), false, || panic!("asked"), |_| Ok(()), |_| Ok(())), Unresumed::Ended);
+        assert_eq!(after_unresumed(&mut (), true, || false, |_| Err("denied".into()), no), Unresumed::JobCloses);
+        // (a kill that answered Ok but didn't end it within the bound: not waited for again)
+        assert_eq!(
+            after_unresumed(&mut (), true, || false, |_| Ok(()), |_| Err("not yet".into())),
+            Unresumed::JobCloses
+        );
+        assert_eq!(
+            after_unresumed(&mut (), false, || panic!("asked"), |_| Ok(()), |_| Err("not yet".into())),
+            Unresumed::Left("not yet".into())
+        );
+    }
+
+    /// Removes its files when dropped: on every path, a failed assert included.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    struct Remove(Vec<std::path::PathBuf>);
+    impl Drop for Remove {
+        fn drop(&mut self) {
+            for p in &self.0 {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
 
     fn vectors() -> Value {
         serde_json::from_str(include_str!("../tests/vectors/contract-2.json")).unwrap()
@@ -426,11 +582,13 @@ mod tests {
         let dir = std::env::temp_dir();
         let pid = dir.join(format!("ch-shim-tree-{}.pid", std::process::id()));
         let script = dir.join(format!("ch-shim-tree-{}.js", std::process::id()));
-        // (a grandchild that would live a minute; its pid written whole, then the child waits as long)
+        let _remove = Remove(vec![pid.clone(), script.clone(), pid.with_extension("pid.part")]);
+        // (a grandchild that would live a minute; its pid written whole, then the child waits as long. Detached, so it is
+        // outside the kill-on-close job Node's libuv keeps for the children it starts: only the shim's job ends it)
         std::fs::write(
             &script,
             format!(
-                "const g = require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {{}}, 60000)'], {{stdio: 'ignore'}}); \
+                "const g = require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {{}}, 60000)'], {{stdio: 'ignore', detached: true}}); \
                  const fs = require('fs'); fs.writeFileSync({p} + '.part', String(g.pid)); fs.renameSync({p} + '.part', {p}); \
                  setTimeout(() => {{}}, 60000);",
                 p = serde_json::to_string(&pid.to_string_lossy()).unwrap()
@@ -449,16 +607,115 @@ mod tests {
         while !pid.exists() && started.elapsed() < Duration::from_secs(20) {
             std::thread::sleep(Duration::from_millis(50));
         }
+        if !pid.exists() {
+            // (the run's own answer says why: a start that failed, say)
+            children.kill_all();
+            let ran = handle.join().unwrap();
+            panic!("the child never started its grandchild: {ran:?}");
+        }
         let grandchild: u32 = std::fs::read_to_string(&pid).unwrap().trim().parse().unwrap();
         assert!(crate::win_ffi::process_alive(grandchild), "the grandchild never ran");
         children.kill_all();
         let _ = handle.join().unwrap();
-        let _ = (std::fs::remove_file(&pid), std::fs::remove_file(&script));
         let until = Instant::now() + Duration::from_secs(5);
         while crate::win_ffi::process_alive(grandchild) && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(50));
         }
         assert!(!crate::win_ffi::process_alive(grandchild), "what the child started outlived it");
+    }
+
+    /// A start that can't be resumed answers at once that the child could not be started, the child ended through its job
+    /// and waited for, never left to its timeout (a short one here: a runner that made no job would meet it, and its
+    /// answer says so), and nothing of it is left registered.
+    #[cfg(windows)]
+    #[test]
+    fn on_windows_a_start_that_cannot_be_resumed_fails_at_once_and_leaves_nothing_registered() {
+        let node = match Command::new("node").args(["-p", "process.execPath"]).output() {
+            Ok(o) => String::from_utf8(o.stdout).unwrap().trim().to_string(),
+            Err(_) => {
+                assert!(std::env::var("CI").is_err(), "node is needed for this test in CI");
+                return;
+            }
+        };
+        let script = std::env::temp_dir().join(format!("ch-shim-unresumed-{}.js", std::process::id()));
+        let _remove = Remove(vec![script.clone()]);
+        std::fs::write(&script, "setTimeout(() => {}, 60000);").unwrap();
+        let shim = ShimInfo { node: node.into(), ch_local: script.clone(), env: vec![] };
+        let children = Children::default();
+        let theirs = children.clone();
+        let started = Instant::now();
+        let env = child_env(std::env::vars_os());
+        let r = std::thread::spawn(move || {
+            FAIL_RESUME.with(|f| f.set(true));
+            run(&shim, std::path::Path::new("C:\\h"), Parent::Pid(1), env, Duration::from_secs(15), &theirs)
+        })
+        .join()
+        .unwrap();
+        assert_eq!(r, Err("the conditions child could not be started (refused by the test)".to_string()));
+        assert!(started.elapsed() < Duration::from_secs(15), "it waited: {:?}", started.elapsed());
+        assert!(children.none_running());
+    }
+
+    /// The child joins its job before it runs at all: what it starts at once is in the job too, however long the spawn takes
+    /// to reach the assign (a pause there, here, which a child already running would outrun).
+    #[cfg(windows)]
+    #[test]
+    fn on_windows_what_the_child_starts_at_once_is_in_its_job_whatever_the_gap_before_the_assign() {
+        let node = match Command::new("node").args(["-p", "process.execPath"]).output() {
+            Ok(o) => String::from_utf8(o.stdout).unwrap().trim().to_string(),
+            Err(_) => {
+                assert!(std::env::var("CI").is_err(), "node is needed for this test in CI");
+                return;
+            }
+        };
+        let dir = std::env::temp_dir();
+        let pid = dir.join(format!("ch-shim-early-{}.pid", std::process::id()));
+        let script = dir.join(format!("ch-shim-early-{}.js", std::process::id()));
+        let _remove = Remove(vec![pid.clone(), script.clone(), pid.with_extension("pid.part")]);
+        // (its first act: a grandchild that would live a minute, its pid written whole; then the child waits as long. Detached,
+        // so it is outside the kill-on-close job Node's libuv keeps for the children it starts: only the shim's job, if the
+        // child was in it when it started the grandchild, ends it with the child)
+        std::fs::write(
+            &script,
+            format!(
+                "const g = require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {{}}, 60000)'], {{stdio: 'ignore', detached: true}}); \
+                 const fs = require('fs'); fs.writeFileSync({p} + '.part', String(g.pid)); fs.renameSync({p} + '.part', {p}); \
+                 setTimeout(() => {{}}, 60000);",
+                p = serde_json::to_string(&pid.to_string_lossy()).unwrap()
+            ),
+        )
+        .unwrap();
+        let shim = ShimInfo { node: node.into(), ch_local: script.clone(), env: vec![] };
+        let children = Children::default();
+        let theirs = children.clone();
+        let started = Instant::now();
+        let env = child_env(std::env::vars_os());
+        let handle = std::thread::spawn(move || {
+            BEFORE_ASSIGN.with(|p| p.set(Some(Duration::from_secs(5))));
+            run(&shim, std::path::Path::new("C:\\h"), Parent::Pid(1), env, Duration::from_secs(60), &theirs)
+        });
+        while !pid.exists() && started.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if !pid.exists() {
+            // (the run's own answer says why: a start that failed, say)
+            children.kill_all();
+            let ran = handle.join().unwrap();
+            panic!("the child never started its grandchild: {ran:?}");
+        }
+        let grandchild: u32 = std::fs::read_to_string(&pid).unwrap().trim().parse().unwrap();
+        assert!(crate::win_ffi::process_alive(grandchild), "the grandchild never ran");
+        children.kill_all();
+        let _ = handle.join().unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        while crate::win_ffi::process_alive(grandchild) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        // (one that escaped ends on its own within the minute: never killed here by a pid that could be reused)
+        assert!(
+            !crate::win_ffi::process_alive(grandchild),
+            "what the child started before it joined its job outlived it"
+        );
     }
 
     #[cfg(windows)]
