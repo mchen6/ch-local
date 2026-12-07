@@ -481,3 +481,97 @@ test('runtimeEnv: the locale and extras by any case on win32; never a proxy vari
   const posix = shimConfig.runtimeEnv({PATH: '/bin', HTTPS_PROXY: 'http://proxy.example:3128', no_proxy: 'localhost', ALL_PROXY: 'x', NODE_USE_ENV_PROXY: '1'}, 'linux');
   assert.deepStrictEqual(Object.keys(posix), ['PATH']);
 });
+
+// The PATH ch-local gives the shared runtime (shim.json's, the daemon's and
+// every runtime's environment) leaves out what a project or another user
+// could put a `gh` in: node_modules/.bin, node-gyp-bin, relative and empty
+// entries, any folder others can write in, sticky or not, and a folder not
+// there yet under one
+test('the runtime\'s PATH leaves out a project\'s tools, relative and empty entries, and folders others can write in or could make', {skip: process.platform === 'win32' && 'POSIX modes'}, () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-path-')));
+  const project = path.join(root, 'project', 'node_modules', '.bin');
+  fs.mkdirSync(project, {recursive: true});
+  const gyp = path.join(root, 'npm', 'node-gyp-bin');
+  fs.mkdirSync(gyp, {recursive: true});
+  const open = path.join(root, 'open');
+  fs.mkdirSync(open);
+  fs.chmodSync(open, 0o777);
+  const sticky = path.join(root, 'sticky');
+  fs.mkdirSync(sticky);
+  fs.chmodSync(sticky, 0o1777);
+  const good = path.join(root, 'bin');
+  fs.mkdirSync(good, {mode: 0o755});
+  fs.chmodSync(good, 0o755);
+  try {
+    // (a folder not there yet: judged by the nearest one above it that is --
+    // under a folder others can write in, sticky or not, it is left out,
+    // since another user could make it; under any other, kept)
+    const later = (d) => path.join(d, 'later', 'bin');
+    const PATH = [project, gyp, 'relative/bin', '', open, later(open), sticky, later(sticky), good, later(good), '/usr/bin'].join(':');
+    const env = shimConfig.allowedEnv({PATH, HOME: '/home/dev'}, process.platform);
+    assert.strictEqual(env.PATH, [good, later(good), '/usr/bin'].join(':'));
+    const body = shimConfig.shimJsonFor({node: process.execPath, home: '/home/dev/.countinghouse', env: {PATH}, platform: process.platform});
+    assert.strictEqual(body.env.PATH, env.PATH, 'shim.json the same');
+    assert.strictEqual(shimConfig.runtimeEnv({PATH}, process.platform).PATH, env.PATH, 'a per-session runtime the same');
+  } finally {
+    fs.chmodSync(open, 0o700);
+    fs.rmSync(root, {recursive: true, force: true});
+  }
+});
+
+// Group write is others' write unless the folder's group is this user's own
+// private group: named as the user, with no members, and no other user's
+// primary group; group data that can't be read leaves the folder out
+test('the runtime\'s PATH keeps a folder only this user\'s private group can write in, and leaves out one a shared group can', {skip: process.platform === 'win32' && 'POSIX modes'}, () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-path-group-')));
+  const dir = path.join(root, 'bin');
+  fs.mkdirSync(dir);
+  fs.chmodSync(dir, 0o775);
+  const uid = process.getuid();
+  const gid = process.getgid();
+  const later = path.join(dir, 'later', 'bin');
+  const me = `dev:x:${uid}:${gid}:dev:/home/dev:/bin/sh`;
+  const io = (passwd, group) => ({uid, gid, readPasswd: () => passwd.join('\n') + '\n', readGroup: () => group.join('\n') + '\n'});
+  const keeps = (i) => shimConfig.safePath([dir, later, '/usr/bin'].join(':'), process.platform, i);
+  try {
+    assert.strictEqual(keeps(io([me], [`dev:x:${gid}:`])), [dir, later, '/usr/bin'].join(':'), 'a private group: kept, and a folder not there under it');
+    assert.strictEqual(keeps(io([me], [`dev:x:${gid}:other`])), '/usr/bin', 'a group with a listed member: left out');
+    assert.strictEqual(keeps(io([me, `other:x:${uid + 1}:${gid}:other:/home/other:/bin/sh`], [`dev:x:${gid}:`])), '/usr/bin', 'another user\'s primary group too: left out');
+    assert.strictEqual(keeps(io([me], [`staff:x:${gid}:`])), '/usr/bin', 'a group not named as the user: left out');
+    assert.strictEqual(keeps({uid, gid, readPasswd: () => me + '\n', readGroup: () => { throw Object.assign(new Error('denied'), {code: 'EACCES'}); }}), '/usr/bin', 'group data that can\'t be read: left out');
+    assert.strictEqual(keeps(io([me], [])), '/usr/bin', 'a group not in the file (NSS or LDAP only): left out');
+    assert.strictEqual(keeps(io(['+::::::'], [`dev:x:${gid}:`])), '/usr/bin', 'a passwd that doesn\'t parse: left out');
+    fs.chmodSync(dir, 0o777);
+    assert.strictEqual(keeps(io([me], [`dev:x:${gid}:`])), '/usr/bin', 'others\' write: left out, whatever the group');
+  } finally {
+    fs.chmodSync(dir, 0o700);
+    fs.rmSync(root, {recursive: true, force: true});
+  }
+});
+
+// Every folder above an entry, to /: one others can write in without the
+// sticky bit lets them rename the entry away and put their own in its place;
+// a sticky one keeps it
+test('the runtime\'s PATH leaves out a folder under one others can rename it out of, and keeps one under a sticky folder', {skip: process.platform === 'win32' && 'POSIX modes'}, () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-path-above-')));
+  const open = path.join(root, 'open');
+  const sticky = path.join(root, 'sticky');
+  for (const d of [open, sticky]) fs.mkdirSync(path.join(d, 'me', 'bin'), {recursive: true});
+  fs.chmodSync(open, 0o777);
+  fs.chmodSync(sticky, 0o1777);
+  for (const d of [open, sticky]) { fs.chmodSync(path.join(d, 'me'), 0o755); fs.chmodSync(path.join(d, 'me', 'bin'), 0o755); }
+  const under = (d) => path.join(d, 'me', 'bin');
+  const later = (d) => path.join(d, 'me', 'later', 'bin');
+  try {
+    assert.strictEqual(shimConfig.safePath([under(open), later(open), under(sticky), later(sticky), '/usr/bin'].join(':'), process.platform),
+      [under(sticky), later(sticky), '/usr/bin'].join(':'));
+  } finally {
+    fs.chmodSync(open, 0o700);
+    fs.rmSync(root, {recursive: true, force: true});
+  }
+});
+
+// Windows names are of any case: a project's tools by any case are left out
+test('the runtime\'s PATH on Windows leaves out a project\'s tools whatever their case', () => {
+  assert.strictEqual(shimConfig.safePath('C:\\proj\\Node_Modules\\.BIN;C:\\npm\\NODE-GYP-BIN;C:\\tools\\bin', 'win32'), 'C:\\tools\\bin');
+});
