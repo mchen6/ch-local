@@ -289,11 +289,13 @@ test('shared mode: each credential line, as a notice carries it, fits in 200 cha
   }
   lines.push(`not loading ch-pack-other: ${added.reason}`);
   lines.push(`ch-pack-other-caller unloaded: it calls ch-pack-other, which ${added.which}`);
-  // (gh's three real reasons, lib/github-token.js, inside start in either mode)
+  // (gh's four real reasons, lib/github-token.js, inside start in either mode)
   bind(h, ACCESS, VAR, {origin: GH, source: 'gh'});
-  for (const why of ['gh did not answer within 10 s', 'gh, the GitHub CLI, was not found or did not answer (a client started from the dock or the Start menu may not see the PATH your shell sets)', 'gh is not logged in to github.com']) {
+  for (const why of ['gh did not answer within 10 s', 'gh, the GitHub CLI, was not found or did not answer (a client started from the dock or the Start menu may not see the PATH your shell sets; ch-local also skips node_modules/.bin, node-gyp-bin and folders other users can write to)', 'gh is not logged in to github.com',
+    'gh is in /home/dev/.local/bin, which ch-local leaves out of the PATH: other users or a shared group can write to it (if the folder is yours, run `chmod go-w /home/dev/.local/bin`, then `ch-local install` once; otherwise install gh in a folder only you can write to)']) {
     for (const shared of [true, false]) {
       const st = (await mc.forStart(where, record(), {env: {}, ghToken: async () => ({why}), shared})).states.get(ACCESS);
+      if (shared && /leaves out of the PATH/.test(why)) assert.ok(st.reason.includes('(gh is in a folder others can write to)'), st.reason);
       lines.push(`not loading ch-access-github: ${st.reason}`);
       lines.push(`ch-pack-ci-failure-triage unloaded: it calls ch-access-github, which ${st.which}`);
       assert.match(st.reason, /credentials add ch-access-github`/, 'the command is kept whole');
