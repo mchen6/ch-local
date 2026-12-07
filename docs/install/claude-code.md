@@ -185,7 +185,8 @@ macOS, a folder other users or a shared group can write to or could create)
 among them, never `GH_CONFIG_DIR` or `XDG_CONFIG_HOME`). A folder another user
 owns stays on the PATH: putting it there is trusting them. A folder your group
 can write to is left out too, unless /etc/group and /etc/passwd show the group
-is yours alone; if `gh` is in one (a `~/.local/bin` at mode 775, for example)
+is yours alone, or, on macOS, the group is admin, as Homebrew's folders are; if
+`gh` is in one (a `~/.local/bin` at mode 775, for example)
 and the folder is yours, run `chmod g-w` on it, then `ch-local install` once so
 the shared runtime saves the new PATH; otherwise install `gh` in a folder only
 you can write to. A token in a variable such as `GH_TOKEN` is never passed on,
