@@ -575,3 +575,14 @@ test('the runtime\'s PATH leaves out a folder under one others can rename it out
 test('the runtime\'s PATH on Windows leaves out a project\'s tools whatever their case', () => {
   assert.strictEqual(shimConfig.safePath('C:\\proj\\Node_Modules\\.BIN;C:\\npm\\NODE-GYP-BIN;C:\\tools\\bin', 'win32'), 'C:\\tools\\bin');
 });
+
+// (a rooted path with no drive, or a drive with no root, is relative on
+// Windows: to the drive, or that drive's folder, the runtime runs in)
+test('the runtime\'s PATH on Windows leaves out an entry without both a drive and a root, and keeps a full or network path', () => {
+  for (const entry of ['/x', '\\x', 'C:x', 'x\\y', '.']) {
+    assert.strictEqual(shimConfig.safePath(`${entry};C:\\tools\\bin`, 'win32'), 'C:\\tools\\bin', entry);
+  }
+  for (const entry of ['C:\\x', 'c:/x', '\\\\srv\\share\\bin']) {
+    assert.strictEqual(shimConfig.safePath(`${entry};C:\\tools\\bin`, 'win32'), `${entry};C:\\tools\\bin`, entry);
+  }
+});

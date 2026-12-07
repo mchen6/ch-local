@@ -98,19 +98,20 @@ test('gh only in a folder a shared group can write to: the reason names the fold
   const seen = [];
   const exec = async (cmd) => { seen.push(cmd); return {status: 0, stdout: `${TOKEN}\n`}; };
   try {
-    const r = await ghToken({env: {PATH: shared}, platform: process.platform, exec}, home);
+    const where = require('../lib/home').layout({COUNTINGHOUSE_HOME: home});
+    const r = await ghToken({env: {PATH: shared}, platform: process.platform, exec}, home, where);
     assert.strictEqual(r.token, undefined);
-    assert.strictEqual(r.why, `gh is in ${shared}, which ch-local leaves out of the PATH: other users or a shared group can write to it (if the folder is yours, run \`chmod go-w ${shared}\`, then \`ch-local install\` once; otherwise install gh in a folder only you can write to)`);
+    assert.strictEqual(r.why, `gh is in ${shared}, which ch-local leaves out of the PATH: other users or a shared group can write to it (if the folder is yours, run \`chmod go-w ${shared}\`, then ${require('../lib/command-line').hintCommand(where, 'install', process.platform)} once; otherwise install gh in a folder only you can write to)`);
     // (a 775 folder whose group has another member: left out the same way)
     fs.chmodSync(shared, 0o775);
     const uid = process.getuid();
     const gid = process.getgid();
     const groups = {uid, gid, readPasswd: () => `dev:x:${uid}:${gid}:dev:/home/dev:/bin/sh\n`, readGroup: () => `dev:x:${gid}:other\n`};
-    const g = await ghToken({env: {PATH: shared}, platform: process.platform, exec, groups}, home);
+    const g = await ghToken({env: {PATH: shared}, platform: process.platform, exec, groups}, home, where);
     assert.strictEqual(g.why, r.why, 'a shared group: the same reason');
     // (the first left-out folder holding gh is named, past a project's tools
     // first on the PATH, as npx puts them)
-    const both = await ghToken({env: {PATH: [project, shared].join(':')}, platform: process.platform, exec, groups}, home);
+    const both = await ghToken({env: {PATH: [project, shared].join(':')}, platform: process.platform, exec, groups}, home, where);
     assert.strictEqual(both.why, r.why, 'named past node_modules/.bin');
     // (a folder name with a space: quoted in the command)
     const spaced = path.join(root, 'my tools');

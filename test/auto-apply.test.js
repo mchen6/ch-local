@@ -393,12 +393,14 @@ test('the review of #48: an automatic install keeps shim.json as it is: the sess
   try {
     const h = home();
     writeStampFile(h, {firstSeen: {[TO]: now - 200 * H}});
-    const shimJson = require('../lib/shim-config').writeShimJson(h, {node: process.execPath, env: {PATH: '/the/install/path', HOME: '/the/install/home'}, platform: process.platform});
+    // (a full path on each platform: the PATH filter leaves out one that isn't)
+    const installPath = process.platform === 'win32' ? 'C:\\the\\install\\path' : '/the/install/path';
+    const shimJson = require('../lib/shim-config').writeShimJson(h, {node: process.execPath, env: {PATH: installPath, HOME: '/the/install/home'}, platform: process.platform});
     const before = fs.readFileSync(path.join(h, 'shim.json'), 'utf8');
     const r = await run(h, w, {now, env: {PATH: '/a/client/config/path', HOME: '/a/client/home', TMPDIR: '/a/client/tmp'}});
     assert.strictEqual(r.outcome, 'installed', r.line);
     assert.strictEqual(fs.readFileSync(path.join(h, 'shim.json'), 'utf8'), before);
-    assert.strictEqual(shimJson.env.PATH, '/the/install/path');
+    assert.strictEqual(shimJson.env.PATH, installPath);
   } finally {
     await w.close();
   }
