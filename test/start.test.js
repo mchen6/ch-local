@@ -414,6 +414,47 @@ test('after the runtime starts, SIGINT, SIGTERM and SIGHUP are forwarded to it o
   assert.strictEqual(f.signal, null, 'the handlers are removed when start returns');
 });
 
+// (a runtime whose exit is held -- a call blocked in the system, which it
+// can't end from inside -- is killed past the bound of its own stop, as the
+// shared runtime's is: the longest call and its drain's margin, then the
+// charges' grace; and that is said)
+test('a runtime still running past its stop\'s bound is killed once, whatever signals came, and that is said', async () => {
+  const f = io(installedHome());
+  f.ownKillMs = 50;
+  let finish = null;
+  f.spawn = (cmd, args) => {
+    f.spawned.push({cmd, args});
+    const child = {kill: (sig) => { f.killed.push(sig); if (sig === 'SIGKILL') finish(137); }, exited: new Promise((r) => { finish = r; })};
+    // (signals once start holds the child)
+    setImmediate(() => { f.signal('SIGTERM'); f.signal('SIGINT'); f.signal('SIGTERM'); });
+    return child;
+  };
+  await start({passThrough: []}, f);
+  assert.deepStrictEqual(f.killed, ['SIGTERM', 'SIGINT', 'SIGKILL']);
+  const lines = f.err.split('\n').filter((t) => /did not end within/.test(t));
+  assert.deepStrictEqual(lines, ['ch-local: this session\'s own runtime did not end within 1 s of its stop; it was killed: a call still running is cut, and a charge not yet written may be lost']);
+});
+
+test('a runtime that ends within its stop\'s bound is not killed', async () => {
+  const f = io(installedHome());
+  f.ownKillMs = 200;
+  let finish = null;
+  f.spawn = (cmd, args) => {
+    f.spawned.push({cmd, args});
+    const child = {kill: (sig) => { f.killed.push(sig); if (sig === 'SIGTERM') setImmediate(() => finish(143)); }, exited: new Promise((r) => { finish = r; })};
+    setImmediate(() => f.signal('SIGTERM'));
+    return child;
+  };
+  await start({passThrough: []}, f);
+  await new Promise((r) => setTimeout(r, 300));
+  assert.deepStrictEqual(f.killed, ['SIGTERM']);
+});
+
+test('the bound of a runtime\'s own stop: the longest call and the drain\'s margin, then the shared runtime\'s kill grace', () => {
+  const d = require('../lib/daemon');
+  assert.strictEqual(require('../lib/start').ownKillMs(), d.stopDrainBoundMs() + require('../lib/start').SESSION_KILL_MS);
+});
+
 test('start loads every installed module whose credential is stored, one --loadModule each; one without says how to add it', async () => {
   const home = installedHome({other: true});
   bindOther(home);
