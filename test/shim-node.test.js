@@ -586,3 +586,21 @@ test('the runtime\'s PATH on Windows leaves out an entry without both a drive an
     assert.strictEqual(shimConfig.safePath(`${entry};C:\\tools\\bin`, 'win32'), `${entry};C:\\tools\\bin`, entry);
   }
 });
+
+// On macOS a folder admin (gid 80) can write in is kept: its members can
+// already act as root, and Homebrew's folders are theirs
+test('the runtime\'s PATH on macOS keeps a folder only admin can write in, as Homebrew makes it', {skip: process.platform !== 'darwin' ? 'macOS only' : (!process.getgroups().includes(80) && 'this user is not in admin')}, () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-path-admin-')));
+  const bin = path.join(root, 'bin');
+  fs.mkdirSync(bin);
+  fs.chownSync(bin, process.getuid(), 80);
+  fs.chmodSync(bin, 0o775);
+  try {
+    assert.strictEqual(fs.statSync(bin).gid, 80, 'the folder is admin\'s');
+    assert.strictEqual(shimConfig.safePath([bin, path.join(bin, 'later'), '/usr/bin'].join(':'), 'darwin'), [bin, path.join(bin, 'later'), '/usr/bin'].join(':'));
+    fs.chmodSync(bin, 0o777);
+    assert.strictEqual(shimConfig.safePath([bin, '/usr/bin'].join(':'), 'darwin'), '/usr/bin', 'others\' write: left out');
+  } finally {
+    fs.rmSync(root, {recursive: true, force: true});
+  }
+});
