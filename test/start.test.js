@@ -419,7 +419,7 @@ test('after the runtime starts, SIGINT, SIGTERM and SIGHUP are forwarded to it o
 // shared runtime's is: the longest call and its drain's margin, then the
 // charges' grace; and that is said)
 test('a runtime still running past its stop\'s bound is killed once, whatever signals came, and that is said', async () => {
-  const f = io(installedHome());
+  const f = io(installedHome(), {platform: 'linux'});
   f.ownKillMs = 50;
   let finish = null;
   f.spawn = (cmd, args) => {
@@ -436,7 +436,7 @@ test('a runtime still running past its stop\'s bound is killed once, whatever si
 });
 
 test('a runtime that ends within its stop\'s bound is not killed', async () => {
-  const f = io(installedHome());
+  const f = io(installedHome(), {platform: 'linux'});
   f.ownKillMs = 200;
   let finish = null;
   f.spawn = (cmd, args) => {
@@ -448,6 +448,40 @@ test('a runtime that ends within its stop\'s bound is not killed', async () => {
   await start({passThrough: []}, f);
   await new Promise((r) => setTimeout(r, 300));
   assert.deepStrictEqual(f.killed, ['SIGTERM']);
+});
+
+// (the bound is read before the runtime is spawned, never in the signal
+// handler: by then an upgrade may have swapped <home>/app, and a require
+// there would load the other release's file)
+test('the bound of a runtime\'s own stop is read before the runtime is spawned', async () => {
+  const f = io(installedHome(), {platform: 'linux'});
+  const readAt = [];
+  Object.defineProperty(f, 'ownKillMs', {get: () => { readAt.push(f.spawned.length); return 50; }});
+  let finish = null;
+  f.spawn = (cmd, args) => {
+    f.spawned.push({cmd, args});
+    const child = {kill: (sig) => { f.killed.push(sig); if (sig === 'SIGKILL') finish(137); }, exited: new Promise((r) => { finish = r; })};
+    setImmediate(() => f.signal('SIGTERM'));
+    return child;
+  };
+  await start({passThrough: []}, f);
+  assert.deepStrictEqual(f.killed, ['SIGTERM', 'SIGKILL']);
+  assert.ok(readAt.length > 0 && readAt.every((n) => n === 0), `read with ${JSON.stringify(readAt)} spawned`);
+});
+
+test('on Windows the forwarded signal is the stop: no bound is armed, nothing is killed past it', async () => {
+  const f = io(installedHome(), {platform: 'win32'});
+  f.ownKillMs = 20;
+  let finish = null;
+  f.spawn = (cmd, args) => {
+    f.spawned.push({cmd, args});
+    const child = {kill: (sig) => { f.killed.push(sig); setTimeout(() => finish(1), 100); }, exited: new Promise((r) => { finish = r; })};
+    setImmediate(() => f.signal('SIGINT'));
+    return child;
+  };
+  await start({passThrough: []}, f);
+  assert.deepStrictEqual(f.killed, ['SIGINT']);
+  assert.ok(!/did not end within/.test(f.err), f.err);
 });
 
 test('the bound of a runtime\'s own stop: the longest call and the drain\'s margin, then the shared runtime\'s kill grace', () => {
