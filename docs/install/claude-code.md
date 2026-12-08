@@ -104,8 +104,11 @@ if it does, stop and tell the user.
    that after installing it they restart Claude Code in a new window and ask
    Claude again to install countinghouse from this page (check
    `git --version` again before the plugin lines); or give them the
-   hand-added line that `node "<home>/bin/ch-local.js" snippet claude-code`
-   prints instead (on Windows, run it in `cmd.exe`, not PowerShell). With
+   hand-added line that
+   `CH_LOCAL_ENGLISH=1 node "<home>/bin/ch-local.js" snippet claude-code`
+   prints instead (on Windows, run
+   `set "CH_LOCAL_ENGLISH=1" && node "<home>/bin/ch-local.js" snippet claude-code`
+   in `cmd.exe`, not PowerShell). With
    Git, run `claude plugin marketplace add mchen6/ch-local`, then
    `claude plugin install ch-packs@ch-packs` (if the marketplace add still
    fails with "Command 'git' not found or is in an unsafe location", offer
