@@ -462,6 +462,23 @@ async function addOwn({home, node, launcher, dir, env, platform = process.platfo
   }
 }
 
+// countinghouse's own forms in the installed ch-local's zh-CN data, as the
+// home's runtime reads them: the ids; those its check refuses though they
+// were made from its current English (a fault in the words shipped); those
+// made from other English; and its forms with none. The last two only show
+// in English: listed, not failed.
+function formsTaken(home) {
+  const app = path.join(home, 'app', 'node_modules');
+  const text = fs.readFileSync(path.join(app, '@countinghouse', 'ch-local', 'locales', 'zh-CN.json'), 'utf8');
+  const data = JSON.parse(text);
+  const ids = Object.keys(data).filter((id) => id.startsWith('runtime.form.'));
+  const runtime = require(path.join(app, 'countinghouse', 'lib', 'locale.js'));
+  const table = require(path.join(app, 'countinghouse', 'lib', 'messages', 'forms.js'));
+  const taken = runtime.load(text);
+  const current = (id) => Object.prototype.hasOwnProperty.call(table, id) && data[id] != null && data[id].en === runtime.englishHash(table[id]);
+  return {ids, refused: ids.filter((id) => current(id) && !taken.has(id)), stale: ids.filter((id) => !current(id)), missing: Object.keys(table).filter((id) => !ids.includes(id))};
+}
+
 // The work directory removed, the home's read-only copies of own modules
 // too (ch-local#113): <home>/own made writable first by ch-local's own
 // unlockTree (by lstat, never through a link), as uninstall does, then the
@@ -526,7 +543,7 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
     if (!report.ok && stderr !== '') report.runtimeLog = stderr.split('\n').slice(-400).join('\n');
     try {
       fs.writeFileSync(reportFile, reportText(report, [token, ownToken], [stderr, offStderr, ...ownLogs]));
-      say(`report: ${reportFile} (${report.ok ? 'passed' : 'FAILED'}${(report.skipped || []).length > 0 ? `; skipped, not passed: ${report.skipped.join('; ')}` : ''})`);
+      say(`report: ${reportFile} (${report.ok ? 'passed' : 'FAILED'}${(report.skipped || []).length > 0 ? `; skipped, not passed: ${report.skipped.join('; ')}` : ''}${(report.notices || []).length > 0 ? `; notices: ${report.notices.length}, listed in the report` : ''})`);
     } finally {
       const left = removeTree(work, home);
       if (left != null) io.stderr.write(`acceptance: ${left}\n`);
@@ -665,6 +682,17 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
     check('countinghouse_settings\' requestTimeout default is the installed ch-local\'s own',
       Number.isInteger(ownDefault) && timeoutRow != null && timeoutRow.default === ownDefault,
       `ch-local's: ${ownDefault instanceof Error ? ownDefault.message : ownDefault}; get's row: ${JSON.stringify(timeoutRow !== undefined ? timeoutRow : got).slice(0, 1000)}`);
+    const forms = (() => { try { return formsTaken(home); } catch (err) { return err; } })();
+    check('the home\'s runtime, by its own check, takes every zh-CN text of its forms that the installed ch-local made from its current English',
+      !(forms instanceof Error) && forms.refused.length === 0,
+      forms instanceof Error ? forms.message : JSON.stringify(forms));
+    // (words made from other English, or none: that form shows in English; listed, the run still passes)
+    if (!(forms instanceof Error)) {
+      const notices = [...forms.stale.map((id) => `countinghouse's form ${id} shows in English: its zh-CN words were made from other English`),
+        ...forms.missing.map((id) => `countinghouse's form ${id} shows in English: the installed ch-local has no zh-CN words for it`)];
+      report.notices = [...(report.notices || []), ...notices];
+      for (const n of notices) say(`NOTE ${n}`);
+    }
 
     const usage = await mcp.request('tools/call', {name: 'countinghouse_usage_report', arguments: {}});
     // The stand-in's calls are no measurement: in no total, only in standIn (countinghouse #128).
@@ -803,4 +831,4 @@ if (require.main === module) {
   main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (err) => { process.stderr.write(`acceptance: ${err.message}\n`); process.exitCode = 1; });
 }
 
-module.exports = {main, outboundOf, traceCommand, canTrace, onCi, TRACE_ARGS, TRACE_SKIPPED, reportText, trapSignals, startStandIn, recordedAnswer, standInReceipt, filesContaining, launcherEnv, waitForText, stopTree, endTree, writeOwnModule, addOwn, removeTree, RECEIPT};
+module.exports = {main, outboundOf, traceCommand, canTrace, onCi, TRACE_ARGS, TRACE_SKIPPED, reportText, trapSignals, startStandIn, recordedAnswer, standInReceipt, filesContaining, launcherEnv, waitForText, stopTree, endTree, writeOwnModule, addOwn, removeTree, formsTaken, RECEIPT};

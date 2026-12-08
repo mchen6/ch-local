@@ -328,6 +328,19 @@ test('the receipt object: the calls to github, all the stand-in\'s, in bytes and
   })) assert.strictEqual(standInReceipt(bad), false, what);
 });
 
+test('the zh-CN words for countinghouse\'s forms: those the home\'s runtime refuses though made from its current English, those made from other English, and its forms with none', () => {
+  const home = tmp('ch-acc-forms-');
+  const app = path.join(home, 'app', 'node_modules');
+  const put = (rel, text) => { fs.mkdirSync(path.dirname(path.join(app, rel)), {recursive: true}); fs.writeFileSync(path.join(app, rel), text); };
+  put('countinghouse/lib/messages/forms.js', "module.exports = {'runtime.form.a': 'A', 'runtime.form.b': 'B', 'runtime.form.c': 'C', 'runtime.form.d': 'D'};\n");
+  // (a runtime whose check refuses one text, and takes only words made from its current English)
+  put('countinghouse/lib/locale.js', "const englishHash = (t) => 'h-' + t;\nconst table = require('./messages/forms');\n" +
+    "module.exports = {englishHash, load: (t) => new Map(Object.entries(JSON.parse(t)).filter(([id, e]) => table[id] != null && e.en === englishHash(table[id]) && e.text !== 'refused').map(([id, e]) => [id, e.text]))};\n");
+  put('@countinghouse/ch-local/locales/zh-CN.json', JSON.stringify({'ask.x': {en: '0', text: 'x'}, 'runtime.form.a': {en: 'h-A', text: 'a'},
+    'runtime.form.b': {en: 'h-B', text: 'refused'}, 'runtime.form.c': {en: 'h-C before', text: 'c'}}));
+  assert.deepStrictEqual(acceptance.formsTaken(home), {ids: ['runtime.form.a', 'runtime.form.b', 'runtime.form.c'], refused: ['runtime.form.b'], stale: ['runtime.form.c'], missing: ['runtime.form.d']});
+});
+
 // (the run answered as cancelled too, so the window lists five; and the 429
 // that one listing of the limited repository's name answers)
 test('the stand-in answers one recorded success as cancelled, and one listing of the limited repository with GitHub\'s 429', () => {

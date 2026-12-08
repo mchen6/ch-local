@@ -70,5 +70,49 @@
   "ask.packCallers": {
     "en": "3db7ca9da052f7d4",
     "text": "这个包里的以下模块会调用它，可能与它不兼容：\n{list}\n"
+  },
+  "runtime.form.maxOutputBytes": {
+    "en": "7466d788edaf9d06",
+    "text": "允许 countinghouse 工具每次调用最多返回 {new}（现在是 {old}）？一直有效，直到你的客户端重启 countinghouse。"
+  },
+  "runtime.form.requestTimeout": {
+    "en": "5ef3724ec827e960",
+    "text": "允许 countinghouse 工具调用最多运行 {new}（现在是 {old}）？一直有效，直到你的客户端重启 countinghouse。"
+  },
+  "runtime.form.enabled": {
+    "en": "a099cb9d3caffa5d",
+    "text": "在 countinghouse 里为你的所有会话开启 {module} {version}？现在开启，重启后也保持，直到关闭为止。"
+  },
+  "runtime.form.session.maxOutputBytes": {
+    "en": "985e0721c9221b4a",
+    "text": "允许 countinghouse 工具在本会话中每次调用最多返回 {new}（现在是 {old}）？只对本会话有效，会话结束即止。"
+  },
+  "runtime.form.session.requestTimeout": {
+    "en": "d4fe0a3f0190079e",
+    "text": "允许 countinghouse 工具调用在本会话中最多运行 {new}（现在是 {old}）？只对本会话有效，会话结束即止。"
+  },
+  "runtime.form.all.maxOutputBytes": {
+    "en": "9f1a102b475dc961",
+    "text": "允许你所有会话中的 countinghouse 工具每次调用最多返回 {new}（现在是 {old}）？这会改动每个会话的设置，现在和重启后都生效。"
+  },
+  "runtime.form.all.requestTimeout": {
+    "en": "24770eae36acacd9",
+    "text": "允许你所有会话中的 countinghouse 工具调用最多运行 {new}（现在是 {old}）？这会改动每个会话的设置，现在和重启后都生效。"
+  },
+  "runtime.form.approve": {
+    "en": "6007acbe30b2cd98",
+    "text": "批准"
+  },
+  "runtime.form.module": {
+    "en": "225fd02b0c435a8f",
+    "text": "把 {package}{version} 的设置 {setting} 从“{old}”改为“{new}”？对这个用户的每个会话都生效。"
+  },
+  "runtime.form.module.ownWords": {
+    "en": "34f5daf333f48778",
+    "text": "模块自己的描述是：“{title}”。"
+  },
+  "runtime.form.allow": {
+    "en": "e213c161d5cefa52",
+    "text": "允许"
   }
 }
