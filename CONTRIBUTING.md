@@ -27,8 +27,13 @@ Before a release is published:
 
 1. Capture its home: `CH_SMOKE_RUNTIME_TGZ=<countinghouse tarball> node
    scripts/capture-home.js --from <the release commit> --label <version>`,
-   and commit `test/fixtures/homes/<version>/`, so the release's exact formats
-   are read by every later tree.
+   and commit `test/fixtures/homes/<version>/`, so the release's formats
+   are read by every later tree. The home is the unreleased shape (a
+   checkout install of the release commit: the record says unreleased, the
+   packs' `from` is an unreleased hash, the launcher is
+   `0.1.0-from.<commit>`), not the home an npm install of the release makes,
+   and its `from.json` says so. A released-shape home is started and
+   upgraded by `test/upgrade-chain.test.js`.
 2. Add the release commit to `FROM` in `test/upgrade-path.test.js`, so every
    later tree is upgraded from it. From release 1 on, a release has own
    modules, so its entry also adds one with its own `add-module` and checks

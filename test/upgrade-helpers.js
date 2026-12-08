@@ -253,6 +253,22 @@ function summaryWith(code, env) {
   let realHome = home;
   try { realHome = fs.realpathSync.native(home); } catch (e) { /* as given */ }
   const homeless = (v) => (typeof v === 'string' ? v.split(realHome).join('<home>').split(home).join('<home>') : v);
+  // (the user's own modules, in a home that holds own.json, by the tree's own
+  // reader: the record, and each copy under <home>/own as the start judges
+  // it -- intact, changed or gone; a record it refuses, by its words)
+  const ownRecord = path.join(home, 'own.json');
+  let own = null;
+  if (fs.existsSync(ownRecord)) {
+    try {
+      const r = lib(code, 'own-record').readOwnRecord(where);
+      const {copyState} = lib(code, 'own-tree');
+      own = r == null ? {record: null} : {v: r.v, modules: Object.fromEntries(Object.keys(r.modules).sort()
+        .map((n) => [n, {...r.modules[n], copy: copyState(where, n, r.modules[n].tree)}]))};
+    } catch (err) {
+      // (by its words, without this machine's paths: the home's, the tree's)
+      own = {error: homeless(err.message).split(code).join('<code>'), code: err.code || null};
+    }
+  }
   return plain({
     // (each pack's modules at their versions; the record's runtime versions
     // name the installed ch-local itself, which an upgrade changes by design)
@@ -263,7 +279,8 @@ function summaryWith(code, env) {
     // (the keys as each release reads them; the endpoint records beside them are a later release's own -- an older
     // home has none, and an older release never reads them -- so they are left out of what must survive: moved on
     // purpose with them, 2b)
-    credentials: (({records, ...keys}) => keys)(creds)
+    credentials: (({records, ...keys}) => keys)(creds),
+    ...(own == null ? {} : {own})
   });
 }
 
