@@ -25,7 +25,7 @@ When it is read:
 ch-local start passes the file to countinghouse as `--settingsFile`. It also
 passes `--localesPath`, the `locales` folder of the ch-local installed in the
 home, so countinghouse's own forms can show in the language the settings
-choose; an older countinghouse ignores it.
+choose; countinghouse 8.0.0 ignores it.
 
 ## On and off, and a module's settings
 
