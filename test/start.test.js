@@ -258,7 +258,7 @@ test('locale is no option of start: refused by name, nothing started; a stored o
     const f = io(home);
     assert.strictEqual(await start({passThrough: []}, f), 0, f.err);
     assert.match(f.err, /does not know, ignored: locale/);
-    assert.ok(!f.spawned[0].args.some((a) => a.startsWith('--locale')), `${value}: never passed`);
+    assert.ok(!f.spawned[0].args.some((a) => a === '--locale' || a.startsWith('--locale=')), `${value}: never passed`);
   }
 });
 
@@ -795,6 +795,71 @@ test('start gives the runtime the settings file countinghouse_settings changes',
   const f = io(home);
   assert.strictEqual(await start({passThrough: []}, f), 0, f.err);
   assert.strictEqual(valueOf(f.spawned[0].args, '--settingsFile'), path.join(home, 'settings.json'));
+});
+
+test('start gives the runtime ch-local\'s words for its forms: the locales folder of the ch-local in the home\'s app, once, after the settings file', async () => {
+  const home = installedHome();
+  const f = io(home);
+  assert.strictEqual(await start({passThrough: []}, f), 0, f.err);
+  const args = f.spawned[0].args;
+  assert.strictEqual(valueOf(args, '--localesPath'), path.join(home, 'app', 'node_modules', '@countinghouse', 'ch-local', 'locales'));
+  assert.strictEqual(args.filter((a) => a === '--localesPath').length, 1);
+  assert.ok(args.indexOf('--localesPath') > args.indexOf('--settingsFile'), args.join(' '));
+});
+
+test('a --localesPath outside the home is named, as every path the runtime is given is', () => {
+  const {pathsOutside} = require('../lib/start');
+  const home = tmp('ch-locales-home-');
+  const out = path.join(tmp('ch-locales-out-'), 'locales');
+  assert.strictEqual(pathsOutside([path.join(home, 'app', 'x.js'), '--localesPath', out], home), `--localesPath ${out}`);
+  assert.strictEqual(pathsOutside([path.join(home, 'app', 'x.js'), '--localesPath', path.join(home, 'app', 'locales')], home), null);
+});
+
+test('start in session mode gives no --localesPath when the home\'s ch-local has no locales folder inside the home: with a language set, its forms stay in English, said once, and it starts', {skip: process.platform === 'win32'}, async () => {
+  const home = installedHome();
+  fs.writeFileSync(path.join(home, 'settings.json'), JSON.stringify({version: 1, values: {language: 'zh-CN'}}));
+  const outside = tmp('ch-local-linked-');
+  // the app's ch-local is a link out of the home, with its locales folder
+  fs.mkdirSync(path.join(outside, 'ch-local', 'locales'), {recursive: true});
+  const at = path.join(home, 'app', 'node_modules', '@countinghouse', 'ch-local');
+  fs.mkdirSync(path.dirname(at), {recursive: true});
+  fs.symlinkSync(path.join(outside, 'ch-local'), at);
+  const f = io(home);
+  const code = await start({passThrough: [], session: {socket: path.join(home, 'run', 'daemon', 'sessions.sock'), home}}, ghLoggedIn(f));
+  assert.strictEqual(code, 0, f.err);
+  assert.strictEqual(f.spawned.length, 1);
+  assert.ok(!f.spawned[0].args.includes('--localesPath'), f.spawned[0].args.join(' '));
+  assert.strictEqual(f.err.split('\n').filter((l) => /stay in English/.test(l)).length, 1, f.err);
+});
+
+test('start in session mode gives no --localesPath when the home\'s ch-local has no locales folder inside the home: with no language set, nothing is said, and it starts', {skip: process.platform === 'win32'}, async () => {
+  const home = installedHome();
+  const outside = tmp('ch-local-linked-');
+  // the app's ch-local is a link out of the home, with its locales folder
+  fs.mkdirSync(path.join(outside, 'ch-local', 'locales'), {recursive: true});
+  const at = path.join(home, 'app', 'node_modules', '@countinghouse', 'ch-local');
+  fs.mkdirSync(path.dirname(at), {recursive: true});
+  fs.symlinkSync(path.join(outside, 'ch-local'), at);
+  const f = io(home);
+  const code = await start({passThrough: [], session: {socket: path.join(home, 'run', 'daemon', 'sessions.sock'), home}}, ghLoggedIn(f));
+  assert.strictEqual(code, 0, f.err);
+  assert.strictEqual(f.spawned.length, 1);
+  assert.ok(!f.spawned[0].args.includes('--localesPath'), f.spawned[0].args.join(' '));
+  assert.doesNotMatch(f.err, /stay in English/);
+});
+
+test('a client\'s own start, not confined to the home, still gives --localesPath when the home\'s ch-local is linked from outside the home, and says nothing of it', {skip: process.platform === 'win32'}, async () => {
+  const home = installedHome();
+  fs.writeFileSync(path.join(home, 'settings.json'), JSON.stringify({version: 1, values: {language: 'zh-CN'}}));
+  const outside = tmp('ch-local-linked-');
+  fs.mkdirSync(path.join(outside, 'ch-local', 'locales'), {recursive: true});
+  const at = path.join(home, 'app', 'node_modules', '@countinghouse', 'ch-local');
+  fs.mkdirSync(path.dirname(at), {recursive: true});
+  fs.symlinkSync(path.join(outside, 'ch-local'), at);
+  const f = io(home);
+  assert.strictEqual(await start({passThrough: []}, ghLoggedIn(f)), 0, f.err);
+  assert.strictEqual(valueOf(f.spawned[0].args, '--localesPath'), path.join(at, 'locales'));
+  assert.doesNotMatch(f.err, /stay in English/);
 });
 
 // On Windows enforce needs a countinghouse with #195 (lib/sandbox-support.js:

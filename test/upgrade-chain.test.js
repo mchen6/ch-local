@@ -118,7 +118,8 @@ test('manual, a held addition: a release whose module adds a credential is shown
     // (its pack isn't loaded until the new credential is there: start says so, and serves ch-local's own tools)
     await assert.rejects(h.startAndCall(home, w.work, env), (err) => {
       assert.match(err.message, /unknown tool: smoke_echo/);
-      assert.match(err.message, /not loading ch-pack-smoke: it calls ch-step-smoke, which needs a credential: run .*credentials add ch-step-smoke/);
+      // (stderr whole: a long start's log can push the line out of the message's tail)
+      assert.match(err.stderr, /not loading ch-pack-smoke: it calls ch-step-smoke, which needs a credential: run .*credentials add ch-step-smoke/);
       return true;
     });
     // (the user adds it as the line says, from a pipe, with the home's own command; then it loads)
