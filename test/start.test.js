@@ -258,7 +258,7 @@ test('locale is no option of start: refused by name, nothing started; a stored o
     const f = io(home);
     assert.strictEqual(await start({passThrough: []}, f), 0, f.err);
     assert.match(f.err, /does not know, ignored: locale/);
-    assert.ok(!f.spawned[0].args.some((a) => a.startsWith('--locale')), `${value}: never passed`);
+    assert.ok(!f.spawned[0].args.some((a) => a === '--locale' || a.startsWith('--locale=')), `${value}: never passed`);
   }
 });
 
@@ -795,6 +795,24 @@ test('start gives the runtime the settings file countinghouse_settings changes',
   const f = io(home);
   assert.strictEqual(await start({passThrough: []}, f), 0, f.err);
   assert.strictEqual(valueOf(f.spawned[0].args, '--settingsFile'), path.join(home, 'settings.json'));
+});
+
+test('start gives the runtime ch-local\'s words for its forms: the locales folder of the ch-local in the home\'s app, once, after the settings file', async () => {
+  const home = installedHome();
+  const f = io(home);
+  assert.strictEqual(await start({passThrough: []}, f), 0, f.err);
+  const args = f.spawned[0].args;
+  assert.strictEqual(valueOf(args, '--localesPath'), path.join(home, 'app', 'node_modules', '@countinghouse', 'ch-local', 'locales'));
+  assert.strictEqual(args.filter((a) => a === '--localesPath').length, 1);
+  assert.ok(args.indexOf('--localesPath') > args.indexOf('--settingsFile'), args.join(' '));
+});
+
+test('a --localesPath outside the home is named, as every path the runtime is given is', () => {
+  const {pathsOutside} = require('../lib/start');
+  const home = tmp('ch-locales-home-');
+  const out = path.join(tmp('ch-locales-out-'), 'locales');
+  assert.strictEqual(pathsOutside([path.join(home, 'app', 'x.js'), '--localesPath', out], home), `--localesPath ${out}`);
+  assert.strictEqual(pathsOutside([path.join(home, 'app', 'x.js'), '--localesPath', path.join(home, 'app', 'locales')], home), null);
 });
 
 // On Windows enforce needs a countinghouse with #195 (lib/sandbox-support.js:

@@ -132,7 +132,7 @@ test('the setup skill: its frontmatter, the checked sentences verbatim, nothing 
   assert.ok(!/dev-server|countinghouse-dev|section 8/.test(skill));
   // (no credential handed through the conversation: no export of one, no value)
   assert.ok(!/\bexport [A-Z_]+=|GITHUB_TOKEN=|ghp_|github_pat_/.test(skill));
-  assert.strictEqual(require('node:crypto').createHash('sha256').update(skill).digest('hex'), '8b555cf8fd9c4b3fc681df9384ea38865cfd00e50a488f8b41563e25834de822', 'the checked text, byte for byte');
+  assert.strictEqual(require('node:crypto').createHash('sha256').update(skill).digest('hex'), 'f5f93b5de14d4e92f4e2853bda973e059c53f294abe92a09a9f32309b6f18fc3', 'the checked text, byte for byte');
 });
 
 test('launch.js without an installed launcher exits non-zero with one line naming the install command', () => {
@@ -556,7 +556,7 @@ test('launch.js and lib/home.js carry the same aboveProblemWith, word for word',
 // offers the hand-added line instead.
 test('the setup skill checks for Git before the plugin lines', () => {
   const skill = fs.readFileSync(path.join(PLUGIN, 'skills', 'countinghouse-setup', 'SKILL.md'), 'utf8').replace(/\s+/g, ' ');
-  const line = 'If the `ch-packs` plugin is not installed, first say you\'ll check for Git and, with the user\'s yes, run `git --version` (on macOS, this may first ask to install Apple\'s command line tools; say so before running it). If it fails, tell the user the plugin route needs Git (Windows: `winget install --id Git.Git -e --source winget`; macOS: `xcode-select --install`; Linux: the distribution\'s `git` package) and that after installing it they restart Claude Code in a new window and ask again to set up countinghouse (the steps start over and reach this one quickly; check `git --version` again before the plugin lines); or give them the hand-added line that `CH_LOCAL_ENGLISH=1 node "<home>/bin/ch-local.js" snippet claude-code` prints instead (on Windows, run `node "<home>/bin/ch-local.js" snippet claude-code` in `cmd.exe`, not PowerShell). With Git, with the user\'s yes run `claude plugin marketplace add mchen6/ch-local` and then `claude plugin install ch-packs@ch-packs` (if `claude plugin marketplace add` still fails with "Command \'git\' not found or is in an unsafe location", offer the hand-added line)';
+  const line = 'If the `ch-packs` plugin is not installed, first say you\'ll check for Git and, with the user\'s yes, run `git --version` (on macOS, this may first ask to install Apple\'s command line tools; say so before running it). If it fails, tell the user the plugin route needs Git (Windows: `winget install --id Git.Git -e --source winget`; macOS: `xcode-select --install`; Linux: the distribution\'s `git` package) and that after installing it they restart Claude Code in a new window and ask again to set up countinghouse (the steps start over and reach this one quickly; check `git --version` again before the plugin lines); or give them the hand-added line that `CH_LOCAL_ENGLISH=1 node "<home>/bin/ch-local.js" snippet claude-code` prints instead (on Windows, run `set "CH_LOCAL_ENGLISH=1" && node "<home>/bin/ch-local.js" snippet claude-code` in `cmd.exe`, not PowerShell). With Git, with the user\'s yes run `claude plugin marketplace add mchen6/ch-local` and then `claude plugin install ch-packs@ch-packs` (if `claude plugin marketplace add` still fails with "Command \'git\' not found or is in an unsafe location", offer the hand-added line)';
   const at = skill.indexOf(line);
   // (the Git check, then the plugin lines, in that order within section 4: the sentence holds both, so its own order is checked)
   assert.ok(at > skill.indexOf('## 4. Connect Claude Code'), 'in section 4');
@@ -583,8 +583,8 @@ test('the skills: every ch-local command the agent runs has CH_LOCAL_ENGLISH=1, 
   // (the variable before the launcher, other variables at most beside it, never after the launcher)
   const forced = (cmd) => /^(?:[A-Z_]+=\S+ )*CH_LOCAL_ENGLISH=1 (?:[A-Z_]+=\S+ )*(?:npx|node) /.test(cmd);
   const setup = commandsOf(fs.readFileSync(path.join(PLUGIN, 'skills', 'countinghouse-setup', 'SKILL.md'), 'utf8'));
-  // (but snippet's Windows line, run in cmd.exe, which takes no VAR=value prefix: snippet asks nothing, so it needs none)
-  const windowsSnippet = (s) => /on Windows, run\s*$/.test(s.before) && s.cmd === 'node "<home>/bin/ch-local.js" snippet claude-code';
+  // (but snippet's Windows line, run in cmd.exe, which takes no VAR=value prefix: it sets the variable with cmd.exe's quoted set first)
+  const windowsSnippet = (s) => /on Windows, run\s*$/.test(s.before) && s.cmd === 'set "CH_LOCAL_ENGLISH=1" && node "<home>/bin/ch-local.js" snippet claude-code';
   assert.strictEqual(setup.filter(windowsSnippet).length, 1, 'the one Windows snippet line');
   const agent = setup.filter((s) => !user(s) && !windowsSnippet(s));
   const theirs = setup.filter(user);
@@ -602,3 +602,4 @@ test('the skills: every ch-local command the agent runs has CH_LOCAL_ENGLISH=1, 
     }
   }
 });
+
