@@ -603,3 +603,18 @@ test('the skills: every ch-local command the agent runs has CH_LOCAL_ENGLISH=1, 
   }
 });
 
+test('the setup skill\'s Windows snippet line, run in cmd.exe, gives the node it runs CH_LOCAL_ENGLISH=1, with no space after it', {skip: process.platform !== 'win32'}, () => {
+  const skill = fs.readFileSync(path.join(PLUGIN, 'skills', 'countinghouse-setup', 'SKILL.md'), 'utf8');
+  const lines = [...skill.matchAll(/on Windows, run `([^`]*)` in `cmd\.exe`/g)].map((m) => m[1]);
+  assert.strictEqual(lines.length, 1, 'the one Windows snippet line');
+  // (the line as written, with node told to print the variable in place of the snippet)
+  const tail = ' "<home>/bin/ch-local.js" snippet claude-code';
+  assert.ok(lines[0].endsWith(tail), lines[0]);
+  const line = lines[0].slice(0, -tail.length) + ' -e "process.stdout.write(JSON.stringify(process.env.CH_LOCAL_ENGLISH))"';
+  const env = Object.assign({}, process.env);
+  for (const k of Object.keys(env)) if (k.toUpperCase() === 'CH_LOCAL_ENGLISH' || k.toUpperCase() === 'PATH') delete env[k];
+  env.PATH = path.dirname(process.execPath);
+  const r = spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${line}"`], {env, encoding: 'utf8', windowsVerbatimArguments: true});
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(r.stdout, '"1"', r.stderr);
+});
