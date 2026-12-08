@@ -345,11 +345,15 @@ async function startAndCall(home, work, env = process.env, {alsoCall = null} = {
   child.stderr.on('data', (d) => { stderr += d; });
   const exited = new Promise((resolve) => child.on('exit', (code) => resolve(code)));
   const tail = () => `\n--- stderr ---\n${stderr.slice(-4000)}`;
+  // (the message shows the last of stderr; the error carries all of it, so a
+  // line early in a long start is still there to match -- not enumerable, so
+  // a failure's report doesn't print it twice)
+  const fail = (m) => Object.defineProperty(new Error(m + tail()), 'stderr', {value: stderr});
   try {
     const mcp = session(child);
     const init = await mcp.request('initialize', {protocolVersion: '2026-07-28', capabilities: {}, clientInfo: {name: 'ch-local-upgrade-path', version: '0'}}, 120000)
-      .catch((err) => { throw new Error(err.message + tail()); });
-    if (init.result == null) throw new Error(JSON.stringify(init) + tail());
+      .catch((err) => { throw fail(err.message); });
+    if (init.result == null) throw fail(JSON.stringify(init));
     mcp.notify('notifications/initialized', {});
     let listed = null;
     for (const until = Date.now() + 60000; Date.now() < until;) {
@@ -362,19 +366,19 @@ async function startAndCall(home, work, env = process.env, {alsoCall = null} = {
     }
     const tools = (listed.result.tools || []).map((t) => t.name).sort();
     const called = await mcp.request('tools/call', {name: 'smoke_echo', arguments: {text: 'hello'}});
-    if (called.result == null || called.result.isError !== false) throw new Error(JSON.stringify(called).slice(0, 2000) + tail());
+    if (called.result == null || called.result.isError !== false) throw fail(JSON.stringify(called).slice(0, 2000));
     // (and another tool, an own module's: its output)
     let also = null;
     if (alsoCall != null) {
       const r = await mcp.request('tools/call', {name: alsoCall, arguments: {}});
-      if (r.result == null || r.result.isError !== false) throw new Error(JSON.stringify(r).slice(0, 2000) + tail());
+      if (r.result == null || r.result.isError !== false) throw fail(JSON.stringify(r).slice(0, 2000));
       also = r.result.structuredContent;
     }
     child.stdin.end();
     const code = await Promise.race([exited, new Promise((resolve) => setTimeout(() => resolve('timeout'), 30000))]);
-    if (code === 'timeout') throw new Error('the runtime did not exit when the client closed stdin' + tail());
+    if (code === 'timeout') throw fail('the runtime did not exit when the client closed stdin');
     const runs = fs.existsSync(path.join(home, 'run')) ? fs.readdirSync(path.join(home, 'run')) : [];
-    if (runs.length > 0) throw new Error(`the run directory is left: ${runs.join(', ')}` + tail());
+    if (runs.length > 0) throw fail(`the run directory is left: ${runs.join(', ')}`);
     return {tools, output: called.result.structuredContent, also, stderr};
   } finally {
     // (the whole group, its leader gone or not: the runtime it started too.
