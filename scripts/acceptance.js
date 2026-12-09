@@ -470,8 +470,9 @@ async function addOwn({home, node, launcher, dir, env, platform = process.platfo
 // in English: listed, not failed. A runtime with no table of its own forms
 // (one older than them: neither its check nor its table there, each looked
 // at without following a link) shows them all in English: noTable, listed
-// too. A runtime not where ch-local puts it, one with only one of the two,
-// or any fault in loading them throws, and the check fails.
+// too. A runtime not where ch-local puts it, one whose lib is not a folder
+// (a link, or missing), one with only one of the two, or any fault in
+// loading them throws, and the check fails.
 function formsTaken(home) {
   const app = path.join(home, 'app', 'node_modules');
   const text = fs.readFileSync(path.join(app, '@countinghouse', 'ch-local', 'locales', 'zh-CN.json'), 'utf8');
@@ -479,11 +480,12 @@ function formsTaken(home) {
   const ids = Object.keys(data).filter((id) => id.startsWith('runtime.form.'));
   const ch = path.join(app, 'countinghouse');
   const there = (file) => {
-    try { fs.lstatSync(file); return true; } catch (err) { if (err.code === 'ENOENT') return false; throw err; }
+    try { fs.lstatSync(file); return true; } catch (err) { if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return false; throw err; }
   };
+  if (!there(path.join(ch, 'package.json'))) throw new Error(`no countinghouse runtime at ${ch}`);
   // (its lib a folder, not a link: a runtime missing it is a broken install, never an older one)
-  const libFolder = (() => { try { return fs.lstatSync(path.join(ch, 'lib')).isDirectory(); } catch (err) { if (err.code === 'ENOENT') return false; throw err; } })();
-  if (!there(path.join(ch, 'package.json')) || !libFolder) throw new Error(`no countinghouse runtime at ${ch}`);
+  const libFolder = (() => { try { return fs.lstatSync(path.join(ch, 'lib')).isDirectory(); } catch (err) { if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return false; throw err; } })();
+  if (!libFolder) throw new Error(`no countinghouse runtime at ${ch}`);
   const localeFile = path.join(ch, 'lib', 'locale.js');
   const tableFile = path.join(ch, 'lib', 'messages', 'forms.js');
   if (!there(localeFile) && !there(tableFile)) return {ids, noTable: true, refused: [], stale: [], missing: []};
@@ -501,6 +503,11 @@ function formNotices(forms) {
     ...forms.missing.map((id) => `countinghouse's form ${id} shows in English: the installed ch-local has no zh-CN words for it`)];
 }
 
+// On CI a run is never green by skipping: a check it skipped fails it there
+function skipsOnCi(report, {ci, check}) {
+  if (ci && (report.skipped || []).length > 0) check('on CI the run skips no check', false, report.skipped.join('; '));
+}
+
 // The run's forms check on formsTaken's answer (or the error it threw)
 function formsCheck(forms, {check, report, say}) {
   // (a runtime with no table checks nothing: listed as skipped, never as an ok check)
@@ -510,7 +517,7 @@ function formsCheck(forms, {check, report, say}) {
     forms instanceof Error ? forms.message : JSON.stringify(forms));
   // (words made from other English, or none, or a runtime with no table of its forms: those show in English; listed, the run still passes)
   if (!(forms instanceof Error)) {
-    // (the notice stays beside the skip: a release needs a run with neither)
+    // (the notice stays beside the skip: CONTRIBUTING's run before a release needs neither)
     const notices = formNotices(forms);
     report.notices = [...(report.notices || []), ...notices];
     for (const n of notices) say(`NOTE ${n}`);
@@ -576,6 +583,7 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
     if (child != null) await stopTree(child);
     if (standIn != null) await standIn.close();
     report.finishedAt = new Date().toISOString();
+    skipsOnCi(report, {ci: onCi(process.env), check});
     report.ok = report.checks.length > 0 && report.checks.every((c) => c.ok);
     // The runtime's log on any failure, an early one included.
     if (!report.ok && stderr !== '') report.runtimeLog = stderr.split('\n').slice(-400).join('\n');
@@ -859,4 +867,4 @@ if (require.main === module) {
   main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (err) => { process.stderr.write(`acceptance: ${err.message}\n`); process.exitCode = 1; });
 }
 
-module.exports = {main, formNotices, formsCheck, FORMS_SKIPPED, outboundOf, traceCommand, canTrace, onCi, TRACE_ARGS, TRACE_SKIPPED, reportText, trapSignals, startStandIn, recordedAnswer, standInReceipt, filesContaining, launcherEnv, waitForText, stopTree, endTree, writeOwnModule, addOwn, removeTree, formsTaken, RECEIPT};
+module.exports = {main, formNotices, formsCheck, skipsOnCi, FORMS_SKIPPED, outboundOf, traceCommand, canTrace, onCi, TRACE_ARGS, TRACE_SKIPPED, reportText, trapSignals, startStandIn, recordedAnswer, standInReceipt, filesContaining, launcherEnv, waitForText, stopTree, endTree, writeOwnModule, addOwn, removeTree, formsTaken, RECEIPT};

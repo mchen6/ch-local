@@ -383,6 +383,7 @@ test('a home\'s runtime not where ch-local puts it, with only one of its two for
   const table = "module.exports = {'runtime.form.a': 'A'};\n";
   for (const [what, files, thrown] of [
     ['no runtime there', {}, /no countinghouse runtime/],
+    ['a file where the runtime is', {'countinghouse': 'x'}, /no countinghouse runtime/],
     ['a runtime with no lib folder', {'countinghouse/package.json': '{}'}, /no countinghouse runtime/],
     ['its lib folder a link to nothing', {'countinghouse/package.json': '{}', 'countinghouse/lib': {link: 'gone'}}, /no countinghouse runtime/],
     ['its table without the check', {'countinghouse/package.json': '{}', 'countinghouse/lib/messages/forms.js': table}, /Cannot find module/],
@@ -543,6 +544,14 @@ test('a whole run\'s report on CI that lists a skip does not pass, though its ch
   assert.throws(() => reportPasses(report, {ci: true}), /skipped/);
   reportPasses(report, {ci: false});
   reportPasses({...report, skipped: []}, {ci: true});
+});
+
+test('a run on CI that skipped a check fails with it; off CI, or with nothing skipped, it adds no check', () => {
+  const run = (report, ci) => { const checks = []; acceptance.skipsOnCi(report, {ci, check: (name, ok, detail) => { checks.push({ok, detail}); return ok; }}); return checks; };
+  assert.deepStrictEqual(run({skipped: [acceptance.FORMS_SKIPPED]}, true), [{ok: false, detail: acceptance.FORMS_SKIPPED}]);
+  assert.deepStrictEqual(run({skipped: [acceptance.FORMS_SKIPPED]}, false), []);
+  assert.deepStrictEqual(run({skipped: []}, true), []);
+  assert.deepStrictEqual(run({}, true), []);
 });
 
 const SRC = process.env.CH_ACCEPTANCE_SRC;
