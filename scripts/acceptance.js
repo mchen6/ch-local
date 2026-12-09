@@ -487,7 +487,10 @@ function formsTaken(home) {
   if (!runtimeThere) throw new Error(`no countinghouse runtime at ${ch}`);
   // (its lib a folder, not a link: a runtime missing it is a broken install, never an older one)
   const libFolder = (() => { try { return fs.lstatSync(path.join(ch, 'lib')).isDirectory(); } catch (err) { if (err.code === 'ENOENT') return false; throw err; } })();
-  if (!libFolder) throw new Error(`no countinghouse runtime at ${ch}`);
+  // (and its messages, where there, a folder: asked of the folder itself, as
+  // a path through a file answers ENOTDIR on POSIX but ENOENT on Windows)
+  const messages = path.join(ch, 'lib', 'messages');
+  if (!libFolder || (there(messages) && !fs.lstatSync(messages).isDirectory())) throw new Error(`no countinghouse runtime at ${ch}`);
   const localeFile = path.join(ch, 'lib', 'locale.js');
   const tableFile = path.join(ch, 'lib', 'messages', 'forms.js');
   if (!there(localeFile) && !there(tableFile)) return {ids, noTable: true, refused: [], stale: [], missing: []};
