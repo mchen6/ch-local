@@ -332,6 +332,7 @@ test('the zh-CN words for countinghouse\'s forms: those the home\'s runtime refu
   const home = tmp('ch-acc-forms-');
   const app = path.join(home, 'app', 'node_modules');
   const put = (rel, text) => { fs.mkdirSync(path.dirname(path.join(app, rel)), {recursive: true}); fs.writeFileSync(path.join(app, rel), text); };
+  put('countinghouse/package.json', '{}');
   put('countinghouse/lib/messages/forms.js', "module.exports = {'runtime.form.a': 'A', 'runtime.form.b': 'B', 'runtime.form.c': 'C', 'runtime.form.d': 'D'};\n");
   // (a runtime whose check refuses one text, and takes only words made from its current English)
   put('countinghouse/lib/locale.js', "const englishHash = (t) => 'h-' + t;\nconst table = require('./messages/forms');\n" +
@@ -341,25 +342,43 @@ test('the zh-CN words for countinghouse\'s forms: those the home\'s runtime refu
   assert.deepStrictEqual(acceptance.formsTaken(home), {ids: ['runtime.form.a', 'runtime.form.b', 'runtime.form.c'], refused: ['runtime.form.b'], stale: ['runtime.form.c'], missing: ['runtime.form.d']});
 });
 
+// (a home with ch-local's zh-CN data and, of the runtime, the files given)
+function formsHome(prefix, files) {
+  const home = tmp(prefix);
+  const app = path.join(home, 'app', 'node_modules');
+  const put = (rel, text) => { fs.mkdirSync(path.dirname(path.join(app, rel)), {recursive: true}); fs.writeFileSync(path.join(app, rel), text); };
+  put('@countinghouse/ch-local/locales/zh-CN.json', JSON.stringify({'runtime.form.a': {en: 'h-A', text: 'a'}}));
+  for (const [rel, text] of Object.entries(files)) put(rel, text);
+  return {home, app};
+}
+
 test('a home\'s runtime with no table of its own forms (an older countinghouse) refuses none of the zh-CN words, and the run lists one notice for it', () => {
-  const home = tmp('ch-acc-noforms-');
-  const data = path.join(home, 'app', 'node_modules', '@countinghouse', 'ch-local', 'locales', 'zh-CN.json');
-  fs.mkdirSync(path.dirname(data), {recursive: true});
-  fs.writeFileSync(data, JSON.stringify({'runtime.form.a': {en: 'h-A', text: 'a'}}));
-  fs.mkdirSync(path.join(home, 'app', 'node_modules', 'countinghouse', 'lib'), {recursive: true});
+  const {home} = formsHome('ch-acc-noforms-', {'countinghouse/package.json': '{}', 'countinghouse/lib/index.js': ''});
   const forms = acceptance.formsTaken(home);
   assert.deepStrictEqual(forms, {ids: ['runtime.form.a'], noTable: true, refused: [], stale: [], missing: []});
   assert.deepStrictEqual(acceptance.formNotices(forms), ['countinghouse\'s forms show in English: the home\'s runtime has no table of its own forms']);
 });
 
-test('a home\'s runtime whose table of its forms throws as it loads fails the forms check', () => {
-  const home = tmp('ch-acc-badforms-');
-  const app = path.join(home, 'app', 'node_modules');
-  const put = (rel, text) => { fs.mkdirSync(path.dirname(path.join(app, rel)), {recursive: true}); fs.writeFileSync(path.join(app, rel), text); };
-  put('@countinghouse/ch-local/locales/zh-CN.json', JSON.stringify({'runtime.form.a': {en: 'h-A', text: 'a'}}));
-  put('countinghouse/lib/locale.js', "module.exports = {englishHash: (t) => 'h-' + t, load: () => new Map()};\n");
-  put('countinghouse/lib/messages/forms.js', "throw new Error('the table broke');\n");
-  assert.throws(() => acceptance.formsTaken(home), /the table broke/);
+test('a home\'s runtime not where ch-local puts it, with only one of its two forms files, or whose files fail to load fails the forms check', () => {
+  const locale = "module.exports = {englishHash: (t) => 'h-' + t, load: () => new Map()};\n";
+  const table = "module.exports = {'runtime.form.a': 'A'};\n";
+  for (const [what, files, thrown] of [
+    ['no runtime there', {}, /no countinghouse runtime/],
+    ['its table without the check', {'countinghouse/package.json': '{}', 'countinghouse/lib/messages/forms.js': table}, /Cannot find module/],
+    ['its check without the table', {'countinghouse/package.json': '{}', 'countinghouse/lib/locale.js': locale}, /Cannot find module/],
+    ['a table that throws', {'countinghouse/package.json': '{}', 'countinghouse/lib/locale.js': locale, 'countinghouse/lib/messages/forms.js': "throw new Error('the table broke');\n"}, /the table broke/],
+    ['a table that needs a file not there', {'countinghouse/package.json': '{}', 'countinghouse/lib/locale.js': locale, 'countinghouse/lib/messages/forms.js': "require('./gone');\n"}, /Cannot find module '\.\/gone'/]
+  ]) {
+    const {home} = formsHome('ch-acc-badforms-', files);
+    assert.throws(() => acceptance.formsTaken(home), thrown, what);
+  }
+});
+
+test('a home\'s runtime whose table of its forms is a link to nothing fails the forms check', {skip: process.platform === 'win32' && 'a file link needs a privilege on Windows'}, () => {
+  const {home, app} = formsHome('ch-acc-linkforms-', {'countinghouse/package.json': '{}'});
+  fs.mkdirSync(path.join(app, 'countinghouse', 'lib', 'messages'), {recursive: true});
+  fs.symlinkSync(path.join(home, 'gone.js'), path.join(app, 'countinghouse', 'lib', 'messages', 'forms.js'));
+  assert.throws(() => acceptance.formsTaken(home), /Cannot find module/);
 });
 
 // (the run answered as cancelled too, so the window lists five; and the 429

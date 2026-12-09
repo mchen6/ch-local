@@ -467,24 +467,25 @@ async function addOwn({home, node, launcher, dir, env, platform = process.platfo
 // were made from its current English (a fault in the words shipped); those
 // made from other English; and its forms with none. The last two only show
 // in English: listed, not failed. A runtime with no table of its own forms
-// (one older than them) shows them all in English: noTable, listed too. Only
-// those two files not there count as that; any other fault in loading them
-// throws, and the check fails.
+// (one older than them: neither its check nor its table there, each looked
+// at without following a link) shows them all in English: noTable, listed
+// too. A runtime not where ch-local puts it, one with only one of the two,
+// or any fault in loading them throws, and the check fails.
 function formsTaken(home) {
   const app = path.join(home, 'app', 'node_modules');
   const text = fs.readFileSync(path.join(app, '@countinghouse', 'ch-local', 'locales', 'zh-CN.json'), 'utf8');
   const data = JSON.parse(text);
   const ids = Object.keys(data).filter((id) => id.startsWith('runtime.form.'));
-  const absent = {};
-  const load = (file) => {
-    try { return require(file); } catch (err) {
-      if ((err.code === 'MODULE_NOT_FOUND' || err.code === 'ENOENT') && !fs.existsSync(file)) return absent;
-      throw err;
-    }
+  const ch = path.join(app, 'countinghouse');
+  const there = (file) => {
+    try { fs.lstatSync(file); return true; } catch (err) { if (err.code === 'ENOENT') return false; throw err; }
   };
-  const runtime = load(path.join(app, 'countinghouse', 'lib', 'locale.js'));
-  const table = runtime === absent ? absent : load(path.join(app, 'countinghouse', 'lib', 'messages', 'forms.js'));
-  if (table === absent) return {ids, noTable: true, refused: [], stale: [], missing: []};
+  if (!there(path.join(ch, 'package.json'))) throw new Error(`no countinghouse runtime at ${ch}`);
+  const localeFile = path.join(ch, 'lib', 'locale.js');
+  const tableFile = path.join(ch, 'lib', 'messages', 'forms.js');
+  if (!there(localeFile) && !there(tableFile)) return {ids, noTable: true, refused: [], stale: [], missing: []};
+  const runtime = require(localeFile);
+  const table = require(tableFile);
   const taken = runtime.load(text);
   const current = (id) => Object.prototype.hasOwnProperty.call(table, id) && data[id] != null && data[id].en === runtime.englishHash(table[id]);
   return {ids, refused: ids.filter((id) => current(id) && !taken.has(id)), stale: ids.filter((id) => !current(id)), missing: Object.keys(table).filter((id) => !ids.includes(id))};
