@@ -301,7 +301,7 @@ function outboundOf(text) {
   return {loopback, away};
 }
 const TRACE_SKIPPED = 'trace skipped: the no-outbound-connection check was NOT run (CH_ACCEPTANCE_NO_TRACE=1)';
-const FORMS_SKIPPED = 'skipped: the home\'s runtime has no table of its own forms, so its zh-CN texts were not checked';
+const FORMS_SKIPPED = 'forms check skipped: the home\'s runtime has no table of its own forms, so its zh-CN texts were not checked';
 // what strace traces, filtered in the kernel (--seccomp-bpf, strace 5.3 or
 // later), so the traced runtime runs at its own pace
 const TRACE_ARGS = ['-f', '-qq', '--seccomp-bpf', '-e', 'trace=connect,sendto,sendmsg,sendmmsg'];
@@ -481,7 +481,9 @@ function formsTaken(home) {
   const there = (file) => {
     try { fs.lstatSync(file); return true; } catch (err) { if (err.code === 'ENOENT') return false; throw err; }
   };
-  if (!there(path.join(ch, 'package.json'))) throw new Error(`no countinghouse runtime at ${ch}`);
+  // (its lib a folder, not a link: a runtime missing it is a broken install, never an older one)
+  const libFolder = (() => { try { return fs.lstatSync(path.join(ch, 'lib')).isDirectory(); } catch (err) { if (err.code === 'ENOENT') return false; throw err; } })();
+  if (!there(path.join(ch, 'package.json')) || !libFolder) throw new Error(`no countinghouse runtime at ${ch}`);
   const localeFile = path.join(ch, 'lib', 'locale.js');
   const tableFile = path.join(ch, 'lib', 'messages', 'forms.js');
   if (!there(localeFile) && !there(tableFile)) return {ids, noTable: true, refused: [], stale: [], missing: []};
@@ -508,6 +510,7 @@ function formsCheck(forms, {check, report, say}) {
     forms instanceof Error ? forms.message : JSON.stringify(forms));
   // (words made from other English, or none, or a runtime with no table of its forms: those show in English; listed, the run still passes)
   if (!(forms instanceof Error)) {
+    // (the notice stays beside the skip: a release needs a run with neither)
     const notices = formNotices(forms);
     report.notices = [...(report.notices || []), ...notices];
     for (const n of notices) say(`NOTE ${n}`);

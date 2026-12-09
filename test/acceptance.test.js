@@ -348,7 +348,10 @@ function formsHome(prefix, files) {
   const app = path.join(home, 'app', 'node_modules');
   const put = (rel, text) => { fs.mkdirSync(path.dirname(path.join(app, rel)), {recursive: true}); fs.writeFileSync(path.join(app, rel), text); };
   put('@countinghouse/ch-local/locales/zh-CN.json', JSON.stringify({'runtime.form.a': {en: 'h-A', text: 'a'}}));
-  for (const [rel, text] of Object.entries(files)) put(rel, text);
+  for (const [rel, text] of Object.entries(files)) {
+    // (a folder link to nothing; a junction on Windows, which needs no privilege)
+    if (typeof text === 'object') { fs.mkdirSync(path.dirname(path.join(app, rel)), {recursive: true}); fs.symlinkSync(path.join(home, text.link), path.join(app, rel), 'junction'); } else put(rel, text);
+  }
   return {home, app};
 }
 
@@ -369,7 +372,9 @@ test('the run\'s forms check against a runtime with no table of its forms is lis
   assert.deepStrictEqual({checks: none.checks, skipped: none.report.skipped, notices: none.report.notices.length},
     {checks: [], skipped: [acceptance.FORMS_SKIPPED], notices: 1});
   assert.ok(none.said.includes(`SKIP ${acceptance.FORMS_SKIPPED}`));
-  assert.ok(acceptance.FORMS_SKIPPED.startsWith('skipped: '));
+  assert.ok(acceptance.FORMS_SKIPPED.startsWith('forms check skipped: '));
+  const failed = run(new Error('x'));
+  assert.deepStrictEqual({checks: failed.checks, skipped: failed.report.skipped, notices: failed.report.notices}, {checks: [false], skipped: undefined, notices: undefined});
   assert.deepStrictEqual(run({ids: ['runtime.form.a'], refused: [], stale: [], missing: []}).checks, [true]);
 });
 
@@ -378,6 +383,8 @@ test('a home\'s runtime not where ch-local puts it, with only one of its two for
   const table = "module.exports = {'runtime.form.a': 'A'};\n";
   for (const [what, files, thrown] of [
     ['no runtime there', {}, /no countinghouse runtime/],
+    ['a runtime with no lib folder', {'countinghouse/package.json': '{}'}, /no countinghouse runtime/],
+    ['its lib folder a link to nothing', {'countinghouse/package.json': '{}', 'countinghouse/lib': {link: 'gone'}}, /no countinghouse runtime/],
     ['its table without the check', {'countinghouse/package.json': '{}', 'countinghouse/lib/messages/forms.js': table}, /Cannot find module/],
     ['its check without the table', {'countinghouse/package.json': '{}', 'countinghouse/lib/locale.js': locale}, /Cannot find module/],
     ['a table that throws', {'countinghouse/package.json': '{}', 'countinghouse/lib/locale.js': locale, 'countinghouse/lib/messages/forms.js': "throw new Error('the table broke');\n"}, /the table broke/],
@@ -524,6 +531,20 @@ test('trapSignals: SIGINT and SIGTERM run the cleanup once, then exit 130 and 14
   assert.strictEqual(ran, false);
 });
 
+// The whole run's report passes
+function reportPasses(report, {ci}) {
+  assert.strictEqual(report.ok, true);
+  // (CI is never green by skipping: a check the run skipped fails it there)
+  if (ci) assert.deepStrictEqual(report.skipped || [], [], 'report.skipped is empty on CI');
+}
+
+test('a whole run\'s report on CI that lists a skip does not pass, though its checks all did; off CI its skip stays listed', () => {
+  const report = {ok: true, checks: [{name: 'c', ok: true}], skipped: [acceptance.FORMS_SKIPPED]};
+  assert.throws(() => reportPasses(report, {ci: true}), /skipped/);
+  reportPasses(report, {ci: false});
+  reportPasses({...report, skipped: []}, {ci: true});
+});
+
 const SRC = process.env.CH_ACCEPTANCE_SRC;
 test('the whole acceptance run', {timeout: 1200000, skip: SRC == null && 'CH_ACCEPTANCE_SRC is not set (a directory of clones)'}, async () => {
   const pairs = (v, flag) => (v || '').split(',').filter(Boolean).flatMap((p) => [flag, p]);
@@ -534,7 +555,7 @@ test('the whole acceptance run', {timeout: 1200000, skip: SRC == null && 'CH_ACC
   // The exit code first: a preflight that fails writes no report.
   assert.strictEqual(code, 0, failureText(out.text));
   const report = JSON.parse(fs.readFileSync(reportFile, 'utf8'));
-  assert.strictEqual(report.ok, true);
+  reportPasses(report, {ci: acceptance.onCi(process.env)});
   assert.ok(report.checks.length >= 15, `${report.checks.length} checks`);
   assert.ok(Number.isInteger(report.timings.firstResult));
   assert.ok(typeof report.work === 'string' && !fs.existsSync(report.work), `this run's work directory is removed: ${report.work}`);
