@@ -341,6 +341,27 @@ test('the zh-CN words for countinghouse\'s forms: those the home\'s runtime refu
   assert.deepStrictEqual(acceptance.formsTaken(home), {ids: ['runtime.form.a', 'runtime.form.b', 'runtime.form.c'], refused: ['runtime.form.b'], stale: ['runtime.form.c'], missing: ['runtime.form.d']});
 });
 
+test('a home\'s runtime with no table of its own forms (an older countinghouse) refuses none of the zh-CN words, and the run lists one notice for it', () => {
+  const home = tmp('ch-acc-noforms-');
+  const data = path.join(home, 'app', 'node_modules', '@countinghouse', 'ch-local', 'locales', 'zh-CN.json');
+  fs.mkdirSync(path.dirname(data), {recursive: true});
+  fs.writeFileSync(data, JSON.stringify({'runtime.form.a': {en: 'h-A', text: 'a'}}));
+  fs.mkdirSync(path.join(home, 'app', 'node_modules', 'countinghouse', 'lib'), {recursive: true});
+  const forms = acceptance.formsTaken(home);
+  assert.deepStrictEqual(forms, {ids: ['runtime.form.a'], noTable: true, refused: [], stale: [], missing: []});
+  assert.deepStrictEqual(acceptance.formNotices(forms), ['countinghouse\'s forms show in English: the home\'s runtime has no table of its own forms']);
+});
+
+test('a home\'s runtime whose table of its forms throws as it loads fails the forms check', () => {
+  const home = tmp('ch-acc-badforms-');
+  const app = path.join(home, 'app', 'node_modules');
+  const put = (rel, text) => { fs.mkdirSync(path.dirname(path.join(app, rel)), {recursive: true}); fs.writeFileSync(path.join(app, rel), text); };
+  put('@countinghouse/ch-local/locales/zh-CN.json', JSON.stringify({'runtime.form.a': {en: 'h-A', text: 'a'}}));
+  put('countinghouse/lib/locale.js', "module.exports = {englishHash: (t) => 'h-' + t, load: () => new Map()};\n");
+  put('countinghouse/lib/messages/forms.js', "throw new Error('the table broke');\n");
+  assert.throws(() => acceptance.formsTaken(home), /the table broke/);
+});
+
 // (the run answered as cancelled too, so the window lists five; and the 429
 // that one listing of the limited repository's name answers)
 test('the stand-in answers one recorded success as cancelled, and one listing of the limited repository with GitHub\'s 429', () => {

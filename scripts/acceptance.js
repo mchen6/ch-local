@@ -466,17 +466,35 @@ async function addOwn({home, node, launcher, dir, env, platform = process.platfo
 // home's runtime reads them: the ids; those its check refuses though they
 // were made from its current English (a fault in the words shipped); those
 // made from other English; and its forms with none. The last two only show
-// in English: listed, not failed.
+// in English: listed, not failed. A runtime with no table of its own forms
+// (one older than them) shows them all in English: noTable, listed too. Only
+// those two files not there count as that; any other fault in loading them
+// throws, and the check fails.
 function formsTaken(home) {
   const app = path.join(home, 'app', 'node_modules');
   const text = fs.readFileSync(path.join(app, '@countinghouse', 'ch-local', 'locales', 'zh-CN.json'), 'utf8');
   const data = JSON.parse(text);
   const ids = Object.keys(data).filter((id) => id.startsWith('runtime.form.'));
-  const runtime = require(path.join(app, 'countinghouse', 'lib', 'locale.js'));
-  const table = require(path.join(app, 'countinghouse', 'lib', 'messages', 'forms.js'));
+  const absent = {};
+  const load = (file) => {
+    try { return require(file); } catch (err) {
+      if ((err.code === 'MODULE_NOT_FOUND' || err.code === 'ENOENT') && !fs.existsSync(file)) return absent;
+      throw err;
+    }
+  };
+  const runtime = load(path.join(app, 'countinghouse', 'lib', 'locale.js'));
+  const table = runtime === absent ? absent : load(path.join(app, 'countinghouse', 'lib', 'messages', 'forms.js'));
+  if (table === absent) return {ids, noTable: true, refused: [], stale: [], missing: []};
   const taken = runtime.load(text);
   const current = (id) => Object.prototype.hasOwnProperty.call(table, id) && data[id] != null && data[id].en === runtime.englishHash(table[id]);
   return {ids, refused: ids.filter((id) => current(id) && !taken.has(id)), stale: ids.filter((id) => !current(id)), missing: Object.keys(table).filter((id) => !ids.includes(id))};
+}
+
+// The notices for formsTaken's answer: each form that shows in English
+function formNotices(forms) {
+  if (forms.noTable) return ['countinghouse\'s forms show in English: the home\'s runtime has no table of its own forms'];
+  return [...forms.stale.map((id) => `countinghouse's form ${id} shows in English: its zh-CN words were made from other English`),
+    ...forms.missing.map((id) => `countinghouse's form ${id} shows in English: the installed ch-local has no zh-CN words for it`)];
 }
 
 // The work directory removed, the home's read-only copies of own modules
@@ -686,10 +704,9 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
     check('the home\'s runtime, by its own check, takes every zh-CN text of its forms that the installed ch-local made from its current English',
       !(forms instanceof Error) && forms.refused.length === 0,
       forms instanceof Error ? forms.message : JSON.stringify(forms));
-    // (words made from other English, or none: that form shows in English; listed, the run still passes)
+    // (words made from other English, or none, or a runtime with no table of its forms: those show in English; listed, the run still passes)
     if (!(forms instanceof Error)) {
-      const notices = [...forms.stale.map((id) => `countinghouse's form ${id} shows in English: its zh-CN words were made from other English`),
-        ...forms.missing.map((id) => `countinghouse's form ${id} shows in English: the installed ch-local has no zh-CN words for it`)];
+      const notices = formNotices(forms);
       report.notices = [...(report.notices || []), ...notices];
       for (const n of notices) say(`NOTE ${n}`);
     }
@@ -831,4 +848,4 @@ if (require.main === module) {
   main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (err) => { process.stderr.write(`acceptance: ${err.message}\n`); process.exitCode = 1; });
 }
 
-module.exports = {main, outboundOf, traceCommand, canTrace, onCi, TRACE_ARGS, TRACE_SKIPPED, reportText, trapSignals, startStandIn, recordedAnswer, standInReceipt, filesContaining, launcherEnv, waitForText, stopTree, endTree, writeOwnModule, addOwn, removeTree, formsTaken, RECEIPT};
+module.exports = {main, formNotices, outboundOf, traceCommand, canTrace, onCi, TRACE_ARGS, TRACE_SKIPPED, reportText, trapSignals, startStandIn, recordedAnswer, standInReceipt, filesContaining, launcherEnv, waitForText, stopTree, endTree, writeOwnModule, addOwn, removeTree, formsTaken, RECEIPT};
