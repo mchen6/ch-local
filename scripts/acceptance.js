@@ -301,6 +301,7 @@ function outboundOf(text) {
   return {loopback, away};
 }
 const TRACE_SKIPPED = 'trace skipped: the no-outbound-connection check was NOT run (CH_ACCEPTANCE_NO_TRACE=1)';
+const FORMS_SKIPPED = 'skipped: the home\'s runtime has no table of its own forms, so its zh-CN texts were not checked';
 // what strace traces, filtered in the kernel (--seccomp-bpf, strace 5.3 or
 // later), so the traced runtime runs at its own pace
 const TRACE_ARGS = ['-f', '-qq', '--seccomp-bpf', '-e', 'trace=connect,sendto,sendmsg,sendmmsg'];
@@ -496,6 +497,21 @@ function formNotices(forms) {
   if (forms.noTable) return ['countinghouse\'s forms show in English: the home\'s runtime has no table of its own forms'];
   return [...forms.stale.map((id) => `countinghouse's form ${id} shows in English: its zh-CN words were made from other English`),
     ...forms.missing.map((id) => `countinghouse's form ${id} shows in English: the installed ch-local has no zh-CN words for it`)];
+}
+
+// The run's forms check on formsTaken's answer (or the error it threw)
+function formsCheck(forms, {check, report, say}) {
+  // (a runtime with no table checks nothing: listed as skipped, never as an ok check)
+  if (!(forms instanceof Error) && forms.noTable) { report.skipped = [...(report.skipped || []), FORMS_SKIPPED]; say(`SKIP ${FORMS_SKIPPED}`); }
+  else check('the home\'s runtime, by its own check, takes every zh-CN text of its forms that the installed ch-local made from its current English',
+    !(forms instanceof Error) && forms.refused.length === 0,
+    forms instanceof Error ? forms.message : JSON.stringify(forms));
+  // (words made from other English, or none, or a runtime with no table of its forms: those show in English; listed, the run still passes)
+  if (!(forms instanceof Error)) {
+    const notices = formNotices(forms);
+    report.notices = [...(report.notices || []), ...notices];
+    for (const n of notices) say(`NOTE ${n}`);
+  }
 }
 
 // The work directory removed, the home's read-only copies of own modules
@@ -701,16 +717,7 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
     check('countinghouse_settings\' requestTimeout default is the installed ch-local\'s own',
       Number.isInteger(ownDefault) && timeoutRow != null && timeoutRow.default === ownDefault,
       `ch-local's: ${ownDefault instanceof Error ? ownDefault.message : ownDefault}; get's row: ${JSON.stringify(timeoutRow !== undefined ? timeoutRow : got).slice(0, 1000)}`);
-    const forms = (() => { try { return formsTaken(home); } catch (err) { return err; } })();
-    check('the home\'s runtime, by its own check, takes every zh-CN text of its forms that the installed ch-local made from its current English',
-      !(forms instanceof Error) && forms.refused.length === 0,
-      forms instanceof Error ? forms.message : JSON.stringify(forms));
-    // (words made from other English, or none, or a runtime with no table of its forms: those show in English; listed, the run still passes)
-    if (!(forms instanceof Error)) {
-      const notices = formNotices(forms);
-      report.notices = [...(report.notices || []), ...notices];
-      for (const n of notices) say(`NOTE ${n}`);
-    }
+    formsCheck((() => { try { return formsTaken(home); } catch (err) { return err; } })(), {check, report, say});
 
     const usage = await mcp.request('tools/call', {name: 'countinghouse_usage_report', arguments: {}});
     // The stand-in's calls are no measurement: in no total, only in standIn (countinghouse #128).
@@ -849,4 +856,4 @@ if (require.main === module) {
   main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (err) => { process.stderr.write(`acceptance: ${err.message}\n`); process.exitCode = 1; });
 }
 
-module.exports = {main, formNotices, outboundOf, traceCommand, canTrace, onCi, TRACE_ARGS, TRACE_SKIPPED, reportText, trapSignals, startStandIn, recordedAnswer, standInReceipt, filesContaining, launcherEnv, waitForText, stopTree, endTree, writeOwnModule, addOwn, removeTree, formsTaken, RECEIPT};
+module.exports = {main, formNotices, formsCheck, FORMS_SKIPPED, outboundOf, traceCommand, canTrace, onCi, TRACE_ARGS, TRACE_SKIPPED, reportText, trapSignals, startStandIn, recordedAnswer, standInReceipt, filesContaining, launcherEnv, waitForText, stopTree, endTree, writeOwnModule, addOwn, removeTree, formsTaken, RECEIPT};

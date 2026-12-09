@@ -359,6 +359,20 @@ test('a home\'s runtime with no table of its own forms (an older countinghouse) 
   assert.deepStrictEqual(acceptance.formNotices(forms), ['countinghouse\'s forms show in English: the home\'s runtime has no table of its own forms']);
 });
 
+test('the run\'s forms check against a runtime with no table of its forms is listed as skipped, never as passed; against one with a table it is checked', () => {
+  const run = (forms) => {
+    const got = {checks: [], said: [], report: {}};
+    acceptance.formsCheck(forms, {check: (name, ok) => { got.checks.push(ok); return ok; }, report: got.report, say: (line) => got.said.push(line)});
+    return got;
+  };
+  const none = run({ids: ['runtime.form.a'], noTable: true, refused: [], stale: [], missing: []});
+  assert.deepStrictEqual({checks: none.checks, skipped: none.report.skipped, notices: none.report.notices.length},
+    {checks: [], skipped: [acceptance.FORMS_SKIPPED], notices: 1});
+  assert.ok(none.said.includes(`SKIP ${acceptance.FORMS_SKIPPED}`));
+  assert.ok(acceptance.FORMS_SKIPPED.startsWith('skipped: '));
+  assert.deepStrictEqual(run({ids: ['runtime.form.a'], refused: [], stale: [], missing: []}).checks, [true]);
+});
+
 test('a home\'s runtime not where ch-local puts it, with only one of its two forms files, or whose files fail to load fails the forms check', () => {
   const locale = "module.exports = {englishHash: (t) => 'h-' + t, load: () => new Map()};\n";
   const table = "module.exports = {'runtime.form.a': 'A'};\n";
