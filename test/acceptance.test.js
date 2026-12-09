@@ -385,6 +385,7 @@ test('a home\'s runtime not where ch-local puts it, with only one of its two for
     ['no runtime there', {}, /no countinghouse runtime/],
     ['a file where the runtime is', {'countinghouse': 'x'}, /no countinghouse runtime/],
     ['a runtime with no lib folder', {'countinghouse/package.json': '{}'}, /no countinghouse runtime/],
+    ['a file where its messages folder is', {'countinghouse/package.json': '{}', 'countinghouse/lib/index.js': '', 'countinghouse/lib/messages': 'x'}, /ENOTDIR/],
     ['its lib folder a link to nothing', {'countinghouse/package.json': '{}', 'countinghouse/lib': {link: 'gone'}}, /no countinghouse runtime/],
     ['its table without the check', {'countinghouse/package.json': '{}', 'countinghouse/lib/messages/forms.js': table}, /Cannot find module/],
     ['its check without the table', {'countinghouse/package.json': '{}', 'countinghouse/lib/locale.js': locale}, /Cannot find module/],

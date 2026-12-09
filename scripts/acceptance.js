@@ -469,7 +469,7 @@ async function addOwn({home, node, launcher, dir, env, platform = process.platfo
 // made from other English; and its forms with none. The last two only show
 // in English: listed, not failed. A runtime with no table of its own forms
 // (one older than them: neither its check nor its table there, each looked
-// at without following a link) shows them all in English: noTable, listed
+// at without following a link at its own name) shows them all in English: noTable, listed
 // too. A runtime not where ch-local puts it, one whose lib is not a folder
 // (a link, or missing), one with only one of the two, or any fault in
 // loading them throws, and the check fails.
@@ -480,11 +480,13 @@ function formsTaken(home) {
   const ids = Object.keys(data).filter((id) => id.startsWith('runtime.form.'));
   const ch = path.join(app, 'countinghouse');
   const there = (file) => {
-    try { fs.lstatSync(file); return true; } catch (err) { if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return false; throw err; }
+    try { fs.lstatSync(file); return true; } catch (err) { if (err.code === 'ENOENT') return false; throw err; }
   };
-  if (!there(path.join(ch, 'package.json'))) throw new Error(`no countinghouse runtime at ${ch}`);
+  // (a file in the runtime's place is no runtime there; below it, a file in a folder's place is a fault)
+  const runtimeThere = (() => { try { return there(path.join(ch, 'package.json')); } catch (err) { if (err.code === 'ENOTDIR') return false; throw err; } })();
+  if (!runtimeThere) throw new Error(`no countinghouse runtime at ${ch}`);
   // (its lib a folder, not a link: a runtime missing it is a broken install, never an older one)
-  const libFolder = (() => { try { return fs.lstatSync(path.join(ch, 'lib')).isDirectory(); } catch (err) { if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return false; throw err; } })();
+  const libFolder = (() => { try { return fs.lstatSync(path.join(ch, 'lib')).isDirectory(); } catch (err) { if (err.code === 'ENOENT') return false; throw err; } })();
   if (!libFolder) throw new Error(`no countinghouse runtime at ${ch}`);
   const localeFile = path.join(ch, 'lib', 'locale.js');
   const tableFile = path.join(ch, 'lib', 'messages', 'forms.js');
