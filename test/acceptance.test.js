@@ -349,7 +349,7 @@ function formsHome(prefix, files) {
   const put = (rel, text) => { fs.mkdirSync(path.dirname(path.join(app, rel)), {recursive: true}); fs.writeFileSync(path.join(app, rel), text); };
   put('@countinghouse/ch-local/locales/zh-CN.json', JSON.stringify({'runtime.form.a': {en: 'h-A', text: 'a'}}));
   for (const [rel, text] of Object.entries(files)) {
-    // (a folder link to nothing; a junction on Windows, which needs no privilege)
+    // (a link to nothing; a junction on Windows, which needs no privilege)
     if (typeof text === 'object') { fs.mkdirSync(path.dirname(path.join(app, rel)), {recursive: true}); fs.symlinkSync(path.join(home, text.link), path.join(app, rel), 'junction'); } else put(rel, text);
   }
   return {home, app};
@@ -397,11 +397,9 @@ test('a home\'s runtime not where ch-local puts it, with only one of its two for
   }
 });
 
-test('a home\'s runtime whose table of its forms is a link to nothing fails the forms check', {skip: process.platform === 'win32' && 'a file link needs a privilege on Windows'}, () => {
-  const {home, app} = formsHome('ch-acc-linkforms-', {'countinghouse/package.json': '{}'});
-  fs.mkdirSync(path.join(app, 'countinghouse', 'lib', 'messages'), {recursive: true});
-  fs.symlinkSync(path.join(home, 'gone.js'), path.join(app, 'countinghouse', 'lib', 'messages', 'forms.js'));
-  assert.throws(() => acceptance.formsTaken(home), /Cannot find module/);
+test('a home\'s runtime whose table of its forms is a link to nothing fails the forms check', () => {
+  const {home} = formsHome('ch-acc-linkforms-', {'countinghouse/package.json': '{}', 'countinghouse/lib/locale.js': '', 'countinghouse/lib/messages/forms.js': {link: 'gone.js'}});
+  assert.throws(() => acceptance.formsTaken(home), /Cannot find module '[^']*forms\.js'/);
 });
 
 // (the run answered as cancelled too, so the window lists five; and the 429
