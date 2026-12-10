@@ -437,6 +437,7 @@ test('a verification failure is remembered by version and root; a transport fail
   const h2 = home();
   const down = await run(h2, {fromNpm: {registry: 'http://127.0.0.1:9/'}}, {now});
   assert.strictEqual(down.outcome, 'unreachable');
+  assert.match(down.line, /; trying again at the next check$/);
   assert.deepStrictEqual(stamp(h2).refused || [], []);
 });
 

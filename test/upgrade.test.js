@@ -227,7 +227,7 @@ test('the automatic-upgrade setting is on by default, stored on request, and ask
     for (const platform of ['linux', 'win32']) {
       const here = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: s.home}}), {platform});
       assert.strictEqual(await upgrade({auto: 'on'}, here), 0);
-      const said = `a new one, checked by its pins and its provenance, installs automatically at the first check 72 hours or more after it was published and first seen here, and runs new code with your keys; a major or breaking version, or one that adds to what you have or changes its identity, always waits for your own ${command('upgrade', platform)}; ${command('rollback', platform)} returns to the version before, while it is kept\n`;
+      const said = `automatic upgrades are on: start checks for new versions once a day, or as upgradeCheck sets it (weekly, or never: then nothing installs automatically); a new one, checked by its pins and its provenance, installs automatically at a check 72 hours or more after it was published and first seen here, and runs new code with your keys; a major or breaking version, a version you rolled back from, or one that adds to what you have or changes its identity, always waits for your own ${command('upgrade', platform)}; ${command('rollback', platform)} returns to the version before, while it is kept\n`;
       assert.ok(here.out.includes(said), here.out);
     }
     assert.strictEqual(await upgrade({auto: 'off'}, fakeIo({env: {COUNTINGHOUSE_HOME: s.home}})), 0);

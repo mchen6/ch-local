@@ -156,7 +156,7 @@ test('install: unset is a notice, never a question, at a terminal or without one
     // (the approved words, whole)
     const {hintCommand} = require('../lib/command-line');
     const cmd = (args) => hintCommand(where, args, io.platform);
-    assert.ok(io.out.includes(`automatic upgrades are on: ch-local checks for a new release at most once a day and installs it 72 hours or more after it's published, once its pins and provenance check out. A major version, or one that adds to what you have or changes its identity, waits for you to run ${cmd('upgrade')}. ${cmd('rollback')} returns to the version before while it's kept. They begin at the next check; to turn them off: ${cmd('upgrade --auto off')}\n`), io.out);
+    assert.ok(io.out.includes(`automatic upgrades are on: when it starts, ch-local checks for a new release once a day, or as upgradeCheck sets it (weekly, or never: then nothing installs automatically), and installs it 72 hours or more after it's published, once its pins and provenance check out. A major version, a version you rolled back from, or one that adds to what you have or changes its identity, waits for you to run ${cmd('upgrade')}. ${cmd('rollback')} returns to the version before while it's kept. They begin at the next check; to turn them off: ${cmd('upgrade --auto off')}\n`), io.out);
     assert.strictEqual(readSettings(where).values.autoUpgrade, undefined, 'nothing stored');
     assert.strictEqual(typeof stampOf(h).defaultOnTold, 'number', 'told at install');
   }
