@@ -70,3 +70,74 @@ test('the start line at a real home: the pack\'s phrase kept, the command whole,
     assert.ok([...line].length <= NOTICE_MAX, `${[...line].length}: ${line}`);
   }
 });
+
+// Install and add-pack (askMissing): a part no credential is found for, that what is installed calls only optionally,
+// isn't asked for, nor said to need one: the pack's line for optional calls instead, as status says it
+const ACCESS = '@countinghouse/ch-access-github';
+const {credentials} = require('../lib/credentials-command');
+const OPTIONAL_PACK = {[SCENARIO]: {countinghouse: {role: 'scenario', calls: ['ch-access-github/githubService.listRuns', 'ch-step-redact/redactService.redact'],
+  optionalCalls: ['ch-access-github/githubService.listRuns'], optionalWithout: {'ch-access-github': 'no run is read'}}}};
+const optionalSaid = (where) => `ci-failure-triage: no run is read, since its optional part ch-access-github has no credential: \`${chLocal(where, 'credentials add ch-access-github')}\` adds one`;
+// (gh: what gh auth token answers; null: no login)
+const ghExec = (gh) => async(cmd) => (cmd === 'gh' && gh != null ? {status: 0, stdout: `${gh}\n`, stderr: ''} : (cmd === 'gh' ? {status: 1, stdout: '', stderr: 'not logged in'} : npm()(cmd)));
+// (a plainly fake token, of the shape gh's answer is taken in)
+const synthetic = () => ['fake', 'gh', 'token', 'for', 'a', 'test'].join('_');
+
+async function installOptional(io) {
+  const home = io.env.COUNTINGHOUSE_HOME;
+  const r = release({extra: OPTIONAL_PACK});
+  assert.strictEqual(await install({pack: 'ci-failure-triage', from: r.from}, io, r.allow), 0, io.err);
+  return layout({COUNTINGHOUSE_HOME: home});
+}
+
+test('install of a pack that calls its GitHub part only optionally, with no credential for it: what the pack loses, once; never that the part needs one', async () => {
+  const io = fakeIo({env: {COUNTINGHOUSE_HOME: tmp('ch-home-')}, exec: npm()});
+  const where = await installOptional(io);
+  assert.strictEqual(io.err.split(optionalSaid(where)).length - 1, 1, io.err);
+  assert.ok(!io.err.includes('ch-access-github needs a credential'), io.err);
+});
+
+test('the same at a terminal: no key is asked for the optional part, and it isn\'t said to be held', async () => {
+  const io = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: tmp('ch-home-')}, exec: npm()}), {terminal: true});
+  io.prompts = [];
+  io.readHidden = async(prompt) => { io.prompts.push(prompt); return ''; };
+  const where = await installOptional(io);
+  assert.deepStrictEqual(io.prompts, []);
+  assert.strictEqual(io.err.split(optionalSaid(where)).length - 1, 1, io.err);
+  assert.ok(!io.err.includes('is not loaded until it has one'), io.err);
+});
+
+test('the optional part bound to the gh login: with a token from gh, no line and no ask, and it loads with its credential; with none from gh, held as before, no optional line', {skip: process.platform === 'win32' && 'POSIX modes'}, async () => {
+  const home = tmp('ch-home-');
+  const where = await installOptional(fakeIo({env: {COUNTINGHOUSE_HOME: home}, exec: npm()}));
+  // (bound to the gh login, as the user's yes to the gh offer binds it)
+  const bind = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: home}, homedir: '/nowhere', exec: ghExec(synthetic())}), {terminal: true, pid: 4242, hostname: 'box-1'});
+  bind.readHidden = async() => 'y';
+  assert.strictEqual(await credentials({action: 'add', name: 'ch-access-github', restart: false}, bind), 0, bind.err);
+  const {askMissing} = require('../lib/credentials-command');
+  const {startView} = require('../lib/packs-command');
+  const {readModulesRecord} = require('../lib/module-record');
+  const {bindings} = require('../lib/module-credentials');
+  const read = (gh) => {
+    const io = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: home}, homedir: '/nowhere', exec: ghExec(gh)}), {terminal: true, pid: 4242, hostname: 'box-1'});
+    io.prompts = [];
+    io.readHidden = async(prompt) => { io.prompts.push(prompt); return ''; };
+    return io;
+  };
+  for (const [gh, state] of [[synthetic(), 'ok'], [null, 'gh-gave-none']]) {
+    const io = read(gh);
+    await askMissing(io, [SCENARIO, ACCESS]);
+    assert.deepStrictEqual(io.prompts, [], state);
+    assert.ok(!io.err.includes(optionalSaid(where)), `${state}: ${io.err}`);
+    const record = readModulesRecord(where);
+    const view = await startView(where, record, read(gh), bindings(where, record, {platform: process.platform}));
+    assert.strictEqual(view.av.optionalOnly.has(ACCESS), false, state);
+    if (state === 'ok') {
+      // (loaded with the pack, its credential given: no part loaded without one)
+      assert.ok(view.av.units.some((u) => u.name === SCENARIO && u.modules[ACCESS] != null), state);
+      assert.strictEqual(view.av.withoutCredential.has(ACCESS), false, state);
+    } else {
+      assert.strictEqual(view.states.get(ACCESS).state, 'gh-gave-none');
+    }
+  }
+});
