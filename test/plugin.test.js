@@ -73,6 +73,28 @@ test('the triage skill: every reason the tool is missing, and the launcher\'s co
   assert.ok(skill.includes('`node "<home>/bin/ch-local.js" credentials add ch-access-github`'));
 });
 
+// Pack 2's skill: the tool writes to Linear, so each run waits for the user's yes; the answer's own words; both keys
+// added by the user, in the launcher's form, with no gh login
+test('the sentry-to-linear skill: a yes before each run, the answer\'s own words, and both keys in the launcher\'s form', () => {
+  const skill = fs.readFileSync(path.join(PLUGIN, 'skills', 'sentry-to-linear', 'SKILL.md'), 'utf8');
+  assert.match(skill, /^---\nname: sentry-to-linear\ndescription: .+\n---\n/);
+  for (const sentence of [
+    'Before each call, tell the user which Sentry projects it will read and that it may write to their Linear team, and call it only after they say yes.',
+    'Never call it again on your own to retry: each run may write to Linear, so each needs the user\'s yes.',
+    'For each entry under "may have been made", tell the user to check Linear before adding it by hand.',
+    '- ch-access-sentry or ch-access-linear has no credential: a module without its credential does not load, so its tool is not listed;',
+    'there is no `gh`-style login for either. Never ask the user to paste a key into the conversation.',
+    '`node "<home>/bin/ch-local.js" credentials add ch-access-sentry`',
+    '`node "<home>/bin/ch-local.js" credentials add ch-access-linear`',
+    'Only the user sets them, in their own terminal;'
+  ]) assert.ok(skill.includes(sentence), sentence);
+  assert.ok(!/\bch-local [a-z]/.test(skill.replace(/ch-local\.js/g, '').replace(/@countinghouse\/ch-local/g, '')), 'no bare ch-local command');
+  // (the plugin's description names both tools, as its marketplace entry does)
+  const described = json(path.join(PLUGIN, '.claude-plugin', 'plugin.json')).description;
+  assert.match(described, /ci_failure_triage .+; sentry_to_linear files /);
+  assert.strictEqual(json(path.join(PLUGIN, '..', '..', '.claude-plugin', 'marketplace.json')).plugins[0].description, described);
+});
+
 // A-firstrun d2: the setup skill, in the words that were checked. A change to
 // any word is a change to checked text: it is read again, and this hash moves
 // with it.
@@ -93,7 +115,11 @@ test('the setup skill: its frontmatter, the checked sentences verbatim, nothing 
     // command built from it; module text; no setting changed or value
     // printed unasked; the restart; metering left out)
     'If the user names a local release folder instead (a pre-release build), use only that folder:',
-    "`CH_LOCAL_DEV=1 CH_LOCAL_ENGLISH=1 node '<folder>/ch-local/bin/ch-local.js' install --pack ci-failure-triage --from '<folder>/release' --unreleased-pins '<folder>/pins.json'`",
+    "`CH_LOCAL_DEV=1 CH_LOCAL_ENGLISH=1 node '<folder>/ch-local/bin/ch-local.js' install --pack <pack> --from '<folder>/release' --unreleased-pins '<folder>/pins.json'`",
+    // (pack 2: either pack, by the same line, beside one already installed)
+    'Use the pack the user asked for: `ci-failure-triage` or `sentry-to-linear`. The same line adds it beside a pack already installed.',
+    'and why: the pack\'s tool reads GitHub, Sentry or Linear through that module, as its name says.',
+    'that for GitHub alone it can offer their `gh` login instead;',
     // (the high on round 1: the characters first, the contents by file tools;
     // the line as written, never wrapped; X:/ on Windows; the launcher form;
     // the home's path may be shown)
@@ -132,7 +158,7 @@ test('the setup skill: its frontmatter, the checked sentences verbatim, nothing 
   assert.ok(!/dev-server|countinghouse-dev|section 8/.test(skill));
   // (no credential handed through the conversation: no export of one, no value)
   assert.ok(!/\bexport [A-Z_]+=|GITHUB_TOKEN=|ghp_|github_pat_/.test(skill));
-  assert.strictEqual(require('node:crypto').createHash('sha256').update(skill).digest('hex'), 'f5f93b5de14d4e92f4e2853bda973e059c53f294abe92a09a9f32309b6f18fc3', 'the checked text, byte for byte');
+  assert.strictEqual(require('node:crypto').createHash('sha256').update(skill).digest('hex'), 'c4fdb13ed53206f4c691beab4e3704dc08373e97be895f34e3ef5ac43abed0ee', 'the checked text, byte for byte');
 });
 
 test('launch.js without an installed launcher exits non-zero with one line naming the install command', () => {
@@ -574,7 +600,10 @@ test('the skills: every ch-local command the agent runs has CH_LOCAL_ENGLISH=1, 
     for (const line of text.split('\n')) {
       for (const m of line.matchAll(/`([^`]*)`/g)) {
         // (the words just before it, within its sentence, say whose command it is)
-        if (LAUNCHER.test(m[1]) && /\s[a-z][a-z-]+/.test(m[1].split(LAUNCHER).pop())) out.push({before: line.slice(0, m.index).split(/[.:] /).pop(), cmd: m[1]});
+        // (a command joined to the one before it by "or" is the same person's: "run `a` or `b`")
+        const before = line.slice(0, m.index).split(/[.:] /).pop();
+        const joined = /`\s+or\s*$/.test(before) && out.length > 0;
+        if (LAUNCHER.test(m[1]) && /\s[a-z][a-z-]+/.test(m[1].split(LAUNCHER).pop())) out.push({before: joined ? out[out.length - 1].before : before, cmd: m[1]});
       }
     }
     return out;
@@ -596,7 +625,7 @@ test('the skills: every ch-local command the agent runs has CH_LOCAL_ENGLISH=1, 
   assert.ok(skill.includes('Run every ch-local command yourself with `CH_LOCAL_ENGLISH=1` in its environment (for example `CH_LOCAL_ENGLISH=1 node "<home>/bin/ch-local.js" status`), so what it prints stays English for you, whatever language the user chose; don\'t add it to a command you give the user to run in their own terminal.'), 'the skill says why, in the words passed');
   assert.ok(!skill.includes('--english'), 'no flag: a 1.0 launcher would refuse it');
   // (and in the other shipped skills, by the same rule)
-  for (const other of ['ci-failure-triage', 'countinghouse-module']) {
+  for (const other of ['ci-failure-triage', 'sentry-to-linear', 'countinghouse-module']) {
     for (const s of commandsOf(fs.readFileSync(path.join(PLUGIN, 'skills', other, 'SKILL.md'), 'utf8'))) {
       assert.strictEqual(forced(s.cmd), !user(s), `${other}: ${s.cmd}`);
     }

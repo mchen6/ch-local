@@ -20,6 +20,8 @@ const {describeModule} = require('../lib/describe-module');
 const {fakeIo, tmp} = require('./fake-io');
 const {npm, record, integrityOf, RUNTIME} = require('./install-helpers');
 const {packageTgz} = require('./tgz');
+const {npmWorld} = require('./npm-world');
+const {releaseAllow} = require('../lib/npm-upgrade');
 
 const PACK1 = 'ci-failure-triage';
 const SCENARIO2 = '@countinghouse/ch-pack-sentry-to-linear';
@@ -72,7 +74,7 @@ function bothPacks() {
   fs.writeFileSync(file, JSON.stringify({pins, runtimeLockfile: lockfile, modules}));
   // the launcher's allowlist before a release: the shipped packs, no pins
   const allow = {runtime: {packages: RUNTIME.map(([n]) => n), lockfile: null}, packs: ALLOWLIST.packs, modules, pins: {}};
-  return {from, file, allow, modules};
+  return {from, file, allow, modules, pins, lockfile};
 }
 
 // a development home with pack 1 installed from the pins file
@@ -187,5 +189,44 @@ test('pack 2 added at a terminal asks for the Sentry key, then the Linear key, e
     // (where the key goes is said before it is stored)
     const said = io.err.indexOf(`${variable}, sent to https://${short(m)}.invalid`);
     assert.ok(said >= 0 && said < io.err.indexOf(`stored for ${short(m)}: ${variable}`), io.err);
+  }
+});
+
+// The setup skill's install line adds either pack beside one already installed (its section 2), from a development
+// folder and from npm alike; from one release, the pack already there stays at that release's pins
+test('install --pack adds pack 2 beside pack 1 from a development folder: no question, pack 1 as it was', async () => {
+  const r = bothPacks();
+  const {home, env} = await homeWithPack1(r);
+  const before = record(home).packs[PACK1];
+  const io = fakeIo({env, exec: npm()});
+  assert.strictEqual(await install({pack: PACK2, from: r.from, unreleasedPins: r.file}, io, r.allow), 0, io.err);
+  assert.deepStrictEqual(io.asked, []);
+  const after = record(home);
+  assert.deepStrictEqual(Object.keys(after.packs).sort(), [PACK1, PACK2].sort());
+  assert.deepStrictEqual(after.packs[PACK1], before, 'pack 1 as it was');
+  for (const m of new Set([...modulesOf(PACK1), ...modulesOf(PACK2)])) assert.ok(after.modules[m] != null, m);
+});
+
+test('install --pack adds pack 2 beside pack 1 from npm: pack 1 stays at the same release\'s pins', async () => {
+  const b = bothPacks();
+  const SELF = '@countinghouse/ch-local';
+  const r = {from: b.from, pins: b.pins, lockfile: b.lockfile, allow: {packs: ALLOWLIST.packs, modules: b.modules}};
+  const w = await npmWorld(r);
+  try {
+    const allow = releaseAllow(w.pinsDoc, r.pins[SELF].version);
+    const home = tmp('ch-home-');
+    const io1 = fakeIo({env: {COUNTINGHOUSE_HOME: home}, exec: npm(), fetch: (url, opts) => globalThis.fetch(url, opts)});
+    assert.strictEqual(await install({pack: PACK1}, io1, allow, w.fromNpm), 0, io1.err);
+    const before = record(home).packs[PACK1];
+    const io = fakeIo({env: {COUNTINGHOUSE_HOME: home}, exec: npm(), fetch: (url, opts) => globalThis.fetch(url, opts)});
+    assert.strictEqual(await install({pack: PACK2}, io, allow, w.fromNpm), 0, io.err);
+    assert.deepStrictEqual(io.asked, []);
+    const after = record(home);
+    assert.deepStrictEqual(Object.keys(after.packs).sort(), [PACK1, PACK2].sort());
+    // (install re-pins the installed packs from the release it installs: from the same release, the same pins)
+    assert.deepStrictEqual(after.packs[PACK1], before, 'pack 1 at the same pins');
+    for (const m of modulesOf(PACK1)) assert.strictEqual(after.packs[PACK1].modules[m], r.pins[m].version, m);
+  } finally {
+    await w.close();
   }
 });
