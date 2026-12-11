@@ -90,7 +90,11 @@ test('forStart: gh is asked once, and only when a binding\'s source is gh; its t
   assert.strictEqual(s.identities.get(ACCESS).source, 'gh');
   const none = await mc.forStart(where, record(), {env: {}, ghToken: async () => ({why: 'gh is not logged in'})});
   assert.strictEqual(none.states.get(ACCESS).state, 'gh-gave-none');
-  assert.match(none.states.get(ACCESS).reason, /your gh login gave no token at this start \(gh is not logged in\): run `gh auth login` and restart your client, or with the shared runtime run `[^`]+ restart`; or `(?:COUNTINGHOUSE_HOME="[^"]+" )?npx @countinghouse\/ch-local credentials add ch-access-github`/);
+  // (a start -- shared true or false, as start.js always passes it -- says gh's reason short, the command first)
+  const atStart = await mc.forStart(where, record(), {env: {}, shared: false, ghToken: async () => ({why: 'gh is not logged in'})});
+  assert.match(atStart.states.get(ACCESS).reason, /^gh gave no token: run `[^`]+credentials add ch-access-github` \(/);
+  // (status -- no shared -- says it whole: gh's reason, then gh auth login or the add command; never "at this start")
+  assert.match(mc.stateOf(ACCESS, mc.declared(where, record(), ACCESS), mc.bindings(where, record()), {why: 'gh is not logged in'}, where).reason, /your gh login gave no token \(gh is not logged in\): run `gh auth login` and restart your client, or with the shared runtime run `[^`]+ restart`; or `(?:COUNTINGHOUSE_HOME="[^"]+" )?npx @countinghouse\/ch-local credentials add ch-access-github`/);
   assert.ok(!('COUNTINGHOUSE_CREDENTIAL_1' in none.env));
 });
 
