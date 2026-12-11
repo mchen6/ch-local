@@ -326,10 +326,11 @@ test('optional calls: availability waives no credential, and one removed or chan
   const added = {...NONE, credential: (m) => (m === X ? {state: 'new', reason: 'restart your client to load it'} : null)};
   const kept = availability(where, record, {release: releaseOf({a: PACKS.a}), seams: added, waivedAtStart: new Set([X])});
   assert.deepStrictEqual(kept.units.map((u) => u.name), [A]);
-  // (but a caller that requires it -- b, turned on since -- sees the restart's reason, never "add a credential")
+  // (but a caller that requires it -- b, turned on since -- sees the restart's reason, never "add a credential"; a, which
+  // calls it optionally, still loads)
   const both = home({calls: {[A]: ['scenario', ['ch-step-x/s.go'], ['ch-step-x/s.go']]}});
   const r = availability(both.where, both.record, {release: releaseOf(PACKS), seams: added, waivedAtStart: new Set([X])});
-  assert.deepStrictEqual(r.units, []);
+  assert.deepStrictEqual(r.units.map((u) => u.name), [A]);
   assert.match(r.unavailable.get(B).reason, /restart your client to load it/);
 });
 
@@ -349,9 +350,88 @@ test('optional calls: each pack says its own phrase for a part two packs call op
   const noCred = {...NONE, credential: (m) => (m === X ? {state: 'none', reason: 'it needs a credential'} : null)};
   const av = availability(where, record, {release: releaseOf(PACKS), seams: noCred});
   assert.deepStrictEqual(av.units.map((u) => u.name).sort(), [A, B].sort());
+  // (both call it optionally: neither is held, and each loses its own part -- the waiver as it was)
+  assert.strictEqual(av.unavailable.size, 0);
+  assert.deepStrictEqual(av.withoutCredential.get(X).losesBy, {[A]: 'no run is read', [B]: 'commits are not checked'});
   assert.match(optionalLines(av, A).join('\n'), /no run is read, since/);
   assert.match(optionalLines(av, B).join('\n'), /commits are not checked, since/);
   assert.doesNotMatch(optionalLines(av, B).join('\n'), /no run is read/);
+});
+
+// both packs installed, no credential for the part one calls optionally and the other needs: the part loads without it
+// for the caller that marks it optional, and only the caller that needs it is held, saying why
+test('optional calls: a part one caller needs and another calls optionally loads for the optional one; only the one that needs it is held', () => {
+  const {where, record} = home({calls: {[A]: ['scenario', ['ch-step-x/s.go'], ['ch-step-x/s.go']]}});
+  const seams = {...NONE, credential: (m) => (m === X ? {state: 'none', reason: 'it needs a credential', which: 'needs a credential'} : null)};
+  const av = availability(where, record, {release: releaseOf(PACKS), seams});
+  assert.deepStrictEqual(av.units.map((u) => u.name), [A]);
+  assert.deepStrictEqual(av.units[0].modules, {[A]: '1.0.0', [X]: '1.0.0'}, 'the part stays in the optional caller\'s closure');
+  assert.deepStrictEqual([...av.withoutCredential.keys()], [X]);
+  assert.deepStrictEqual(av.withoutCredential.get(X).losesBy, {[A]: 'some answers are less complete'}, 'only the optional caller loses something');
+  const b = av.unavailable.get(B);
+  assert.deepStrictEqual([b.kind, b.root, b.via], ['calls', 'credential', X]);
+  assert.strictEqual(b.reason, 'it calls ch-step-x, which needs a credential');
+  assert.strictEqual(av.unavailable.size, 1);
+  assert.deepStrictEqual(av.states.get(X), {ok: true}, 'the part itself loads');
+  // (set up but refused still fails both callers: only no credential is waived)
+  const refused = availability(where, record, {release: releaseOf(PACKS), seams: {...NONE, credential: (m) => (m === X ? {state: 'unreadable', reason: 'it is set up wrong'} : null)}});
+  assert.deepStrictEqual(refused.units, []);
+  assert.strictEqual(refused.withoutCredential.size, 0);
+});
+
+// the waiver is only for a caller that loads: one that calls the part optionally but fails on its own (its credential)
+// leaves the part not available, as before, and the caller that needs it says so
+test('optional calls: an optional caller that does not load gives the part no waiver; the part is not available', () => {
+  const {where, record} = home({calls: {[A]: ['scenario', ['ch-step-x/s.go'], ['ch-step-x/s.go']]}});
+  const seams = {...NONE, credential: (m) => (m === X ? {state: 'none', reason: 'it needs a credential', which: 'needs a credential'} : m === A ? 'its own key is missing' : null)};
+  const av = availability(where, record, {release: releaseOf(PACKS), seams});
+  assert.deepStrictEqual(av.units, []);
+  assert.strictEqual(av.withoutCredential.size, 0);
+  assert.deepStrictEqual(av.states.get(X), {ok: false, kind: 'credential', reason: 'it needs a credential'});
+  assert.strictEqual(av.unavailable.get(A).reason, 'its own key is missing');
+  assert.strictEqual(av.unavailable.get(B).reason, 'it calls ch-step-x, which needs a credential');
+});
+
+// two levels: a calls x optionally, x calls y optionally, and a does not load. x's waiver goes, and with it y's, whose
+// only optional caller is x: nothing is waived and both parts are not available
+test('optional calls: a waiver that goes takes the waivers it alone gave, to the end', () => {
+  const packs = {a: {[A]: '1.0.0', [X]: '1.0.0', [Y]: '1.0.0'}};
+  const {where, record} = home({packs, calls: {[A]: ['scenario', ['ch-step-x/s.go'], ['ch-step-x/s.go']], [X]: ['part', ['ch-step-y/s.go'], ['ch-step-y/s.go']]}});
+  const none = (reason) => ({state: 'none', reason, which: 'needs a credential'});
+  const seams = {...NONE, credential: (m) => (m === X ? none('x needs a credential') : m === Y ? none('y needs a credential') : m === A ? 'its own key is missing' : null)};
+  const av = availability(where, record, {release: releaseOf(packs), seams});
+  assert.deepStrictEqual(av.units, []);
+  assert.strictEqual(av.withoutCredential.size, 0);
+  assert.deepStrictEqual(av.states.get(X), {ok: false, kind: 'credential', reason: 'x needs a credential'});
+  assert.deepStrictEqual(av.states.get(Y), {ok: false, kind: 'credential', reason: 'y needs a credential'});
+  assert.deepStrictEqual(av.states.get(A), {ok: false, kind: 'credential', reason: 'its own key is missing'});
+  assert.deepStrictEqual([...av.unavailable.keys()], [A]);
+});
+
+// a caller that needs the part and that the part itself reaches (a cycle): no waiver, so the optional caller says the
+// direct reason, never the cycle's chain
+test('optional calls: a part that reaches a caller needing it is not waived; its optional caller says the direct reason', () => {
+  const {where, record} = home({calls: {[A]: ['scenario', ['ch-step-x/s.go'], ['ch-step-x/s.go']], [B]: ['scenario', ['ch-step-y/s.go']],
+    [X]: ['part', ['ch-step-y/s.go']], [Y]: ['part', ['ch-step-x/s.go']]}});
+  const seams = {...NONE, credential: (m) => (m === X ? {state: 'none', reason: 'it needs a credential', which: 'needs a credential'} : null)};
+  const av = availability(where, record, {release: releaseOf(PACKS), seams});
+  assert.deepStrictEqual(av.units, []);
+  assert.strictEqual(av.withoutCredential.size, 0);
+  assert.strictEqual(av.states.get(X).kind, 'credential');
+  assert.strictEqual(av.unavailable.get(A).reason, 'it calls ch-step-x, which needs a credential');
+});
+
+// only a call to the part itself is waived: an optional call to a part held because it needs the part is refused, as before
+test('optional calls: an optional call to a part held for the missing credential is not waived', () => {
+  const packs = {a: {[A]: '1.0.0', [X]: '1.0.0', [Y]: '1.0.0'}};
+  const {where, record} = home({packs, calls: {[A]: ['scenario', ['ch-step-x/s.go', 'ch-step-y/s.go'], ['ch-step-x/s.go', 'ch-step-y/s.go']],
+    [Y]: ['part', ['ch-step-x/s.go']]}});
+  const seams = {...NONE, credential: (m) => (m === X ? {state: 'none', reason: 'it needs a credential', which: 'needs a credential'} : null)};
+  const av = availability(where, record, {release: releaseOf(packs), seams});
+  assert.deepStrictEqual(av.units, []);
+  const a = av.unavailable.get(A);
+  assert.deepStrictEqual([a.kind, a.root, a.via], ['calls', 'credential', X]);
+  assert.strictEqual(a.reason, 'it calls ch-step-y, which calls ch-step-x, which needs a credential');
 });
 
 test('optional calls: a caller that will not load (turned off) does not take the waiver from another pack', () => {
@@ -387,9 +467,13 @@ test('optional calls: callers that may load are decided before any credential, t
   const av = availability(where, record, {release: releaseOf(PACKS), seams});
   assert.deepStrictEqual(av.units.map((u) => u.name), [A]);
   assert.ok(av.withoutCredential.has(X));
-  // (b on: y requires x, so x keeps the rule, whichever is asked first)
+  // (b on: y requires x, so y is held and b through it, whichever is asked first; a still calls x optionally and loads)
   const on = availability(where, record, {release: releaseOf(PACKS), seams: {...seams, off: () => null}});
-  assert.deepStrictEqual(on.units, []);
+  assert.deepStrictEqual(on.units.map((u) => u.name), [A]);
+  assert.deepStrictEqual(on.states.get(Y), {ok: false, kind: 'calls', reason: 'it calls ch-step-x, which is not available (it needs a credential)'});
+  const b = on.unavailable.get(B);
+  assert.deepStrictEqual([b.kind, b.root, b.via], ['calls', 'credential', X]);
+  assert.strictEqual(b.reason, 'it calls ch-step-y, which calls ch-step-x, which is not available (it needs a credential)');
 });
 
 test('optional calls: the phrase a unit says is its own module\'s first; a call with no slash is not a module\'s', () => {
