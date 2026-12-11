@@ -44,7 +44,9 @@ choose; countinghouse 8.0.0 ignores it.
   `modules.json` moves each `pack.<name>` to `enabled.<module>`.
 - **A module's settings** are stored as `module.<package>.<setting>`:
   - `ch-local settings modules [<module>]` lists them, for modules not loaded
-    too;
+    too; given a module, it lists the settings of the modules it calls (its
+    declared calls, and theirs) after its own, each under its own module's
+    name;
   - `ch-local settings set <module>.<setting> [<value>]` checks a value with
     the installed runtime's own reader before anything is written, and
     prompts for it when it is left out;
