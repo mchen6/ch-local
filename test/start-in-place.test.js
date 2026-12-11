@@ -3800,6 +3800,76 @@ test('a pack turned on while running, its optional part without a credential: ad
   }
 });
 
+// a pack turned on while running with an optional part waived: told once, in start's words (what the pack loses and the
+// command that adds a credential; for a gh login that gave no token, gh's own reason once for the part), as start and
+// status say it
+test('a pack turned on while running, its optional part without a credential: what it loses is told once, in start\'s words', async () => {
+  const s = await running({bound: null, beforeStart: (home) => {
+    optionalPart(home);
+    fs.writeFileSync(path.join(home, 'settings.json'), JSON.stringify({version: 1, values: {'pack.ci-failure-triage': false}}));
+  }});
+  try {
+    await until(() => s.args() != null);
+    const full = `ch-pack-ci-failure-triage: on; no run is read, since its optional part ch-access-github has no credential: \`${said(s.home, 'credentials add ch-access-github')}\` adds one`;
+    // (whole, or as start sends it at a home long enough for the runtime's cut: the phrase cut, its command whole)
+    const tail = full.slice(full.indexOf(': `'));
+    const line = {test: (t) => t === full || ([...t].length <= 200 && t.endsWith(tail) && full.startsWith(t.slice(0, t.indexOf('…'))) && t.includes('…'))};
+    assert.ok(!notices(s).some(([, t]) => line.test(t)), 'not told while the pack is off');
+    fs.writeFileSync(path.join(s.home, 'settings.json'), JSON.stringify({version: 1, values: {'pack.ci-failure-triage': true}}));
+    await until(() => s.requests.some((m) => m.type === 'load' && named(m) === '@countinghouse/ch-pack-ci-failure-triage'));
+    await until(() => notices(s).some(([, t]) => line.test(t)));
+    fs.writeFileSync(path.join(s.home, 'settings.json'), JSON.stringify({version: 1, values: {'pack.ci-failure-triage': true, requestTimeout: 20000}}));
+    await until(() => s.requests.some((m) => m.type === 'set' && m.name === 'requestTimeout'));
+    assert.strictEqual(notices(s).filter(([, t]) => line.test(t)).length, 1, 'told once');
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
+test('a pack turned on while running, its optional part\'s gh login giving no token: the line and gh\'s reason, each told once', async () => {
+  const s = await running({bound: 'gh', beforeStart: (home) => {
+    optionalPart(home);
+    fs.writeFileSync(path.join(home, 'settings.json'), JSON.stringify({version: 1, values: {'pack.ci-failure-triage': false}}));
+  }});
+  try {
+    await until(() => s.args() != null);
+    const line = 'ch-pack-ci-failure-triage: on; no run is read, since its optional part ch-access-github got no token from your gh login (see ch-access-github)';
+    const why = /^ch-access-github: gh gave no token: run `[^`]+credentials add ch-access-github` \(.+\)$/;
+    assert.ok(!notices(s).some(([, t]) => t === line || why.test(t)), 'not told while the pack is off');
+    fs.writeFileSync(path.join(s.home, 'settings.json'), JSON.stringify({version: 1, values: {'pack.ci-failure-triage': true}}));
+    await until(() => s.requests.some((m) => m.type === 'load' && named(m) === '@countinghouse/ch-pack-ci-failure-triage'));
+    await until(() => notices(s).some(([, t]) => t === line) && notices(s).some(([, t]) => why.test(t)));
+    fs.writeFileSync(path.join(s.home, 'settings.json'), JSON.stringify({version: 1, values: {'pack.ci-failure-triage': true, requestTimeout: 20000}}));
+    await until(() => s.requests.some((m) => m.type === 'set' && m.name === 'requestTimeout'));
+    assert.strictEqual(notices(s).filter(([, t]) => t === line).length, 1, 'the line told once');
+    assert.strictEqual(notices(s).filter(([, t]) => why.test(t)).length, 1, 'gh\'s reason told once');
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
+// (and only once it is loaded: a load the runtime refuses is said as refused, never as on)
+test('a pack turned on while running whose load is refused: its optional part\'s line is not told', async () => {
+  const s = await running({bound: null, answer: (m) => (m.type === 'load' ? {ok: false, code: 'MODULE_INVALID'} : {ok: true}), beforeStart: (home) => {
+    optionalPart(home);
+    fs.writeFileSync(path.join(home, 'settings.json'), JSON.stringify({version: 1, values: {'pack.ci-failure-triage': false}}));
+  }});
+  try {
+    await until(() => s.args() != null);
+    fs.writeFileSync(path.join(s.home, 'settings.json'), JSON.stringify({version: 1, values: {'pack.ci-failure-triage': true}}));
+    await until(() => s.requests.some((m) => m.type === 'load' && named(m) === '@countinghouse/ch-pack-ci-failure-triage'));
+    await until(() => s.history().some((h) => h.module === '@countinghouse/ch-pack-ci-failure-triage' && h.problem != null));
+    fs.writeFileSync(path.join(s.home, 'settings.json'), JSON.stringify({version: 1, values: {'pack.ci-failure-triage': true, requestTimeout: 20000}}));
+    await until(() => s.requests.some((m) => m.type === 'set' && m.name === 'requestTimeout'));
+    assert.ok(!notices(s).some(([, t]) => /optional part ch-access-git/.test(t)), JSON.stringify(notices(s)));
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
 // the Fable high on #250, 3: a credential removed while running, its part reached only optionally: the pack stays up, loaded
 // again without the part's old slot (no credential keeps the caller), said once
 test('an optional part\'s credential removed while running: its pack is loaded again without it, never left down', async () => {
