@@ -3804,7 +3804,8 @@ test('a pack turned on while running, its optional part without a credential: ad
 // command that adds a credential; for a gh login that gave no token, gh's own reason once for the part), as start and
 // status say it
 test('a pack turned on while running, its optional part without a credential: what it loses is told once, in start\'s words', async () => {
-  const s = await running({bound: null, beforeStart: (home) => {
+  // (deep: a launcher path as long as a user's, so the line is fitted to the cut on every machine, as at a user's home)
+  const s = await running({bound: null, deep: true, beforeStart: (home) => {
     optionalPart(home);
     fs.writeFileSync(path.join(home, 'settings.json'), JSON.stringify({version: 1, values: {'pack.ci-failure-triage': false}}));
   }});
