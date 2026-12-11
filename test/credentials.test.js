@@ -1266,6 +1266,37 @@ test('a module with a key stored whose remote now names no tools, or is refused:
   }
 });
 
+// a part with a key stored whose files aren't in place (its version folder gone, or the marker that says it was
+// placed; an own module's copy): list says it is not loaded and how to place it, as install's end does
+test('a module with a key stored whose files or copy are missing: list says it is not loaded, and how to place it again', async () => {
+  const {FIXTURE_HELD} = require('./store-helpers');
+  const {markerFile, versionDir} = require('../lib/store-paths');
+  const {layout} = require('../lib/home');
+  const OTHER = '@countinghouse/ch-access-other';
+  const AT = 'https://other.example.invalid';
+  for (const spoil of [(w) => fs.rmSync(versionDir(w, OTHER, '1.0.0'), {recursive: true}), (w) => fs.rmSync(markerFile(w, OTHER, '1.0.0'))]) {
+    const h = home({extra: {[OTHER]: `${AT}/mcp/`}});
+    store.bind(h, OTHER, VAR, {origin: AT, source: 'stored', value: made()}, {held: FIXTURE_HELD});
+    spoil(layout({COUNTINGHOUSE_HOME: h}));
+    const l = io(h);
+    assert.strictEqual(await credentials({action: 'list'}, l), 0);
+    const row = l.out.split('\n').filter((x) => x.startsWith('ch-access-other '));
+    assert.strictEqual(row.length, 1, l.out);
+    assert.match(row[0], new RegExp(`^ch-access-other  ${VAR}  https://other\\.example\\.invalid  stored  \\(not loaded: its files are missing; run \`[^\`]+ install\` again\\)$`), row[0]);
+  }
+  // an own module whose copy is gone: as install's end says it
+  const h = home();
+  const where = layout({COUNTINGHOUSE_HOME: h});
+  const from = path.join(h, '..', 'my-keyed-src');
+  require('../lib/own-record').writeOwnRecord(where, {v: 1, modules: {'my-keyed': {tree: 'a'.repeat(64), version: '1.0.0', friendlyName: 'my-keyed', addedAt: new Date(0).toISOString(), from, calls: []}}});
+  store.bind(h, 'my-keyed', 'MY_TOKEN', {origin: AT, source: 'stored', value: made()}, {held: FIXTURE_HELD});
+  const l = io(h);
+  assert.strictEqual(await credentials({action: 'list'}, l), 0);
+  const row = l.out.split('\n').filter((x) => x.startsWith('my-keyed '));
+  assert.strictEqual(row.length, 1, l.out);
+  assert.match(row[0], /^my-keyed  MY_TOKEN  https:\/\/other\.example\.invalid  stored  \(not loaded: its copy is missing: run `[^`]+ add-module [^`]+` again\)$/, row[0]);
+});
+
 // a declaration ch-local cannot read: not loaded, said at install's end and by list in ch-local's own words (every
 // such problem is one of its own texts), with a key stored or none
 test('a module whose declaration cannot be read: install\'s end and list say it is not loaded, and why', async () => {
