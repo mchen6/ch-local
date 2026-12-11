@@ -148,7 +148,9 @@ test('a credential from the gh login: gh is asked as a start asks it; one that g
   const io = Object.assign(s.io(), {exec: async (cmd) => { io.execs.push({cmd}); return {status: 1, stdout: '', stderr: 'not logged in'}; }});
   const {out} = await statusOf(io);
   assert.ok(io.execs.some((e) => e.cmd === 'gh'), 'gh asked');
-  assert.match(lineOf(out, 'ch-access-github'), /^part; not available: (your gh login gave no token|has no token from your gh login)/);
+  // (status asks gh itself: it describes no start, so never "at this start")
+  assert.match(lineOf(out, 'ch-access-github'), /^part; not available: your gh login gave no token \(gh is not logged in to github\.com\): run `gh auth login` and /);
+  assert.ok(!out.includes('at this start'), out);
   assert.match(lineOf(out, 'ch-pack-ci-failure-triage'), /^not loaded: calls ch-access-github/);
 });
 

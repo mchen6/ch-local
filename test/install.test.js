@@ -911,7 +911,8 @@ test('no --from: one package whose provenance fails stops the install, naming it
 
 test('a launcher that pins no release of the pack says so; its runtime is ch-local and countinghouse', async () => {
   assert.deepStrictEqual(ALLOWLIST.runtime.packages, ['@countinghouse/ch-local', 'countinghouse']);
-  assert.deepStrictEqual(Object.keys(ALLOWLIST.packs), ['ci-failure-triage']);
+  // (the triage pack and pack 2, named by its scenario: test/pack2-entry.test.js)
+  assert.deepStrictEqual(Object.keys(ALLOWLIST.packs), ['ci-failure-triage', Object.keys(ALLOWLIST.packs).find((p) => ALLOWLIST.packs[p].modules[0] === '@countinghouse/ch-pack-sentry-to-linear')]);
   const triage = ALLOWLIST.packs['ci-failure-triage'].modules;
   assert.ok(triage.includes('@countinghouse/ch-pack-ci-failure-triage'));
   assert.ok(triage.includes('@countinghouse/ch-access-github'));
@@ -1014,6 +1015,18 @@ test('each tarball is read once: the bytes checked are the bytes installed', asy
   assert.deepStrictEqual(copies, [], 'the runtime tarballs are written from the checked bytes, not copied from the directory again');
   for (const [file, n] of Object.entries(reads)) assert.strictEqual(n, 1, `${file} read ${n} times`);
   assert.strictEqual(Object.keys(reads).length, 5, 'the runtime\'s two and the pack\'s three');
+});
+
+test('--unreleased-pins refuses descriptions under which a pack calls a module it does not list, as a release\'s are', async () => {
+  const OTHER = '@countinghouse/ch-pack-other';
+  // (other calls ch-access-github, which only ci-failure-triage lists)
+  const r = release({extra: {[OTHER]: {countinghouse: {role: 'scenario', calls: ['ch-step-redact/redactService.redact', 'ch-access-github/githubService.listRuns']}}}});
+  const h = home();
+  const io = fakeIo({env: {COUNTINGHOUSE_HOME: h, CH_LOCAL_DEV: '1'}, exec: npm()});
+  const allow = {...r.allow, pins: {}, runtime: {...r.allow.runtime, lockfile: null}};
+  assert.strictEqual(await install({pack: 'ci-failure-triage', from: r.from, unreleasedPins: pinsFile(r, {pins: r.pins, runtimeLockfile: r.lockfile})}, io, allow), 2);
+  assert.match(io.err, new RegExp(`the pack other lists ${OTHER}, which calls @countinghouse/ch-access-github: the pack must list @countinghouse/ch-access-github too`));
+  assert.deepStrictEqual(io.execs, []);
 });
 
 test('--unreleased-pins needs CH_LOCAL_DEV=1', async () => {

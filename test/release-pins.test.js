@@ -114,6 +114,49 @@ test('the packs, the module descriptions and the runtime: exact shapes, nothing 
   assert.match(String(problemOf(v1)), /version 2|v must be 2|\bv\b/);
 });
 
+test('each pack lists every module its own modules call: a call to a module only another pack lists is refused, as a fresh home with that pack alone would lack it', () => {
+  const ACCESS = '@countinghouse/ch-access-github';
+  const OTHER = '@countinghouse/ch-pack-other';
+  const d = shipped();
+  d.packs['other-pack'] = {modules: [OTHER]};
+  d.modules[OTHER] = {role: 'scenario', credentials: [], calls: [ACCESS], confirmSettings: {}};
+  assert.strictEqual(problemOf(d), `release-pins.json: the pack other-pack lists ${OTHER}, which calls ${ACCESS}: the pack must list ${ACCESS} too`);
+  // (listed by both packs: one module, installed once)
+  d.packs['other-pack'].modules = [ACCESS, OTHER];
+  assert.strictEqual(problemOf(d), undefined);
+  // (the shipped file and every pack in it: each closed)
+  assert.strictEqual(problemOf(shipped()), undefined);
+});
+
+test('every module a pack lists is described, so the closure check never passes one over: one left undescribed is refused, in the shipped file and in an upgrade\'s', () => {
+  const OTHER = '@countinghouse/ch-pack-other';
+  // (a pack whose scenario is left undescribed: its calls would be read nowhere)
+  const d = shipped();
+  d.packs['other-pack'] = {modules: [OTHER]};
+  assert.strictEqual(problemOf(d), `release-pins.json: modules must describe ${OTHER}`);
+  // (an upgrade's file is read from its bytes by the same parser: refused the same way)
+  assert.strictEqual(parseReleasePins(Buffer.from(JSON.stringify(d))).problem, `release-pins.json: modules must describe ${OTHER}`);
+});
+
+test('an optional call is in the closure: a pack whose scenario may call a module (countinghouse.optionalCalls) lists that module too', () => {
+  const ACCESS = '@countinghouse/ch-access-github';
+  const OTHER = '@countinghouse/ch-pack-other';
+  const {describeModule} = require('../lib/describe-module');
+  // (the scenario's own manifest, as the runtime takes one: an optional call is in calls too, with what it loses without
+  // it; described as the release step describes it, the optional call stays among its calls)
+  const friendly = new Map([['ch-access-github', ACCESS], ['ch-pack-other', OTHER]]);
+  const manifest = {name: OTHER, countinghouse: {role: 'scenario', calls: ['ch-access-github/githubService.listRuns'],
+    optionalCalls: ['ch-access-github/githubService.listRuns'], optionalWithout: {'ch-access-github': 'no run is read'}}};
+  const described = describeModule(manifest, friendly);
+  assert.deepStrictEqual(described.calls, [ACCESS]);
+  const d = shipped();
+  d.packs['other-pack'] = {modules: [OTHER]};
+  d.modules[OTHER] = described;
+  assert.strictEqual(problemOf(d), `release-pins.json: the pack other-pack lists ${OTHER}, which calls ${ACCESS}: the pack must list ${ACCESS} too`);
+  d.packs['other-pack'].modules = [ACCESS, OTHER];
+  assert.strictEqual(problemOf(d), undefined);
+});
+
 test('what a new release adds that needs the user\'s yes, for the installed packs: a module, a credential destination, a new caller of a key, a confirm setting changed', () => {
   const ACCESS = '@countinghouse/ch-access-github';
   const TRIAGE = '@countinghouse/ch-pack-ci-failure-triage';

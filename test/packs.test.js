@@ -30,10 +30,10 @@ function app(packages) {
   return dirs;
 }
 
-test('ALLOWED_ORIGINS pins each token destination and the variables it may receive: today GitHub\'s MCP server only, its described variable', () => {
+test('ALLOWED_ORIGINS pins each token destination and the variables it may receive: GitHub\'s, Sentry\'s and Linear\'s MCP servers, each its described variable', () => {
   // (from this release's module descriptions, version 2: a fallbackEnv is
   // never described, section 6.1)
-  assert.deepStrictEqual(ALLOWED_ORIGINS, {'https://api.githubcopilot.com': ['GITHUB_TOKEN']});
+  assert.deepStrictEqual(ALLOWED_ORIGINS, {'https://api.githubcopilot.com': ['GITHUB_TOKEN'], 'https://mcp.linear.app': ['LINEAR_TOKEN'], 'https://mcp.sentry.dev': ['SENTRY_TOKEN']});
   assert.ok(Object.isFrozen(ALLOWED_ORIGINS) && Object.values(ALLOWED_ORIGINS).every(Object.isFrozen));
 });
 

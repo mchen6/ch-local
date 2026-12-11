@@ -1240,3 +1240,168 @@ test('a module whose remote names no tools: install\'s end and list say why, nev
   assert.strictEqual(await credentials({action: 'list'}, l), 0);
   assert.match(l.out, /^ch-access-github {2}COUNTINGHOUSE_GITHUB_TOKEN {2}https:\/\/api\.githubcopilot\.com {2}none stored {2}\(names no tools on its remote: it is not loaded\)$/m);
 });
+
+// a key stored before the module's remote came to be refused keeps none of it loading (a start refuses the declaration
+// before it looks for a key): install's end says so, as it does with no key
+test('a module with a key stored whose remote now names no tools, or is refused: install\'s end says it is not loaded', async () => {
+  const {askMissing} = require('../lib/credentials-command');
+  const {storeModule, FIXTURE_HELD} = require('./store-helpers');
+  const OTHER = '@countinghouse/ch-access-other';
+  const AT = 'https://other.example.invalid';
+  for (const [tools, said] of [[undefined, 'names no tools on its remote: it is not loaded'], [['not a tool name'], 'has a remote declaration this countinghouse refuses: it is not loaded']]) {
+    const h = home({extra: {[OTHER]: `${AT}/mcp/`}});
+    store.bind(h, OTHER, VAR, {origin: AT, source: 'stored', value: made()}, {held: FIXTURE_HELD});
+    // (the same version's remote, now without its tools or with one the runtime refuses)
+    const r = {...remote(`${AT}/mcp/`), tools};
+    if (tools === undefined) delete r.tools;
+    storeModule(h, OTHER, '1.0.0', {countinghouse: {role: 'part', remotes: [r]}});
+    const f = io(h, {terminal: false});
+    await askMissing(f, [OTHER]);
+    assert.strictEqual((f.out + f.err).split(`ch-access-other ${said}`).length - 1, 1, f.out + f.err);
+    assert.doesNotMatch(f.out + f.err, /credentials add|not a tool name/);
+    // (list: the reason where "its installed version sends it here" was)
+    const l = io(h);
+    assert.strictEqual(await credentials({action: 'list'}, l), 0);
+    assert.ok(l.out.split('\n').includes(`ch-access-other  ${VAR}  ${AT}  stored  (${said})`), l.out);
+  }
+});
+
+// the stored credentials unread: no key is asked for, but a part a start refuses whatever the key is still said
+test('the stored credentials unread: install\'s end still says a part whose declaration is refused, or cannot be read, is not loaded', POSIX, async () => {
+  if (typeof process.getuid === 'function' && process.getuid() === 0) return;   // root reads anything
+  const {askMissing} = require('../lib/credentials-command');
+  const {storeModule, FIXTURE_HELD} = require('./store-helpers');
+  const NO_TOOLS = '@countinghouse/ch-access-other';
+  const TWO = '@countinghouse/ch-access-third';
+  const h = home({extra: {[NO_TOOLS]: 'https://other.example.invalid/mcp/', [TWO]: 'https://third.example.invalid/mcp/'}});
+  const {tools, ...noTools} = remote('https://other.example.invalid/mcp/');
+  storeModule(h, NO_TOOLS, '1.0.0', {countinghouse: {role: 'part', remotes: [noTools]}});
+  storeModule(h, TWO, '1.0.0', {countinghouse: {role: 'part', remotes: [remote('https://third.example.invalid/a/'), {...remote('https://third.example.invalid/b/'), credential: 'OTHER_TOKEN'}]}});
+  store.bind(h, NO_TOOLS, VAR, {origin: 'https://other.example.invalid', source: 'stored', value: made()}, {held: FIXTURE_HELD});
+  const file = path.join(h, 'credentials', 'credentials.json');
+  fs.chmodSync(file, 0o000);
+  try {
+    const f = io(h, {terminal: false});
+    await askMissing(f, [ACCESS, NO_TOOLS, TWO]);
+    const said = f.out + f.err;
+    assert.strictEqual(said.split('the stored credentials are not used (').length - 1, 1, said);
+    assert.strictEqual(said.split('ch-access-other names no tools on its remote: it is not loaded').length - 1, 1, said);
+    assert.strictEqual(said.split('ch-access-third is not loaded: it declares more than one credential').length - 1, 1, said);
+    assert.doesNotMatch(said, /credentials add|ch-access-github /);
+  } finally {
+    fs.chmodSync(file, 0o600);
+  }
+});
+
+// a part with a key stored whose files aren't in place (its version folder gone, or the marker that says it was
+// placed; an own module's copy): list says it is not loaded and how to place it, as install's end does
+test('a module with a key stored whose files or copy are missing: list says it is not loaded, and how to place it again', async () => {
+  const {FIXTURE_HELD} = require('./store-helpers');
+  const {markerFile, versionDir} = require('../lib/store-paths');
+  const {layout} = require('../lib/home');
+  const OTHER = '@countinghouse/ch-access-other';
+  const AT = 'https://other.example.invalid';
+  for (const spoil of [(w) => fs.rmSync(versionDir(w, OTHER, '1.0.0'), {recursive: true}), (w) => fs.rmSync(markerFile(w, OTHER, '1.0.0'))]) {
+    const h = home({extra: {[OTHER]: `${AT}/mcp/`}});
+    store.bind(h, OTHER, VAR, {origin: AT, source: 'stored', value: made()}, {held: FIXTURE_HELD});
+    spoil(layout({COUNTINGHOUSE_HOME: h}));
+    const l = io(h);
+    assert.strictEqual(await credentials({action: 'list'}, l), 0);
+    const row = l.out.split('\n').filter((x) => x.startsWith('ch-access-other '));
+    assert.strictEqual(row.length, 1, l.out);
+    assert.match(row[0], new RegExp(`^ch-access-other  ${VAR}  https://other\\.example\\.invalid  stored  \\(not loaded: its files are missing; run \`[^\`]+ install\` again\\)$`), row[0]);
+  }
+  // an own module whose copy is gone: as install's end says it
+  const h = home();
+  const where = layout({COUNTINGHOUSE_HOME: h});
+  const from = path.join(h, '..', 'my-keyed-src');
+  require('../lib/own-record').writeOwnRecord(where, {v: 1, modules: {'my-keyed': {tree: 'a'.repeat(64), version: '1.0.0', friendlyName: 'my-keyed', addedAt: new Date(0).toISOString(), from, calls: []}}});
+  store.bind(h, 'my-keyed', 'MY_TOKEN', {origin: AT, source: 'stored', value: made()}, {held: FIXTURE_HELD});
+  const l = io(h);
+  assert.strictEqual(await credentials({action: 'list'}, l), 0);
+  const row = l.out.split('\n').filter((x) => x.startsWith('my-keyed '));
+  assert.strictEqual(row.length, 1, l.out);
+  assert.match(row[0], /^my-keyed  MY_TOKEN  https:\/\/other\.example\.invalid  stored  \(not loaded: its copy is missing: run `[^`]+ add-module [^`]+` again\)$/, row[0]);
+});
+
+// an own module whose copy changed since it was added, with a key stored: list says it is not loaded, in a start's
+// words, never that its version sends the key
+test('an own module whose copy changed, with a key stored: list says it is not loaded, and to add it again', async () => {
+  const {FIXTURE_HELD} = require('./store-helpers');
+  const {layout} = require('../lib/home');
+  const ownTree = require('../lib/own-tree');
+  const AT = 'https://mine.example.invalid';
+  const h = home();
+  const where = layout({COUNTINGHOUSE_HOME: h});
+  const src = fs.realpathSync.native(tmp('ch-cred-src-'));
+  fs.writeFileSync(path.join(src, 'package.json'), JSON.stringify({name: 'my-keyed', version: '1.0.0', countinghouse: {role: 'scenario', remotes: [{name: 'mine', url: `${AT}/mcp/`, credential: 'MY_TOKEN', tools: ['run']}]}}));
+  fs.writeFileSync(path.join(src, 'api.json'), JSON.stringify({device: {friendlyName: 'my-keyed', serviceList: {}}}));
+  const c = ownTree.checkFolder(src, where.home);
+  assert.ok(!c.problems, `the source folder is accepted: ${JSON.stringify(c.problems)}`);
+  const tree = ownTree.treeHash(c.real, c.entries);
+  ownTree.placeCopy(where, 'my-keyed', c.real, c.entries, tree);
+  require('../lib/own-record').writeOwnRecord(where, {v: 1, modules: {'my-keyed': {tree, version: '1.0.0', friendlyName: 'my-keyed', addedAt: new Date(0).toISOString(), from: c.real, calls: []}}});
+  const listed = async() => {
+    const l = io(h);
+    assert.strictEqual(await credentials({action: 'list'}, l), 0);
+    return l.out;
+  };
+  // (with no key stored: the add command while the copy is as added)
+  assert.match(await listed(), /^my-keyed  MY_TOKEN  https:\/\/mine\.example\.invalid  none stored  \(`[^`]+ credentials add my-keyed`\)$/m);
+  store.bind(h, 'my-keyed', 'MY_TOKEN', {origin: AT, source: 'stored', value: made()}, {held: FIXTURE_HELD});
+  const rowOf = async() => {
+    const l = io(h);
+    assert.strictEqual(await credentials({action: 'list'}, l), 0);
+    const row = l.out.split('\n').filter((x) => x.startsWith('my-keyed '));
+    assert.strictEqual(row.length, 1, l.out);
+    return row[0];
+  };
+  assert.match(await rowOf(), /^my-keyed  MY_TOKEN  https:\/\/mine\.example\.invalid  stored  \(its installed version sends it here\)$/);
+  // (read-only as placed: a change takes a chmod first)
+  const file = path.join(ownTree.copyDir(where, 'my-keyed', tree), 'api.json');
+  fs.chmodSync(file, 0o644);
+  fs.appendFileSync(file, ' ');
+  const row = await rowOf();
+  assert.ok(row.startsWith('my-keyed  MY_TOKEN  https://mine.example.invalid  stored  (not loaded: its files changed since you added it: run `'), row);
+  assert.ok(row.endsWith(` add-module ${require('../lib/command-line').folderArg(c.real)}\` again)`), row);
+  // with no key stored: not loaded, never the add command
+  store.unbind(h, 'my-keyed', {held: FIXTURE_HELD});
+  const out = await listed();
+  const line = out.split('\n').filter((x) => x.startsWith('my-keyed '));
+  assert.strictEqual(line.length, 1, out);
+  assert.ok(line[0].startsWith('my-keyed is not loaded: its files changed since you added it: run `') && line[0].endsWith(` add-module ${require('../lib/command-line').folderArg(c.real)}\` again`), line[0]);
+});
+
+// a declaration ch-local cannot read: not loaded, said at install's end and by list in ch-local's own words (every
+// such problem is one of its own texts), with a key stored or none
+test('a module whose declaration cannot be read: install\'s end and list say it is not loaded, and why', async () => {
+  const {askMissing} = require('../lib/credentials-command');
+  const {storeModule, FIXTURE_HELD} = require('./store-helpers');
+  const OTHER = '@countinghouse/ch-access-other';
+  const AT = 'https://other.example.invalid';
+  const spoil = {
+    'it declares more than one credential': (h) => storeModule(h, OTHER, '1.0.0', {countinghouse: {role: 'part', remotes: [remote(`${AT}/a/`), {...remote(`${AT}/b/`), credential: 'OTHER_TOKEN'}]}}),
+    'its remote declaration cannot be read': (h) => storeModule(h, OTHER, '1.0.0', {countinghouse: {role: 'part', remotes: [{...remote(`${AT}/mcp/`), credential: 'not a variable'}]}}),
+    'its files are missing; run `': (h) => fs.rmSync(path.join(h, 'module-store', '@countinghouse', 'ch-access-other', '1.0.0'), {recursive: true}),
+  };
+  for (const [why, make] of Object.entries(spoil)) {
+    for (const keyed of [false, true]) {
+      const h = home({extra: {[OTHER]: `${AT}/mcp/`}});
+      if (keyed) store.bind(h, OTHER, VAR, {origin: AT, source: 'stored', value: made()}, {held: FIXTURE_HELD});
+      make(h);
+      const f = io(h, {terminal: false});
+      await askMissing(f, [OTHER]);
+      const lines = (f.out + f.err).split('\n').filter((x) => x.startsWith('ch-access-other '));
+      assert.strictEqual(lines.length, 1, f.out + f.err);
+      assert.ok(lines[0].startsWith(`ch-access-other is not loaded: ${why}`), lines[0]);
+      // (list reads only modules whose files are in place: one whose files are missing isn't among them)
+      if (why.startsWith('its files are missing')) continue;
+      const l = io(h);
+      assert.strictEqual(await credentials({action: 'list'}, l), 0);
+      const row = l.out.split('\n').filter((x) => x.startsWith('ch-access-other '));
+      assert.strictEqual(row.length, 1, l.out);
+      assert.ok(keyed ? row[0].startsWith(`ch-access-other  ${VAR}  ${AT}  stored  (not loaded: ${why}`) : row[0].startsWith(`ch-access-other is not loaded: ${why}`), row[0]);
+      assert.doesNotMatch(l.out, /undefined/);
+    }
+  }
+});

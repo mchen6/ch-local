@@ -14,7 +14,7 @@ const path = require('node:path');
 const {main} = require('../bin/ch-local');
 const {install} = require('../lib/install');
 const {fakeIo, tmp} = require('./fake-io');
-const {release, npm} = require('./install-helpers');
+const {release, npm, pkgDir} = require('./install-helpers');
 
 const SCENARIO = '@countinghouse/ch-pack-ci-failure-triage';
 const SETTINGS = {
@@ -24,52 +24,13 @@ const SETTINGS = {
   note: {type: 'string', maxLength: 200, title: 'Note'}
 };
 
-// The installed runtime's reader, as the app holds it: the shapes of
-// countinghouse lib/module-settings.js parseDeclaration and checkValue
-// (a stub, as test/start-in-place.test.js stubs the ceiling's reader).
-const READER = `
-const allowed = (d) => d.type === 'enum' ? d.values.join(' or ') : d.type === 'boolean' ? 'true or false' : d.format === 'repo' ? 'owner/name' : 'text of at most ' + (d.maxLength || 256) + ' characters';
-module.exports = {
-  parseDeclaration: (pkg) => {
-    const s = pkg && pkg.countinghouse && pkg.countinghouse.settings;
-    if (s == null) return {settings: null, problems: [], warnings: []};
-    const out = Object.create(null);
-    for (const [n, d] of Object.entries(s)) out[n] = Object.freeze(Object.assign({name: n, maxLength: d.maxLength || 256}, d));
-    return {settings: out, problems: [], warnings: []};
-  },
-  checkValue: (d, v) => {
-    const no = {ok: false, code: 'SETTING_OUT_OF_BOUNDS', reason: d.name + ' is ' + allowed(d)};
-    if (d.type === 'enum') return d.values.includes(v) ? {ok: true, value: v} : no;
-    if (d.type === 'boolean') return typeof v === 'boolean' ? {ok: true, value: v} : no;
-    if (typeof v !== 'string' || v.length > d.maxLength) return no;
-    if (d.format === 'repo' && !/^[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+$/.test(v)) return no;
-    return {ok: true, value: v};
-  }
-};
-`;
-async function installed({reader = true, ceiling = null} = {}) {
+const {writeReader} = require('./module-settings-reader');
+async function installed({reader = true, ceiling = null, extra = null, packs = ['ci-failure-triage']} = {}) {
   const home = tmp('ch-home-');
-  const r = release({extra: {[SCENARIO]: {countinghouse: {role: 'scenario', calls: ['ch-access-github/githubService.listRuns', 'ch-step-redact/redactService.redact'], settings: SETTINGS}}}});
+  const r = release({extra: extra != null ? extra : {[SCENARIO]: {countinghouse: {role: 'scenario', calls: ['ch-access-github/githubService.listRuns', 'ch-step-redact/redactService.redact'], settings: SETTINGS}}}});
   const cmd = () => fakeIo({env: {COUNTINGHOUSE_HOME: home}, exec: npm()});
-  assert.strictEqual(await install({pack: 'ci-failure-triage', from: r.from}, cmd(), r.allow), 0);
-  const lib = path.join(home, 'app', 'node_modules', 'countinghouse', 'lib');
-  fs.mkdirSync(lib, {recursive: true});
-  if (reader) fs.writeFileSync(path.join(lib, 'module-settings.js'), READER);
-  if (ceiling != null) {
-    require('../lib/ceiling').resetForTests();
-    // the runtime reader's shape (countinghouse lib/settings-ceiling.js:
-    // moduleSettings {conversation, byModule: {pkg: {setting: rule}}}) and
-    // its own moduleSettingRule, as written there
-    fs.writeFileSync(path.join(lib, 'settings-ceiling.js'), `module.exports = {readCeiling: () => (${JSON.stringify(ceiling)}),
-  moduleSettingRule: (c, pkg, setting) => {
-    const m = (c != null && c.state === 'trusted' && c.ceiling != null) ? c.ceiling.moduleSettings : null;
-    if (m == null) return null;
-    const own = (m.byModule[pkg] != null) ? m.byModule[pkg][setting] : undefined;
-    if (own != null && Object.prototype.hasOwnProperty.call(own, 'fixed')) return own;
-    if (m.conversation === false) return {conversation: false};
-    return own != null ? own : null;
-  }};\n`);
-  }
+  for (const pack of packs) assert.strictEqual(await install({pack, from: r.from}, cmd(), r.allow), 0, pack);
+  writeReader(home, {reader, ceiling});
   return home;
 }
 // the user at a terminal (answers: what each question gets, in order)
@@ -388,3 +349,78 @@ test('the history cut holds to the shared historyCut vector: each case written a
     assert.strictEqual(got.newSha256 === undefined ? null : got.newSha256, c.sha256, c.why);
   }
 });
+
+// A scenario with no settings of its own whose parts have them: the runtime's
+// SETTING_REQUIRED for a part's setting names the scenario, and its hint's
+// command lists the settings of the modules the scenario calls.
+const ACCESS = '@countinghouse/ch-access-github';
+const REDACT = '@countinghouse/ch-step-redact';
+const PARTS = {
+  [SCENARIO]: {countinghouse: {role: 'scenario', calls: ['ch-access-github/githubService.listRuns', 'ch-step-redact/redactService.redact']}},
+  [ACCESS]: {countinghouse: {role: 'part', remotes: [{name: 'github', url: 'https://api.example.invalid/mcp', credential: 'GITHUB_TOKEN', tools: ['list_runs']}],
+    settings: {org: {type: 'string', maxLength: 50, required: true, title: 'Organization', description: 'The slug of the organization to read.'}}}},
+  [REDACT]: {countinghouse: {role: 'part', settings: {team: {type: 'string', maxLength: 16, title: 'Team key', description: 'The team to file into.'}}}}
+};
+// the runtime's answer for a part's unset required setting under the
+// single-identity profile, as countinghouse lib/settings-gate.js
+// requiredError builds it, catalogue form "{module} needs a setting:
+// {settings}. {hint}" (lib/error-catalogue.js); the command as ch-local
+// names itself
+const partRequired = (top) => `${top} needs a setting: a module this tool calls needs a setting made at the terminal. Run \`ch-local settings modules ${top}\` at a terminal.`;
+
+test('the runtime\'s hint for a part\'s unset setting, followed as given, lists that setting under its own module: each module the scenario calls, after the scenario\'s own', async () => {
+  const home = await installed({extra: PARTS});
+  assert.strictEqual((await cli(home, ['settings', 'set', 'ch-step-redact.team', 'OPS'])).code, 0);
+  const hint = partRequired(SCENARIO);
+  const argv = /Run `ch-local (settings modules \S+)` at a terminal\.$/.exec(hint)[1].split(' ');
+  const r = await cli(home, argv);
+  assert.strictEqual(r.code, 0, r.io.err);
+  assert.deepStrictEqual(r.io.out.trimEnd().split('\n'), [
+    'ch-access-github.org = (not set)  (Organization; text of at most 50 characters)',
+    '    The slug of the organization to read.',
+    'ch-step-redact.team = OPS  (Team key; text of at most 16 characters)',
+    '    The team to file into.'
+  ]);
+  // (a part named alone: its own settings only, as before)
+  const part = await cli(home, ['settings', 'modules', 'ch-step-redact']);
+  assert.deepStrictEqual(part.io.out.trimEnd().split('\n'), ['ch-step-redact.team = OPS  (Team key; text of at most 16 characters)', '    The team to file into.']);
+});
+
+test('settings modules <scenario> lists the modules it calls, not every module its pack lists, and none the record has withdrawn', async () => {
+  // the scenario calls ch-step-redact only; its pack lists ch-access-github too
+  const home = await installed({extra: {...PARTS, [SCENARIO]: {countinghouse: {role: 'scenario', calls: ['ch-step-redact/redactService.redact']}}}});
+  const r = await cli(home, ['settings', 'modules', 'ch-pack-ci-failure-triage']);
+  assert.strictEqual(r.code, 0, r.io.err);
+  assert.deepStrictEqual(r.io.out.trimEnd().split('\n'), ['ch-step-redact.team = (not set)  (Team key; text of at most 16 characters)', '    The team to file into.']);
+  // a callee the record has withdrawn never loads: not listed
+  const both = await installed({extra: PARTS});
+  const file = path.join(both, 'modules.json');
+  fs.writeFileSync(file, JSON.stringify({...JSON.parse(fs.readFileSync(file, 'utf8')), withdrawn: [REDACT]}));
+  const w = await cli(both, ['settings', 'modules', 'ch-pack-ci-failure-triage']);
+  assert.strictEqual(w.code, 0, w.io.err);
+  assert.deepStrictEqual(w.io.out.trimEnd().split('\n'), ['ch-access-github.org = (not set)  (Organization; text of at most 50 characters)', '    The slug of the organization to read.']);
+});
+
+test('settings modules <scenario>: a module it calls whose files are missing is said, never left out', async () => {
+  const home = await installed({extra: PARTS});
+  fs.rmSync(pkgDir(home, ACCESS), {recursive: true, force: true});
+  const r = await cli(home, ['settings', 'modules', 'ch-pack-ci-failure-triage']);
+  assert.strictEqual(r.code, 0, r.io.err);
+  assert.match(r.io.out, /^ch-access-github: ch-access-github's files are missing from the module store; run `[^`]+ install` again$/m);
+  assert.doesNotMatch(r.io.out, /declare no settings/);
+});
+
+test('settings modules <scenario>: a module two installed packs list is listed once; a module with no settings adds no line; none with any is said', async () => {
+  const OTHER = '@countinghouse/ch-pack-other';
+  const home = await installed({extra: PARTS, packs: ['ci-failure-triage', 'other']});
+  // other calls ch-step-redact (also ci-failure-triage's) and ch-step-other (no settings)
+  const r = await cli(home, ['settings', 'modules', 'ch-pack-other']);
+  assert.strictEqual(r.code, 0, r.io.err);
+  assert.deepStrictEqual(r.io.out.trimEnd().split('\n'), ['ch-step-redact.team = (not set)  (Team key; text of at most 16 characters)', '    The team to file into.']);
+  // a pack whose modules declare none
+  const bare = await installed({extra: {[OTHER]: {countinghouse: {role: 'scenario', calls: ['ch-step-other/otherService.go']}}}, packs: ['other']});
+  const none = await cli(bare, ['settings', 'modules', 'ch-pack-other']);
+  assert.strictEqual(none.code, 0, none.io.err);
+  assert.strictEqual(none.io.out, 'ch-pack-other and the modules it calls declare no settings\n');
+});
+

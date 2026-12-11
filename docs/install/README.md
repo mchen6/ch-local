@@ -19,8 +19,9 @@
      checks run on x64, and x64 Node also runs on arm64 Windows 11) from
      https://nodejs.org/dist/latest-v24.x/.
 
-   After an installer, open a new terminal before `node -v`. A newer major
-   than 24 isn't tested; ch-local itself checks only for 22.16 or later.
+   After an installer, open a new terminal before `node -v`. Node 26 is
+   tested on Linux only, and a newer major isn't tested; ch-local itself
+   checks only for 22.16 or later.
 2. **Install the pack**, in your own terminal:
 
        npx @countinghouse/ch-local@latest install --pack ci-failure-triage

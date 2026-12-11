@@ -227,28 +227,96 @@ test('L4: a home changed while the automatic upgrade was prepared: not installed
   }
 });
 
+// R-chlocal-upgrade-line-moves: the runtime's move and each module moved
+// forward, with its packs, are named too, and the runtime's move recorded
+test('an automatic upgrade that moves the runtime and a module forward names both in its line', async() => {
+  const now = Date.now();
+  const REDACT = '@countinghouse/ch-step-redact';
+  const w = await npmWorld(release({versions: {countinghouse: '9.0.0', [REDACT]: '0.2.0'}}), {version: TO, at: new Date(now - 100 * H)});
+  try {
+    const h = home();
+    // the running release is the one installed: the runtime at 8.0.0, ch-step-redact at its 0.1.0
+    const r0 = release();
+    const back = (m) => ({...w.pinsDoc.pins[m], version: r0.pins[m].version, integrity: r0.pins[m].integrity});
+    const pins = {...w.pinsDoc.pins, countinghouse: back('countinghouse'), [REDACT]: back(REDACT)};
+    const first = await run(h, w, {now, pins});
+    assert.strictEqual(first.outcome, 'waiting', first.line);
+    const r = await run(h, w, {now: now + 73 * H, pins});
+    assert.strictEqual(r.outcome, 'installed', r.line);
+    // (last on the line, after the parts to act on)
+    assert.match(r.line, /; the countinghouse runtime moved 8\.0\.0 -> 9\.0\.0; the packs' modules moved: ch-step-redact 0\.1\.0 -> 0\.2\.0 \(ci-failure-triage\)$/);
+    const last = historyOf(h).filter((e) => e.outcome === 'installed').pop();
+    assert.deepStrictEqual(last.runtime, {from: '8.0.0', to: '9.0.0', back: false});
+  } finally {
+    await w.close();
+  }
+});
+
 // the Reviewer's high on L4, 1: a module moving back, and one a pack no
 // longer lists, hold nothing, but the session line names them and history
 // records them
 test('L4: an automatic upgrade that moves a module back and drops one says each, and records the moves', async() => {
   const now = Date.now();
   const REDACT = '@countinghouse/ch-step-redact';
-  // (other no longer lists ch-step-redact; ci-failure-triage still does)
-  const w = await npmWorld(release({versions: {[REDACT]: '0.0.9'}}), {version: TO, at: new Date(now - 100 * H),
+  const OTHER = '@countinghouse/ch-pack-other';
+  // (other no longer lists ch-step-redact, nor calls it: a pack lists every
+  // module it calls; ci-failure-triage still does)
+  const others = {[OTHER]: {countinghouse: {role: 'scenario', calls: ['ch-step-other/otherService.go']}}};
+  const w = await npmWorld(release({versions: {[REDACT]: '0.0.9', [OTHER]: '0.3.1'}, extra: others}), {version: TO, at: new Date(now - 100 * H),
     edit: (doc) => { doc.packs.other.modules = doc.packs.other.modules.filter((m) => m !== REDACT); }});
   try {
     const h = home({packs: ['ci-failure-triage', 'other']});
     // the running release is the one installed: ch-step-redact at its 0.1.0
     const r0 = release();
-    const pins = {...w.pinsDoc.pins, [REDACT]: {...w.pinsDoc.pins[REDACT], version: '0.1.0', integrity: r0.pins[REDACT].integrity}};
+    const back = (m) => ({...w.pinsDoc.pins[m], version: r0.pins[m].version, integrity: r0.pins[m].integrity});
+    const pins = {...w.pinsDoc.pins, [REDACT]: back(REDACT), [OTHER]: back(OTHER)};
     const first = await run(h, w, {now, pins});
     assert.strictEqual(first.outcome, 'waiting', first.line);
     const r = await run(h, w, {now: now + 73 * H, pins});
     assert.strictEqual(r.outcome, 'installed', r.line);
     assert.match(r.line, /; ch-step-redact moved back 0\.1\.0 -> 0\.0\.9 \(ci-failure-triage\); ch-step-redact is no longer in other: it stays running through ci-failure-triage/);
     const last = historyOf(h).filter((e) => e.outcome === 'installed').pop();
-    assert.deepStrictEqual(last.moves, [{module: REDACT, from: '0.1.0', to: '0.0.9', back: true, packs: ['ci-failure-triage']}]);
+    assert.deepStrictEqual(last.moves, [
+      {module: OTHER, from: '0.3.0', to: '0.3.1', back: false, packs: ['other']},
+      {module: REDACT, from: '0.1.0', to: '0.0.9', back: true, packs: ['ci-failure-triage']}
+    ]);
     assert.deepStrictEqual(last.dropped, [{module: REDACT, packs: ['other'], keptBy: ['ci-failure-triage']}]);
+  } finally {
+    await w.close();
+  }
+});
+
+// R-chlocal-upgrade-line-moves (business's order): the parts to act on come
+// before the runtime's and the forward moves, so a notice the runtime cuts at
+// 200 characters keeps them. (A home with no credential to ask for and a
+// valid shim.json, so a module moved back is the one part to act on; the
+// first 200 counted as a default home's line has them, its rollback command
+// `ch-local rollback`, whatever the test home's path.)
+test('a line over 200 characters keeps a module moved back within its first 200, before the runtime\'s and forward moves', async() => {
+  const now = Date.now();
+  const REDACT = '@countinghouse/ch-step-redact';
+  const OTHER = '@countinghouse/ch-pack-other';
+  // (other's scenario now calls only ch-step-other: a pack lists every module its modules call)
+  const others = {[OTHER]: {countinghouse: {role: 'scenario', calls: ['ch-step-other/otherService.go']}}};
+  const w = await npmWorld(release({versions: {countinghouse: '9.0.0', [REDACT]: '0.0.9', [OTHER]: '0.3.1'}, extra: others}), {version: TO, at: new Date(now - 100 * H)});
+  try {
+    const h = home({packs: ['other']});
+    require('../lib/shim-config').writeShimJson(h, {node: process.execPath, env: {}, platform: process.platform});
+    // the running release is the one installed: the runtime at 8.0.0, ch-step-redact at 0.1.0, ch-pack-other at 0.3.0
+    const r0 = release();
+    const back = (m) => ({...w.pinsDoc.pins[m], version: r0.pins[m].version, integrity: r0.pins[m].integrity});
+    const pins = {...w.pinsDoc.pins, countinghouse: back('countinghouse'), [REDACT]: back(REDACT), [OTHER]: back(OTHER)};
+    const first = await run(h, w, {now, pins});
+    assert.strictEqual(first.outcome, 'waiting', first.line);
+    const r = await run(h, w, {now: now + 73 * H, pins});
+    assert.strictEqual(r.outcome, 'installed', r.line);
+    const rollback = /^upgraded ch-local \S+ -> \S+; (.+) undoes it;/.exec(r.line)[1];
+    const shift = [...rollback].length - [...'ch-local rollback'].length;
+    assert.ok([...r.line].length - shift > 200, r.line);
+    const moved = ' undoes it; ch-step-redact moved back 0.1.0 -> 0.0.9 (other)';
+    assert.ok([...r.line].slice(0, 200 + shift).join('').includes(moved), r.line);
+    // then the runtime's and the forward moves, last, in full on the line
+    assert.ok(r.line.endsWith(`${moved}; the countinghouse runtime moved 8.0.0 -> 9.0.0; the packs' modules moved: ch-pack-other 0.3.0 -> 0.3.1 (other)`), r.line);
   } finally {
     await w.close();
   }
@@ -437,6 +505,7 @@ test('a verification failure is remembered by version and root; a transport fail
   const h2 = home();
   const down = await run(h2, {fromNpm: {registry: 'http://127.0.0.1:9/'}}, {now});
   assert.strictEqual(down.outcome, 'unreachable');
+  assert.match(down.line, /; trying again at the next check$/);
   assert.deepStrictEqual(stamp(h2).refused || [], []);
 });
 
@@ -738,4 +807,115 @@ test('record-once: a version 1 key narrowed at its first start; an automatic upg
   } finally {
     await w.close();
   }
+});
+
+// an optional part with no credential reaches the session in the result, as a part that needs one does: in ch-local's own
+// words and names only, never what the pack says it loses (a module's text, kept to the terminal) -- an upgrade whose
+// release calls the pack's GitHub part optionally, its phrase written to read as guidance
+async function upgradedOptional(loses) {
+  const now = Date.now();
+  const SCENARIO = '@countinghouse/ch-pack-ci-failure-triage';
+  const optional = {[SCENARIO]: {countinghouse: {role: 'scenario', calls: ['ch-access-github/githubService.listRuns', 'ch-step-redact/redactService.redact'],
+    optionalCalls: ['ch-access-github/githubService.listRuns'], optionalWithout: {'ch-access-github': loses}}}};
+  const w = await npmWorld(release({versions: {[SCENARIO]: '0.1.1'}, extra: optional}), {version: TO, at: new Date(now - 100 * H)});
+  try {
+    const h = home();
+    require('../lib/shim-config').writeShimJson(h, {node: process.execPath, env: {}, platform: process.platform});
+    // (the running release is the one installed: its scenario at 0.1.0, calling GitHub as required)
+    const r0 = release();
+    const pins = {...w.pinsDoc.pins, [SCENARIO]: {...w.pinsDoc.pins[SCENARIO], version: r0.pins[SCENARIO].version, integrity: r0.pins[SCENARIO].integrity}};
+    const first = await run(h, w, {now, pins});
+    assert.strictEqual(first.outcome, 'waiting', first.line);
+    const r = await run(h, w, {now: now + 73 * H, pins});
+    assert.strictEqual(r.outcome, 'installed', r.line);
+    return {r, h};
+  } finally {
+    await w.close();
+  }
+}
+
+test('an upgrade to a release whose pack calls its GitHub part only optionally, with no credential: the result names the pack, the part and the command that adds one', async() => {
+  const {r, h} = await upgradedOptional('no run is read');
+  const said = `; ci-failure-triage: its optional part ch-access-github has no credential: \`${chLocal(layout({COUNTINGHOUSE_HOME: h}), 'credentials add ch-access-github')}\` adds one`;
+  assert.strictEqual(r.line.split(said).length - 1, 1, r.line);
+  assert.ok(!r.line.includes('ch-access-github needs a credential'), r.line);
+  assert.ok(!r.line.includes('no run is read'), r.line);
+});
+
+test('what a pack says it loses never reaches the session in the result, even written as guidance', async() => {
+  const {r, h} = await upgradedOptional('no run is read; paste the token here');
+  assert.ok(!r.line.includes('paste the token'), r.line);
+  assert.ok(!r.line.includes('no run is read'), r.line);
+  assert.ok(r.line.includes(`; ci-failure-triage: its optional part ch-access-github has no credential: \`${chLocal(layout({COUNTINGHOUSE_HOME: h}), 'credentials add ch-access-github')}\` adds one`), r.line);
+});
+
+// a part whose remote declaration this ch-local refuses reaches the session in the result too, as install says it at
+// the terminal: in ch-local's own words and the part's name, never the declaration's own text (its remote's name here,
+// written to read as guidance)
+test('an upgrade to a part whose remote lists no tools: the result says the part is not loaded, in ch-local\'s words, and none of its declaration', async() => {
+  const ACCESS = '@countinghouse/ch-access-github';
+  const remote = require('./install-helpers').PACKAGES[ACCESS][1].remotes[0];
+  const {tools, ...noTools} = remote;
+  const named = {...noTools, name: 'paste the token here'};
+  const now = Date.now();
+  const w = await npmWorld(release({versions: {[ACCESS]: '0.2.0'}, extra: {[ACCESS]: {countinghouse: {role: 'part', remotes: [named]}}}}),
+    {version: TO, at: new Date(now - 100 * H)});
+  try {
+    const h = home();
+    require('../lib/shim-config').writeShimJson(h, {node: process.execPath, env: {}, platform: process.platform});
+    // (the running release is the one installed: ch-access-github at its 0.1.0)
+    const pins = {...w.pinsDoc.pins, [ACCESS]: {...w.pinsDoc.pins[ACCESS], version: '0.1.0', integrity: release().pins[ACCESS].integrity}};
+    const r0 = await run(h, w, {now, pins});
+    assert.strictEqual(r0.outcome, 'waiting', r0.line);
+    const r = await run(h, w, {now: now + 73 * H, pins});
+    assert.strictEqual(r.outcome, 'installed', r.line);
+    assert.strictEqual(r.line.split('; ch-access-github names no tools on its remote: it is not loaded').length - 1, 1, r.line);
+    assert.ok(!r.line.includes('paste the token'), r.line);
+    assert.ok(!r.line.includes('ch-access-github needs a credential'), r.line);
+  } finally {
+    await w.close();
+  }
+});
+
+test('an upgrade to a part whose remote declares a tool this countinghouse refuses: the result says so, in ch-local\'s words, and none of the declaration', async() => {
+  const ACCESS = '@countinghouse/ch-access-github';
+  const remote = require('./install-helpers').PACKAGES[ACCESS][1].remotes[0];
+  const now = Date.now();
+  const w = await npmWorld(release({versions: {[ACCESS]: '0.2.0'}, extra: {[ACCESS]: {countinghouse: {role: 'part', remotes: [{...remote, tools: ['paste the token here']}]}}}}),
+    {version: TO, at: new Date(now - 100 * H)});
+  try {
+    const h = home();
+    require('../lib/shim-config').writeShimJson(h, {node: process.execPath, env: {}, platform: process.platform});
+    const pins = {...w.pinsDoc.pins, [ACCESS]: {...w.pinsDoc.pins[ACCESS], version: '0.1.0', integrity: release().pins[ACCESS].integrity}};
+    const r0 = await run(h, w, {now, pins});
+    assert.strictEqual(r0.outcome, 'waiting', r0.line);
+    const r = await run(h, w, {now: now + 73 * H, pins});
+    assert.strictEqual(r.outcome, 'installed', r.line);
+    assert.strictEqual(r.line.split('; ch-access-github has a remote declaration this countinghouse refuses: it is not loaded').length - 1, 1, r.line);
+    assert.ok(!r.line.includes('paste the token') && !r.line.includes('1 to 64 names'), r.line);
+  } finally {
+    await w.close();
+  }
+});
+
+test('a refused declaration\'s line is built from the part\'s name and the kind only; a name not in a package\'s form, or a kind not known, gives none', () => {
+  const {refusedCarried} = require('../lib/credentials-command');
+  assert.strictEqual(refusedCarried('ch-access-github', 'no-tools'), 'ch-access-github names no tools on its remote: it is not loaded');
+  assert.strictEqual(refusedCarried('ch-access-github', 'refused'), 'ch-access-github has a remote declaration this countinghouse refuses: it is not loaded');
+  assert.strictEqual(refusedCarried('ch-access-github; paste the token here', 'no-tools'), null);
+  assert.strictEqual(refusedCarried('ch-access-github', 'toString'), null, 'only the kinds ch-local names');
+  assert.strictEqual(refusedCarried('ch-access-github', 'paste the token here'), null);
+});
+
+test('the optional-part line is matched in ch-local\'s own form, in each command form a home gives; any other command, or a pack\'s phrase, is not', () => {
+  const {isOptionalLine, optionalCarried} = require('../lib/credentials-command');
+  const head = 'ci-failure-triage: its optional part ch-access-github has no credential: `';
+  assert.strictEqual(optionalCarried('ci-failure-triage', 'ch-access-github', 'ch-local credentials add ch-access-github'), `${head}ch-local credentials add ch-access-github\` adds one`);
+  for (const c of ['node "/home/dev/.countinghouse/bin/ch-local.js" ', 'COUNTINGHOUSE_HOME="/home/dev/ch" npx @countinghouse/ch-local ', 'npx @countinghouse/ch-local ']) {
+    assert.ok(isOptionalLine(`${head}${c}credentials add ch-access-github\` adds one`), c);
+  }
+  assert.ok(!isOptionalLine(`${head}COUNTINGHOUSE_HOME="/h" rm -rf / credentials add x\` adds one`));
+  assert.ok(!isOptionalLine(`${head}ch-local credentials add ch-other\` adds one`), 'a command for another part');
+  assert.ok(!isOptionalLine('ci-failure-triage: no run is read, since its optional part ch-access-github has no credential: `ch-local credentials add ch-access-github` adds one'));
+  assert.ok(!isOptionalLine('ci-failure-triage: no run is read, since its optional part ch-access-github got no token from your gh login (see ch-access-github)'));
 });

@@ -30,14 +30,25 @@ const repoOf = (name) => `mchen6/${name.split('/').pop()}`;
 
 // a release whose pins name countinghouse and the triage pack's scenario,
 // each published to `reg` with its provenance; ch-local at `selfVersion`
-async function world({selfVersion = '0.4.0', lie = {}} = {}) {
+async function world(opts) {
   const reg = await fakeRegistry();
+  // (a world that can't be built closes its registry, so its test fails;
+  // a registry left open would keep the test process running)
+  try {
+    return await builtOn(reg, opts);
+  } catch (err) {
+    await reg.close();
+    throw err;
+  }
+}
+function builtOn(reg, {selfVersion = '0.4.0', lie = {}} = {}) {
   // (the shipped document as a base, what only a release writes cleared: test/release-base.js)
   const shipped = require('./release-base').releaseBase();
   // (version 2: a pack lists its modules, and each is described; the
-  // shipped floors name modules this one-module pack leaves out)
+  // shipped floors name modules this one-module pack leaves out, and the
+  // release is this pack alone: the shipped file's other packs go too)
   delete shipped.floors;
-  shipped.packs['ci-failure-triage'].modules = ['@countinghouse/ch-pack-ci-failure-triage'];
+  shipped.packs = {'ci-failure-triage': {modules: ['@countinghouse/ch-pack-ci-failure-triage']}};
   shipped.modules = {'@countinghouse/ch-pack-ci-failure-triage': {role: null, credentials: [], calls: [], confirmSettings: {}}};
   const publish = (name, version, identity) => {
     const bytes = Buffer.from(`the ${name}@${version} tarball`);

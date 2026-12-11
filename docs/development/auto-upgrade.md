@@ -140,9 +140,16 @@ those are dropped anyway (below).
    upgrade` installs it: every installed pack the release lists moves to its
    pins, whichever way each module's version moves. A module moving, forward
    or back, never holds an automatic upgrade back, but none is silent:
-   - the session line names each module moved back and each a pack no longer
-     lists (one another pack keeps "stays running through" it);
-   - history records the moves and the drops.
+   - the session line names the runtime or a module moved back and each
+     module a pack no longer lists (one another pack keeps "stays running
+     through" it), with the other lines to act on (a credential, the shim),
+     first; then the runtime's forward move and the modules moved forward,
+     each with its packs, last,
+     so a notice the runtime cuts at 200 characters loses the forward moves
+     first;
+   - `ch-local upgrade`'s preview lists the runtime's move with the modules'
+     ("its runtime and modules move:");
+   - history records the moves, the drops and the runtime's move.
 
    A home whose record can't be read is never upgraded automatically. It
    says so without naming a path, and records it in history. A home an
@@ -318,12 +325,12 @@ failure changes nothing that's installed.
 
 | Outcome | Announced as |
 |---|---|
-| installed | `upgraded ch-local <a> -> <b> (<the packages that changed>); ch-local rollback undoes it` |
+| installed | `upgraded ch-local <a> -> <b>; ch-local rollback undoes it`, then the lines to act on, then the runtime's and the modules' forward moves |
 | nothing newer | nothing for `auto`; `everything is up to date` for `upgrade` |
 | a major version | `ch-local <b> is a major upgrade: run ch-local upgrade to install it` |
 | something new to agree to | `ch-local <b> adds <a package, credential or origin>: run ch-local upgrade to see it and install` |
 | younger than 72 hours (auto) | `ch-local <b> is available; it installs automatically after <time>` |
-| fetch failed or timed out | `could not reach the npm registry (<reason>); trying again in an hour` |
+| fetch failed or timed out | `could not reach the npm registry (<reason>); trying again at the next check` |
 | no successful check for 7 days | `no upgrade check has succeeded for 7 days (<last reason>)` |
 | not the registry's own tarball path | `<name>@<v> is not served from registry.npmjs.org: not installed` |
 | integrity mismatch | `<name>@<v> did not match its pinned integrity: not installed` |
@@ -342,7 +349,7 @@ failure changes nothing that's installed.
   fetched or announced again under the same root, and an upgraded root
   checks it afresh.
 - A transport failure (a timeout, a connection, an error status) is never
-  remembered. It's retried an hour later, as today.
+  remembered. It's tried again at the next check.
 - Seven days with no successful check are announced, as is an expired root
   at every start.
 
@@ -429,12 +436,14 @@ check, the child and install:
   person, not the default).
   - `ch-local install --pack <name>` gives it after a successful install,
     on stdout, at a terminal or without one, and never asks a question:
-    `automatic upgrades are on: ch-local checks for a new release at most
-    once a day and installs it 72 hours or more after it's published, once
-    its pins and provenance check out. A major version, or one that adds to
-    what you have or changes its identity, waits for you to run <upgrade>.
-    <rollback> returns to the version before while it's kept. They begin at
-    the next check; to turn them off: <upgrade --auto off>`.
+    `automatic upgrades are on: when it starts, ch-local checks for a new
+    release once a day, or as upgradeCheck sets it (weekly, or never: then
+    nothing installs automatically), and installs it 72 hours or more after
+    it's published, once its pins and provenance check out. A major version,
+    a version you rolled back from, or one that adds to what you have or
+    changes its identity, waits for you to run <upgrade>. <rollback> returns
+    to the version before while it's kept. They begin at the next check; to
+    turn them off: <upgrade --auto off>`.
   - Start's line, a session notice within the runtime's 200-character cut,
     counted with the home's own command, the first that fits: `automatic
     upgrades are now on: a new release installs 72 h after it's published;

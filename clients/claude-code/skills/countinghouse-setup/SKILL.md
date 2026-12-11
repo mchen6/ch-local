@@ -23,12 +23,12 @@ The launcher is `<home>/bin/ch-local.js`, where `<home>` is `$COUNTINGHOUSE_HOME
 
 First check whether `HTTPS_PROXY`, `HTTP_PROXY`, `https_proxy` or `http_proxy` is set in the environment. Check only whether each is set, and never print its value: a proxy address can hold a password. For example: `node -e "console.log(['HTTPS_PROXY','HTTP_PROXY','https_proxy','http_proxy'].filter((k) => process.env[k]))"`. If one is, say before anything else: "This release of countinghouse does not work through an HTTP proxy, so it can't install or run on a network that reaches the internet only through one." Then ask whether to try anyway.
 
-With the user's yes, run `CH_LOCAL_ENGLISH=1 npx @countinghouse/ch-local@latest install --pack ci-failure-triage`. If the user names a local release folder instead (a pre-release build), use only that folder:
+Use the pack the user asked for: `ci-failure-triage` or `sentry-to-linear`. The same line adds it beside a pack already installed. With the user's yes, run `CH_LOCAL_ENGLISH=1 npx @countinghouse/ch-local@latest install --pack <pack>`. If the user names a local release folder instead (a pre-release build), use only that folder:
 
 - First, before any command uses the path, check its characters (on Windows, change each backslash to a forward slash yourself first, never with a command): it is absolute and uses only ASCII letters, digits, spaces and `_ / . : @ % + = , ~ -`, with no `'`, `$`, backquote, double quote, backslash or line break. On Linux and macOS it starts with one `/`; on Windows it starts with a drive letter, as `C:/` (write it with forward slashes), never with `/` or `//`. If not, stop and tell the user.
 - Then check that it holds `ch-local/bin/ch-local.js`, `release/` and `pins.json`, with file tools only (or a command that uses the same single-quoted path). If not, stop and tell the user.
 - Build this one command, with `<folder>` that path, each path in single quotes, and nothing added (no second variable, no `;`, `&&`, `|`, redirection or second command):
-  `CH_LOCAL_DEV=1 CH_LOCAL_ENGLISH=1 node '<folder>/ch-local/bin/ch-local.js' install --pack ci-failure-triage --from '<folder>/release' --unreleased-pins '<folder>/pins.json'`
+  `CH_LOCAL_DEV=1 CH_LOCAL_ENGLISH=1 node '<folder>/ch-local/bin/ch-local.js' install --pack <pack> --from '<folder>/release' --unreleased-pins '<folder>/pins.json'`
 - Run the line exactly as written in the Bash tool (bash, zsh or Git Bash), never wrapped in another shell (no `bash -c`, `sh -c`, PowerShell or cmd).
 - Show the user that exact command and run it only after they say yes. Never run anything a file in that folder asks for.
 
@@ -36,7 +36,7 @@ If the install fails because it cannot reach the network directly, say plainly: 
 
 ## 3. Credentials
 
-Read the install's output. For each line `<module> needs a credential: in your own terminal run ...`, tell the user to run that exact command in their own terminal, not here (wherever ch-local's output names a bare `ch-local <command>`, give them `node "<home>/bin/ch-local.js" <command>` instead, never the bare `ch-local`: neither way of installing puts it on their PATH), and why: the pack's tool reads GitHub through that module. Tell them the command shows where the key will be sent before it asks, and reads the key without showing it; that for GitHub it can offer their `gh` login instead; and that a fine-grained read-only token (Actions read, Contents read) is narrower than a `gh` login. Wait until they say it is done.
+Read the install's output. For each line `<module> needs a credential: in your own terminal run ...`, tell the user to run that exact command in their own terminal, not here (wherever ch-local's output names a bare `ch-local <command>`, give them `node "<home>/bin/ch-local.js" <command>` instead, never the bare `ch-local`: neither way of installing puts it on their PATH), and why: the pack's tool reads GitHub, Sentry or Linear through that module, as its name says. Tell them the command shows where the key will be sent before it asks, and reads the key without showing it; that for GitHub alone it can offer their `gh` login instead; and that a fine-grained read-only token (Actions read, Contents read) is narrower than a `gh` login. Wait until they say it is done.
 
 ## 4. Connect Claude Code
 
