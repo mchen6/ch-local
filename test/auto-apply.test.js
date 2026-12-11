@@ -233,21 +233,28 @@ test('L4: a home changed while the automatic upgrade was prepared: not installed
 test('L4: an automatic upgrade that moves a module back and drops one says each, and records the moves', async() => {
   const now = Date.now();
   const REDACT = '@countinghouse/ch-step-redact';
-  // (other no longer lists ch-step-redact; ci-failure-triage still does)
-  const w = await npmWorld(release({versions: {[REDACT]: '0.0.9'}}), {version: TO, at: new Date(now - 100 * H),
+  const OTHER = '@countinghouse/ch-pack-other';
+  // (other no longer lists ch-step-redact, nor calls it: a pack lists every
+  // module it calls; ci-failure-triage still does)
+  const others = {[OTHER]: {countinghouse: {role: 'scenario', calls: ['ch-step-other/otherService.go']}}};
+  const w = await npmWorld(release({versions: {[REDACT]: '0.0.9', [OTHER]: '0.3.1'}, extra: others}), {version: TO, at: new Date(now - 100 * H),
     edit: (doc) => { doc.packs.other.modules = doc.packs.other.modules.filter((m) => m !== REDACT); }});
   try {
     const h = home({packs: ['ci-failure-triage', 'other']});
     // the running release is the one installed: ch-step-redact at its 0.1.0
     const r0 = release();
-    const pins = {...w.pinsDoc.pins, [REDACT]: {...w.pinsDoc.pins[REDACT], version: '0.1.0', integrity: r0.pins[REDACT].integrity}};
+    const back = (m) => ({...w.pinsDoc.pins[m], version: r0.pins[m].version, integrity: r0.pins[m].integrity});
+    const pins = {...w.pinsDoc.pins, [REDACT]: back(REDACT), [OTHER]: back(OTHER)};
     const first = await run(h, w, {now, pins});
     assert.strictEqual(first.outcome, 'waiting', first.line);
     const r = await run(h, w, {now: now + 73 * H, pins});
     assert.strictEqual(r.outcome, 'installed', r.line);
     assert.match(r.line, /; ch-step-redact moved back 0\.1\.0 -> 0\.0\.9 \(ci-failure-triage\); ch-step-redact is no longer in other: it stays running through ci-failure-triage/);
     const last = historyOf(h).filter((e) => e.outcome === 'installed').pop();
-    assert.deepStrictEqual(last.moves, [{module: REDACT, from: '0.1.0', to: '0.0.9', back: true, packs: ['ci-failure-triage']}]);
+    assert.deepStrictEqual(last.moves, [
+      {module: OTHER, from: '0.3.0', to: '0.3.1', back: false, packs: ['other']},
+      {module: REDACT, from: '0.1.0', to: '0.0.9', back: true, packs: ['ci-failure-triage']}
+    ]);
     assert.deepStrictEqual(last.dropped, [{module: REDACT, packs: ['other'], keptBy: ['ci-failure-triage']}]);
   } finally {
     await w.close();
