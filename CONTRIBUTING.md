@@ -46,6 +46,11 @@ Before a release is published:
    modules, so its entry also adds one with its own `add-module` and checks
    the record and copies survive. Until then only the `self` entry (this
    tree under another version) runs that step.
+3. Run the acceptance with countinghouse at the version ch-local pins
+   (`CH_ACCEPTANCE_REFS=countinghouse=<its tag>`, with `CH_ACCEPTANCE_SRC` as
+   in `docs/development/acceptance.md`) and check that its report lists no
+   notices: each of countinghouse's forms then has zh-CN words made from its
+   English.
 
 `scripts/capture-home.js` refuses to capture a file that holds a path of the
 machine it ran on (the capture's temporary work folder, which holds its

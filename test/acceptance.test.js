@@ -328,6 +328,80 @@ test('the receipt object: the calls to github, all the stand-in\'s, in bytes and
   })) assert.strictEqual(standInReceipt(bad), false, what);
 });
 
+test('the zh-CN words for countinghouse\'s forms: those the home\'s runtime refuses though made from its current English, those made from other English, and its forms with none', () => {
+  const home = tmp('ch-acc-forms-');
+  const app = path.join(home, 'app', 'node_modules');
+  const put = (rel, text) => { fs.mkdirSync(path.dirname(path.join(app, rel)), {recursive: true}); fs.writeFileSync(path.join(app, rel), text); };
+  put('countinghouse/package.json', '{}');
+  put('countinghouse/lib/messages/forms.js', "module.exports = {'runtime.form.a': 'A', 'runtime.form.b': 'B', 'runtime.form.c': 'C', 'runtime.form.d': 'D'};\n");
+  // (a runtime whose check refuses one text, and takes only words made from its current English)
+  put('countinghouse/lib/locale.js', "const englishHash = (t) => 'h-' + t;\nconst table = require('./messages/forms');\n" +
+    "module.exports = {englishHash, load: (t) => new Map(Object.entries(JSON.parse(t)).filter(([id, e]) => table[id] != null && e.en === englishHash(table[id]) && e.text !== 'refused').map(([id, e]) => [id, e.text]))};\n");
+  put('@countinghouse/ch-local/locales/zh-CN.json', JSON.stringify({'ask.x': {en: '0', text: 'x'}, 'runtime.form.a': {en: 'h-A', text: 'a'},
+    'runtime.form.b': {en: 'h-B', text: 'refused'}, 'runtime.form.c': {en: 'h-C before', text: 'c'}}));
+  assert.deepStrictEqual(acceptance.formsTaken(home), {ids: ['runtime.form.a', 'runtime.form.b', 'runtime.form.c'], refused: ['runtime.form.b'], stale: ['runtime.form.c'], missing: ['runtime.form.d']});
+});
+
+// (a home with ch-local's zh-CN data and, of the runtime, the files given)
+function formsHome(prefix, files) {
+  const home = tmp(prefix);
+  const app = path.join(home, 'app', 'node_modules');
+  const put = (rel, text) => { fs.mkdirSync(path.dirname(path.join(app, rel)), {recursive: true}); fs.writeFileSync(path.join(app, rel), text); };
+  put('@countinghouse/ch-local/locales/zh-CN.json', JSON.stringify({'runtime.form.a': {en: 'h-A', text: 'a'}}));
+  for (const [rel, text] of Object.entries(files)) {
+    // (a link to nothing; a junction on Windows, which needs no privilege)
+    if (typeof text === 'object') { fs.mkdirSync(path.dirname(path.join(app, rel)), {recursive: true}); fs.symlinkSync(path.join(home, text.link), path.join(app, rel), 'junction'); } else put(rel, text);
+  }
+  return {home, app};
+}
+
+test('a home\'s runtime with no table of its own forms (an older countinghouse) refuses none of the zh-CN words, and the run lists one notice for it', () => {
+  const {home} = formsHome('ch-acc-noforms-', {'countinghouse/package.json': '{}', 'countinghouse/lib/index.js': ''});
+  const forms = acceptance.formsTaken(home);
+  assert.deepStrictEqual(forms, {ids: ['runtime.form.a'], noTable: true, refused: [], stale: [], missing: []});
+  assert.deepStrictEqual(acceptance.formNotices(forms), ['countinghouse\'s forms show in English: the home\'s runtime has no table of its own forms']);
+});
+
+test('the run\'s forms check against a runtime with no table of its forms is listed as skipped, never as passed; against one with a table it is checked', () => {
+  const run = (forms) => {
+    const got = {checks: [], said: [], report: {}};
+    acceptance.formsCheck(forms, {check: (name, ok) => { got.checks.push(ok); return ok; }, report: got.report, say: (line) => got.said.push(line)});
+    return got;
+  };
+  const none = run({ids: ['runtime.form.a'], noTable: true, refused: [], stale: [], missing: []});
+  assert.deepStrictEqual({checks: none.checks, skipped: none.report.skipped, notices: none.report.notices.length},
+    {checks: [], skipped: [acceptance.FORMS_SKIPPED], notices: 1});
+  assert.ok(none.said.includes(`SKIP ${acceptance.FORMS_SKIPPED}`));
+  assert.ok(acceptance.FORMS_SKIPPED.startsWith('forms check skipped: '));
+  const failed = run(new Error('x'));
+  assert.deepStrictEqual({checks: failed.checks, skipped: failed.report.skipped, notices: failed.report.notices}, {checks: [false], skipped: undefined, notices: undefined});
+  assert.deepStrictEqual(run({ids: ['runtime.form.a'], refused: [], stale: [], missing: []}).checks, [true]);
+});
+
+test('a home\'s runtime not where ch-local puts it, with only one of its two forms files, or whose files fail to load fails the forms check', () => {
+  const locale = "module.exports = {englishHash: (t) => 'h-' + t, load: () => new Map()};\n";
+  const table = "module.exports = {'runtime.form.a': 'A'};\n";
+  for (const [what, files, thrown] of [
+    ['no runtime there', {}, /no countinghouse runtime/],
+    ['a file where the runtime is', {'countinghouse': 'x'}, /no countinghouse runtime/],
+    ['a runtime with no lib folder', {'countinghouse/package.json': '{}'}, /no countinghouse runtime/],
+    ['a file where its messages folder is', {'countinghouse/package.json': '{}', 'countinghouse/lib/index.js': '', 'countinghouse/lib/messages': 'x'}, /no countinghouse runtime/],
+    ['its lib folder a link to nothing', {'countinghouse/package.json': '{}', 'countinghouse/lib': {link: 'gone'}}, /no countinghouse runtime/],
+    ['its table without the check', {'countinghouse/package.json': '{}', 'countinghouse/lib/messages/forms.js': table}, /Cannot find module/],
+    ['its check without the table', {'countinghouse/package.json': '{}', 'countinghouse/lib/locale.js': locale}, /Cannot find module/],
+    ['a table that throws', {'countinghouse/package.json': '{}', 'countinghouse/lib/locale.js': locale, 'countinghouse/lib/messages/forms.js': "throw new Error('the table broke');\n"}, /the table broke/],
+    ['a table that needs a file not there', {'countinghouse/package.json': '{}', 'countinghouse/lib/locale.js': locale, 'countinghouse/lib/messages/forms.js': "require('./gone');\n"}, /Cannot find module '\.\/gone'/]
+  ]) {
+    const {home} = formsHome('ch-acc-badforms-', files);
+    assert.throws(() => acceptance.formsTaken(home), thrown, what);
+  }
+});
+
+test('a home\'s runtime whose table of its forms is a link to nothing fails the forms check', () => {
+  const {home} = formsHome('ch-acc-linkforms-', {'countinghouse/package.json': '{}', 'countinghouse/lib/locale.js': '', 'countinghouse/lib/messages/forms.js': {link: 'gone.js'}});
+  assert.throws(() => acceptance.formsTaken(home), /Cannot find module '[^']*forms\.js'/);
+});
+
 // (the run answered as cancelled too, so the window lists five; and the 429
 // that one listing of the limited repository's name answers)
 test('the stand-in answers one recorded success as cancelled, and one listing of the limited repository with GitHub\'s 429', () => {
@@ -457,6 +531,28 @@ test('trapSignals: SIGINT and SIGTERM run the cleanup once, then exit 130 and 14
   assert.strictEqual(ran, false);
 });
 
+// The whole run's report passes
+function reportPasses(report, {ci}) {
+  assert.strictEqual(report.ok, true);
+  // (CI is never green by skipping: a check the run skipped fails it there)
+  if (ci) assert.deepStrictEqual(report.skipped || [], [], 'report.skipped is empty on CI');
+}
+
+test('a whole run\'s report on CI that lists a skip does not pass, though its checks all did; off CI its skip stays listed', () => {
+  const report = {ok: true, checks: [{name: 'c', ok: true}], skipped: [acceptance.FORMS_SKIPPED]};
+  assert.throws(() => reportPasses(report, {ci: true}), /skipped/);
+  reportPasses(report, {ci: false});
+  reportPasses({...report, skipped: []}, {ci: true});
+});
+
+test('a run on CI that skipped a check fails with it; off CI, or with nothing skipped, it adds no check', () => {
+  const run = (report, ci) => { const checks = []; acceptance.skipsOnCi(report, {ci, check: (name, ok, detail) => { checks.push({ok, detail}); return ok; }}); return checks; };
+  assert.deepStrictEqual(run({skipped: [acceptance.FORMS_SKIPPED]}, true), [{ok: false, detail: acceptance.FORMS_SKIPPED}]);
+  assert.deepStrictEqual(run({skipped: [acceptance.FORMS_SKIPPED]}, false), []);
+  assert.deepStrictEqual(run({skipped: []}, true), []);
+  assert.deepStrictEqual(run({}, true), []);
+});
+
 const SRC = process.env.CH_ACCEPTANCE_SRC;
 test('the whole acceptance run', {timeout: 1200000, skip: SRC == null && 'CH_ACCEPTANCE_SRC is not set (a directory of clones)'}, async () => {
   const pairs = (v, flag) => (v || '').split(',').filter(Boolean).flatMap((p) => [flag, p]);
@@ -467,7 +563,7 @@ test('the whole acceptance run', {timeout: 1200000, skip: SRC == null && 'CH_ACC
   // The exit code first: a preflight that fails writes no report.
   assert.strictEqual(code, 0, failureText(out.text));
   const report = JSON.parse(fs.readFileSync(reportFile, 'utf8'));
-  assert.strictEqual(report.ok, true);
+  reportPasses(report, {ci: acceptance.onCi(process.env)});
   assert.ok(report.checks.length >= 15, `${report.checks.length} checks`);
   assert.ok(Number.isInteger(report.timings.firstResult));
   assert.ok(typeof report.work === 'string' && !fs.existsSync(report.work), `this run's work directory is removed: ${report.work}`);
