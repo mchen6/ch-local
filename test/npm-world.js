@@ -24,8 +24,18 @@ const shipped = () => require('./release-base').releaseBase();
 // carries before it is packed.
 // signedAs: the identity ch-local's certificate names (the installed self, by
 // default the document's)
-async function npmWorld(r, {version = r.pins[SELF].version, edit = null, lie = null, signedAs = null, at = new Date(Date.now() - 100 * 3600e3), plugin = null} = {}) {
+async function npmWorld(r, opts) {
   const reg = await fakeRegistry();
+  // (a world that can't be built closes its registry, so its test fails;
+  // a registry left open would keep the test process running)
+  try {
+    return await builtOn(reg, r, opts);
+  } catch (err) {
+    await reg.close();
+    throw err;
+  }
+}
+function builtOn(reg, r, {version = r.pins[SELF].version, edit = null, lie = null, signedAs = null, at = new Date(Date.now() - 100 * 3600e3), plugin = null} = {}) {
   const root = testRoot();
   const doc = shipped();
   // (the shipped floors are the shipped release's: a test world pins its own
