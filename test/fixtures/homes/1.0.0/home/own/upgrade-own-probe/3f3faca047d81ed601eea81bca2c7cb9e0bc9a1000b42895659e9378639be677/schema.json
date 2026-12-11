@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "#/",
+  "type": "object",
+  "probeService": {
+    "own_probe": {
+      "input": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "properties": {
+          "own": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "own"
+        ],
+        "additionalProperties": false
+      }
+    }
+  }
+}
