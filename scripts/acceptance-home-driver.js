@@ -7,8 +7,9 @@
 // only this way, as test/upgrade-chain-helpers.js gives them in-process.
 //
 //   node scripts/acceptance-home-driver.js <cfg.json>
-//   cfg: {code, registry, trustedRoot, npmKeys, what: 'auto-apply', nows: [ms...]}
-//      | {code, registry, trustedRoot, npmKeys, what: 'install', pack}
+//   cfg: {code, registry, trustedRoot?, npmKeys?, what: 'auto-apply', nows: [ms...]}
+//      | {code, registry, trustedRoot?, npmKeys?, what: 'install', pack}
+//   (trustedRoot and npmKeys: a test root's, for the script check; without them the home's own trust)
 //
 // Its last stdout line is MARK and then JSON: {loaded, results} (loaded: the
 // real path of the file whose function ran), or {error}.
@@ -27,7 +28,8 @@ async function drive(cfg) {
     if (new URL(u).hostname !== '127.0.0.1') throw new Error(`the run reached ${new URL(u).hostname}: only the stand-in registry is allowed`);
     return globalThis.fetch(u, o);
   };
-  const fromNpm = {registry: cfg.registry, trust: require(lib('lib/provenance.js')).trustMaterial(cfg.trustedRoot, cfg.npmKeys)};
+  // (no trust given: the home's own, as shipped -- the gate; given: a test root's -- the script check)
+  const fromNpm = cfg.trustedRoot != null ? {registry: cfg.registry, trust: require(lib('lib/provenance.js')).trustMaterial(cfg.trustedRoot, cfg.npmKeys)} : {registry: cfg.registry};
   const file = lib(cfg.what === 'auto-apply' ? 'lib/auto-apply.js' : 'lib/install.js');
   const results = [];
   if (cfg.what === 'auto-apply') {

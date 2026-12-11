@@ -13,19 +13,34 @@
 //   (lib/install-plan.js), so what it checks is not what a released home
 //   does. Its output and report say so on every line that could be read as a
 //   result.
+// - The gate (--rc <version>): the release candidate as npm serves it (its
+//   next tag), with its own release pins; nothing built. Every install and
+//   upgrade runs with no CH_LOCAL_DEV, as a user's does; only start runs
+//   under the stand-in map, and the output says so first. The upgraded home's
+//   registry is a local mirror of npm (npmMirror) standing in for the one
+//   thing npm does only after the gate, latest moved to the candidate: its
+//   packuments differ from npm's in exactly ch-local's dist-tags.latest and
+//   each tarball URL's origin, checked against a fresh fetch after the run
+//   (packumentDiff); tarballs and attestations are npm's bytes; the trust is
+//   the home's own. The stand-ins' fixtures come from each scenario's clone
+//   at its pinned tag, the commit its provenance names (cloneProblem).
 //
 // In two homes, each then checked the same way:
-// - fresh: pack 1 installed, then pack 2 added (add-pack), at the
-//   development pins;
+// - fresh: pack 1 installed, then pack 2 added (the script check: add-pack, at
+//   the development pins; the gate: npx ch-local@<rc> install --pack, twice);
 // - upgraded: ch-local --from-version (default 1.0.1) installed from npm with
 //   pack 1, as a user installs it (npx), automatic upgrades turned on at a
 //   terminal, then upgraded by that release's own automatic upgrade (its
 //   lib/auto-apply.js, loaded from the home and the path checked) to this
-//   checkout published as the next minor; the registry and the signing trust
-//   are stood in (test/fake-registry.js, a test root: the output says so),
-//   each package keeping the identity the release pins name; pack 2
-//   installed at the release's pins by the home's own code
-//   (scripts/acceptance-home-driver.js); automatic upgrades left on.
+//   release: in the script check, this checkout published as the next minor,
+//   the registry and the signing trust stood in (test/fake-registry.js, a
+//   test root: the output says so), each package keeping the identity the
+//   release pins name, and pack 2 installed at the release's pins by the
+//   home's own code (scripts/acceptance-home-driver.js); at the gate, the
+//   candidate through the mirror, and pack 2 by install --pack; automatic
+//   upgrades left on. Start's own automatic check is held by the stand-in
+//   map's development override; the run checks that reason, and says what no
+//   run shows (AUTO_LIMIT).
 // The checks, on each:
 //   1. both packs installed, as above;
 //   2. stores a generated token for each server (GitHub, Sentry, Linear),
@@ -47,11 +62,14 @@
 //   node scripts/acceptance-pinned.js --src <dir of clones> [--clone <repo>=<path>]...
 //                                     [--ref <repo>=<ref>]... [--from-version <x.y.z>]
 //                                     [--report <file>]
+//   node scripts/acceptance-pinned.js --rc <version> --src <dir of clones> [--clone <repo>=<path>]...
+//                                     [--from-version <x.y.z>] [--report <file>]
 //
 // The tokens go only to the stand-ins, which refuse any other value. The only
-// network calls are the npm registry's (the runtime's dependencies, and the
-// upgraded home's first install) and, for repositories without a clone, git
-// clone from GitHub.
+// network calls are the npm registry's (the runtime's dependencies, the
+// upgraded home's first install, and at the gate every install, the mirror's
+// requests, the fresh packuments and the scenarios' provenance) and, in the
+// script check, git clone from GitHub for repositories without a clone.
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -73,6 +91,11 @@ const RECORDED_REPO = 'mchen6/countinghouse';
 // the release a user's home starts from, upgraded (--from-version)
 const FROM_VERSION = '1.0.1';
 const HOUR = 3600e3;
+const SELF_NAME = require('../package.json').name;
+// what the gate is, said first: which commands run as a user's and which under the stand-in map
+const GATE_SPLIT = 'the gate: the release candidate from npm (its next tag) with its own release pins; every install and upgrade runs with no CH_LOCAL_DEV, as a user\'s does; only start runs under the stand-in map (CH_LOCAL_DEV=1, CH_LOCAL_REMOTE_MAP, COUNTINGHOUSE_ACCEPTANCE=1)';
+// what no run of this script shows (the upgraded home's start)
+const AUTO_LIMIT = 'not shown: a real start\'s automatic check against npm, since the stand-in map the run needs holds it by design';
 const driverMark = require('./acceptance-home-driver').MARK;
 const SCRIPT_CHECK = 'script check, not the gate: development pins, under which only the pack named takes them and a module two packs record at different versions is active at the highest; a released home installs exactly its pins';
 
@@ -164,6 +187,115 @@ function packumentDiff({fresh, served, latest, mirror}) {
   return [...new Set(problems)];
 }
 
+// The gate's mirror: a local server in front of npm, the upgraded home's
+// registry. A packument is npm's, rewritten (rewritePackument: `self`'s latest
+// made `latest`); a tarball or an attestation is passed through as npm's
+// bytes, each tarball checked against the integrity its served packument
+// gives. -> {url, served: Map(name -> {accept, doc}), problems, close}
+async function npmMirror({self, latest, fetchImpl = globalThis.fetch}) {
+  const http = require('node:http');
+  const served = new Map();
+  const integrity = new Map();
+  const problems = [];
+  let url = null;
+  const server = http.createServer(async (req, res) => {
+    const send = (status, body, type) => { res.writeHead(status, {'content-type': type, connection: 'close'}); res.end(body); };
+    try {
+      const accept = req.headers.accept || 'application/json';
+      const r = await fetchImpl(NPM_REGISTRY + req.url.slice(1), {headers: {accept}, redirect: 'error'});
+      const bytes = Buffer.from(await r.arrayBuffer());
+      if (r.status !== 200) return send(r.status, bytes, r.headers.get('content-type') || 'application/octet-stream');
+      // (an attestation, as npm's)
+      if (req.url.startsWith('/-/')) return send(200, bytes, 'application/json');
+      const p = decodeURIComponent(req.url.slice(1));
+      const cut = p.indexOf('/-/');
+      if (cut >= 0) {
+        const name = p.slice(0, cut);
+        const file = p.slice(cut + 3);
+        const head = `${name.split('/').pop()}-`;
+        const key = file.startsWith(head) && file.endsWith('.tgz') ? `${name}@${file.slice(head.length, -'.tgz'.length)}` : null;
+        const got = `sha512-${crypto.createHash('sha512').update(bytes).digest('base64')}`;
+        if (key == null || integrity.get(key) !== got) problems.push(`${key || p}: the tarball served does not match the integrity its packument gives`);
+        return send(200, bytes, 'application/octet-stream');
+      }
+      const doc = rewritePackument(JSON.parse(bytes.toString('utf8')), {latest: p === self ? latest : null, mirror: url});
+      for (const [v, e] of Object.entries(doc.versions || {})) if (e != null && e.dist != null) integrity.set(`${p}@${v}`, e.dist.integrity);
+      served.set(p, {accept, doc});
+      return send(200, JSON.stringify(doc), 'application/json');
+    } catch (e) {
+      problems.push(`${req.url}: ${e.message}`);
+      return send(502, 'the mirror could not serve this', 'text/plain');
+    }
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  url = `http://127.0.0.1:${server.address().port}/`;
+  return {url, served, problems, close: () => new Promise((resolve) => { server.closeAllConnections(); server.close(() => resolve()); })};
+}
+
+// The stand-ins' sources at the gate. npm's tarballs carry no fixtures, so they
+// come from a clone of each pack's scenario at the tag its pin names, checked
+// first: the package's provenance (fetched from npm and verified against the
+// pin by ch-local's own check) names the repository and the commit it was
+// built from; the clone's tag must be that commit, and its origin that
+// repository. -> {src} or {problem}
+// A clone fit to feed the stand-ins: the provenance's statement names the
+// pinned repository at the pinned tag and a commit; the clone's tag is that
+// commit and its origin that repository. -> null, or what is wrong
+function cloneProblem({dir, name, pin, statement}) {
+  const git = (a) => spawnSync('git', ['-C', dir, ...a], {encoding: 'utf8'});
+  const dep = (((statement || {}).predicate || {}).buildDefinition || {}).resolvedDependencies;
+  const built = Array.isArray(dep) && dep[0] != null ? dep[0] : {};
+  const commit = built.digest != null ? built.digest.gitCommit : null;
+  if (built.uri !== `git+https://github.com/${pin.repository}@refs/tags/${pin.tag}` || typeof commit !== 'string' || !/^[0-9a-f]{40}$/.test(commit)) {
+    return `${name}@${pin.version}'s provenance does not name ${pin.repository} at ${pin.tag} and a commit`;
+  }
+  const tagged = git(['rev-parse', '--verify', '--quiet', `refs/tags/${pin.tag}^{commit}`]).stdout.trim();
+  if (tagged !== commit) return `${dir}'s tag ${pin.tag} is ${tagged || 'missing'}, not ${commit}, the commit ${name}@${pin.version} was built from (fetch the tags)`;
+  const origin = git(['remote', 'get-url', 'origin']).stdout.trim();
+  const repo = pin.repository.replace(/[.]/g, '\\.');
+  if (!new RegExp(`^(https://github\\.com/|git@github\\.com:)${repo}(\\.git)?$`).test(origin)) return `${dir}'s origin is ${origin || 'unset'}, not ${pin.repository}, the repository the pins name`;
+  return null;
+}
+const SCENARIO_FIXTURES = [['ch-pack-ci-failure-triage', ['test/fixtures/mcp-results']], ['ch-pack-sentry-to-linear', ['testing']]];
+async function gateSources({doc, args, work, scenarios = SCENARIO_FIXTURES}) {
+  const out = path.join(work, 'gate-src');
+  for (const [repo, paths] of scenarios) {
+    const name = `@countinghouse/${repo}`;
+    const pin = doc.pins[name];
+    if (pin == null || typeof pin.tag !== 'string') return {problem: `the release pins no ${name} with a tag`};
+    const dir = args.clones[repo] != null ? path.resolve(args.clones[repo]) : args.src != null ? path.join(path.resolve(args.src), repo) : null;
+    if (dir == null || !fs.existsSync(path.join(dir, '.git'))) return {problem: `the gate reads ${repo}'s fixtures from a clone of it (--src or --clone), and there is none`};
+    let statement;
+    try {
+      const io = {fetch: globalThis.fetch};
+      const att = await require('../lib/npm-fetch').attestations(name, pin.version, io);
+      require('../lib/provenance').verifyRelease({name, version: pin.version, pin, attestations: att});
+      const prov = att.attestations.find((a) => a.predicateType === require('../lib/provenance').PROVENANCE);
+      statement = JSON.parse(Buffer.from(prov.bundle.dsseEnvelope.payload, 'base64').toString('utf8'));
+    } catch (e) {
+      return {problem: `${name}@${pin.version}'s provenance could not be read and checked: ${e.message}`};
+    }
+    const problem = cloneProblem({dir, name, pin, statement});
+    if (problem != null) return {problem};
+    const into = path.join(out, repo);
+    fs.mkdirSync(into, {recursive: true});
+    const archive = spawnSync('git', ['-C', dir, 'archive', '--format=tar', `refs/tags/${pin.tag}^{commit}`, ...paths], {maxBuffer: 256 * 1024 * 1024});
+    const x = archive.status === 0 ? spawnSync('tar', ['-x', '-C', into], {input: archive.stdout}) : archive;
+    if (x.status !== 0) return {problem: `${repo}'s fixtures could not be read from ${dir} at ${pin.tag}`};
+  }
+  return {src: {
+    fixtures: path.join(out, 'ch-pack-ci-failure-triage', 'test', 'fixtures', 'mcp-results'),
+    get LA() { return require(path.join(out, 'ch-pack-sentry-to-linear', 'testing', 'linear-answers.js')); },
+    // (each server's declaration as the home installed it: npm's bytes, in the home's store)
+    remoteOf: (home, m) => {
+      const name = `@countinghouse/${m}`;
+      const where = require('../lib/home').layout({...process.env, COUNTINGHOUSE_HOME: home}, os.homedir);
+      const record = JSON.parse(fs.readFileSync(where.modulesRecord, 'utf8'));
+      const dir = require('../lib/store-paths').versionDir(where, name, record.modules[name].version);
+      return JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).countinghouse.remotes[0];
+    }}};
+}
+
 // The installed ch-local's own code, from the home: never this checkout's.
 const installed = (home, file) => path.join(home, 'app', 'node_modules', '@countinghouse', 'ch-local', file);
 
@@ -251,7 +383,7 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
   const tokens = Object.fromEntries(Object.keys(SERVERS).map((s) => [s, `chacc_${crypto.randomBytes(24).toString('hex')}`]));
   const all = Object.values(tokens);
   const redact = (v) => all.reduce((x, t) => x.split(t).join('[the run\'s token]'), String(v));
-  const report = {mode: SCRIPT_CHECK, startedAt: new Date().toISOString(), platform: `${process.platform}-${process.arch}`, node: process.version, sources: [], homes: {}, checks: [], timings: {}, ok: false};
+  const report = {mode: null, startedAt: new Date().toISOString(), platform: `${process.platform}-${process.arch}`, node: process.version, sources: [], homes: {}, checks: [], timings: {}, ok: false};
   const check = (name, ok, detail) => {
     report.checks.push({name, ok: ok === true, ...(detail != null ? {detail: redact(detail).slice(0, 2000)} : {})});
     say(`${ok ? 'ok  ' : 'FAIL'} ${name}${!ok && detail != null ? `: ${redact(detail).slice(0, 500)}` : ''}`);
@@ -261,22 +393,29 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
   const mark = (name) => { report.timings[name] = Date.now() - t0; };
   let reportFile = path.resolve('acceptance-pinned-report.json');
   let from = FROM_VERSION;
+  let rc = null;
   const rest = [];
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--report') { if (argv[i + 1] == null) { io.stderr.write('acceptance-pinned: --report takes a file\n'); return 2; } reportFile = path.resolve(argv[++i]); } else if (argv[i] === '--from-version') {
       if (!/^\d+\.\d+\.\d+$/.test(String(argv[i + 1]))) { io.stderr.write('acceptance-pinned: --from-version takes a released version of ch-local (x.y.z)\n'); return 2; }
       from = argv[++i];
+    } else if (argv[i] === '--rc') {
+      if (!/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(String(argv[i + 1]))) { io.stderr.write('acceptance-pinned: --rc takes the release candidate\'s version, as npm\'s next tag has it\n'); return 2; }
+      rc = argv[++i];
     } else rest.push(argv[i]);
   }
   let args;
   try { args = dogfood.parseArgs(rest, SOURCES); } catch (err) { io.stderr.write(err.message.replace(/scripts\/dogfood\.js/g, 'scripts/acceptance-pinned.js')); return 2; }
   if (args.home != null || args.releaseDir != null) { io.stderr.write('acceptance-pinned: it always uses clean homes of its own; --home and --release-dir are not taken\n'); return 2; }
-  const planned = dogfood.planSources(args, SOURCES);
-  if (planned.problem != null) { io.stderr.write(`acceptance-pinned: ${planned.problem}\n`); return 1; }
-  const refProblem = dogfood.resolveRefs(planned.sources);
+  if (rc != null && (Object.keys(args.refs).length > 0)) { io.stderr.write('acceptance-pinned: the gate reads each scenario at its pinned tag; --ref is the script check\'s\n'); return 2; }
+  const planned = rc != null ? null : dogfood.planSources(args, SOURCES);
+  if (planned != null && planned.problem != null) { io.stderr.write(`acceptance-pinned: ${planned.problem}\n`); return 1; }
+  const refProblem = planned != null ? dogfood.resolveRefs(planned.sources) : null;
   if (refProblem != null) { io.stderr.write(`acceptance-pinned: ${refProblem}\n`); return 1; }
-  say(`acceptance-pinned: ${SCRIPT_CHECK}`);
+  const mode = rc != null ? `${GATE_SPLIT}; release candidate ${rc}, upgraded from ${from}` : SCRIPT_CHECK;
+  if (rc == null) say(`acceptance-pinned: ${SCRIPT_CHECK}`);
 
+  report.mode = mode;
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-acc-pinned-'));
   const homes = {fresh: path.join(work, 'home'), upgraded: path.join(work, 'home-upgraded')};
   const node = process.execPath;
@@ -298,7 +437,7 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
     if (!report.ok && stderr !== '') report.runtimeLog = stderr.split('\n').slice(-400).join('\n');
     try {
       fs.writeFileSync(reportFile, acc.reportText(report, all, [stderr, ...logs]));
-      say(`report: ${reportFile} (${report.ok ? 'passed' : 'FAILED'}; ${SCRIPT_CHECK})`);
+      say(`report: ${reportFile} (${report.ok ? 'passed' : 'FAILED'}; ${rc != null ? `the gate, release candidate ${rc}` : SCRIPT_CHECK})`);
     } finally {
       try { require('../lib/own-tree').unlockTree(path.join(homes.upgraded, 'own')); } catch (e) { /* the removal says it */ }
       const left = acc.removeTree(work, homes.fresh);
@@ -324,7 +463,7 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
 
   // Steps 2-6 on a home that has both packs: tokens, pack 2's settings, the
   // record against the pins, the server and each pack's scenario, and after.
-  const checkHome = async (name, home, env, built, packs, {autoOn = false} = {}) => {
+  const checkHome = async (name, home, env, pins, packs, {autoOn = false, src}) => {
     const c = (what, ok, detail) => check(`${name}: ${what}`, ok, detail);
     const launcher = path.join(home, 'bin', 'ch-local.js');
     const launch = launcherOf(home, env);
@@ -332,7 +471,7 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
       const r = launch(['credentials', 'add', module, '--to', origin], {input: `${tokens[s]}\n`, timeout: 30000});
       if (!c(`the run's ${s} token stored for ${module}, piped on standard input`, r.status === 0 && !String(r.stdout + r.stderr).includes(tokens[s]), `exit ${r.status}: ${String(r.stderr).slice(-500)}`)) return false;
     }
-    const LA = require(path.join(work, 'src', 'ch-pack-sentry-to-linear', 'testing', 'linear-answers.js'));
+    const LA = src.LA;
     const team = JSON.parse(LA.getTeamAnswer().content[0].text);
     for (const [setting, value] of [['ch-access-sentry.sentryOrg', ORG], ['ch-access-linear.linearTeam', team.key]]) {
       const r = spawnSync('python3', [path.join(__dirname, '..', 'test', 'pty-answer.py'), 'y', `Change ${setting.split('.')[1]} for`, node, launcher, 'settings', 'set', setting, value],
@@ -343,16 +482,16 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
 
     // the record against the pins
     const record = JSON.parse(fs.readFileSync(path.join(home, 'modules.json'), 'utf8'));
-    const set = pinnedSet({record, pins: built.pins, packs});
+    const set = pinnedSet({record, pins, packs});
     report.homes[name] = {...(report.homes[name] || {}), shared: set.shared};
     c('every module of both packs is active at its pin, and each pack records it there', set.problems.length === 0, set.problems.join('; '));
     c('the modules both packs hold are at one version', Object.keys(set.shared).length > 0 && set.problems.every((p) => !/shared at more than one/.test(p)), JSON.stringify(set.shared));
 
     // the server, as a client starts it, every server's origin sent to its stand-in
-    const fixtures = path.join(work, 'src', 'ch-pack-ci-failure-triage', 'test', 'fixtures', 'mcp-results');
+    const fixtures = src.fixtures;
     const world = pack2World(LA);
     // (each server's tools and credential scheme as its module declares them)
-    const remoteOf = (m) => JSON.parse(fs.readFileSync(path.join(work, 'src', m, 'package.json'), 'utf8')).countinghouse.remotes[0];
+    const remoteOf = (m) => src.remoteOf(home, m);
     const toolsOf = (m) => remoteOf(m).tools.map((x) => ({name: x, inputSchema: {type: 'object'}}));
     const schemeOf = (m) => remoteOf(m).credential.scheme;
     standIns.github = await acc.startStandIn({fixtures, tokens: {pack: tokens.github}});
@@ -451,7 +590,8 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
       const held = checks.length > 0 && checks.every((e) => /development override is set \((CH_LOCAL_DEV|CH_LOCAL_REMOTE_MAP)\)/.test(String(e.notice)));
       const said = checks.length === 0 ? 'start\'s automatic check was not due, so it made none' : held ? `start's automatic check was held by the stand-in map's development override: ${checks[0].notice}` : JSON.stringify(checks);
       report.homes[name] = {...(report.homes[name] || {}), startAutoCheck: said};
-      say(`${name}: start ran with automatic upgrades on; ${said}`);
+      say(`${name}: start ran with automatic upgrades on; ${said}; ${AUTO_LIMIT}`);
+      report.homes[name].limit = AUTO_LIMIT;
       c('start ran with automatic upgrades on, and its own check reached no registry', require('../lib/settings').valueOf(settings, 'autoUpgrade') === true && (checks.length === 0 || held), said);
     }
     for (const [s, t] of Object.entries(tokens)) {
@@ -476,21 +616,34 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
     return true;
   };
 
-  // The upgraded home: ch-local <from> from npm, as a user installs it, turned
-  // to automatic upgrades at a terminal, then upgraded by its own auto-apply
-  // (loaded from the home, never this checkout) to this checkout published as
-  // the next minor on the stand-in registry; pack 2 installed at the
-  // release's pins, then checkHome, automatic upgrades still on.
-  const upgradedHome = async (built, packs) => {
-    const home = homes.upgraded;
-    const env = envOf(home, {dev: false});
-    const launch = launcherOf(home, env);
+  // ch-local `version` from npm, as a user installs it (npx), with pack 1, into `home`: no CH_LOCAL_DEV
+  const npxInstall = async (label, home, env, version) => {
     const npx = path.join(path.dirname(node), process.platform === 'win32' ? 'npx.cmd' : 'npx');
-    const got = await childRun(npx, ['--yes', `@countinghouse/ch-local@${from}`, 'install', '--pack', PACK1],
+    const got = await childRun(npx, ['--yes', `@countinghouse/ch-local@${version}`, 'install', '--pack', PACK1],
       {env: env({npm_config_cache: path.join(work, 'npm-cache')}), cwd: work, timeout: 300000});
     logs.push(got.stdout + got.stderr);
-    if (!check(`upgraded: ch-local ${from} installs ${PACK1} from npm, as a user runs it`, got.status === 0 && versionOf(home) === from,
-      `exit ${got.status}, installed ${versionOf(home)}: ${String(got.stdout + got.stderr).slice(-1500)}`)) return false;
+    return check(`${label}: ch-local ${version} installs ${PACK1} from npm, as a user runs it (npx, no CH_LOCAL_DEV)`, got.status === 0 && versionOf(home) === version,
+      `exit ${got.status}, installed ${versionOf(home)}: ${String(got.stdout + got.stderr).slice(-1500)}`);
+  };
+  // the home's own code, in a child, with the registry (and, for the script check, the trust) given: acceptance-home-driver.js
+  const driveHome = async (home, env, cfg) => {
+    const cfgFile = path.join(work, `driver-${cfg.what}.json`);
+    fs.writeFileSync(cfgFile, JSON.stringify({code: installed(home, ''), ...cfg}));
+    const r = await childRun(node, [path.join(__dirname, 'acceptance-home-driver.js'), cfgFile], {env: env(), cwd: work, timeout: 300000});
+    logs.push(r.stdout + r.stderr);
+    const line = r.stdout.split('\n').filter((l) => l.startsWith(driverMark)).pop();
+    return line != null ? JSON.parse(line.slice(driverMark.length)) : {error: `no answer (exit ${r.status}): ${String(r.stderr).slice(-1500)}`};
+  };
+
+  // The upgraded home: ch-local <from> from npm, as a user installs it, turned
+  // to automatic upgrades at a terminal, then upgraded by its own auto-apply
+  // (loaded from the home, never this checkout) to the release `stand()`
+  // serves; pack 2 added (addPack2), then checkHome, automatic upgrades still
+  // on. stand() -> {registry: {url}, to, stoodIn, trust: {trustedRoot, npmKeys} or null, after(): checks of the stand-in}
+  const upgradedHome = async ({pins, packs, src, stand, addPack2}) => {
+    const home = homes.upgraded;
+    const env = envOf(home, {dev: false});
+    if (!await npxInstall('upgraded', home, env, from)) return false;
     mark('upgraded: installed');
     const on = spawnSync('python3', [path.join(__dirname, '..', 'test', 'pty-answer.py'), 'y', 'Loosen autoUpgrade', node, path.join(home, 'bin', 'ch-local.js'), 'upgrade', '--auto', 'on'],
       {env: env(), encoding: 'utf8', timeout: 120000});
@@ -498,36 +651,87 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
     if (!check(`upgraded: ch-local ${from} turns automatic upgrades on at a terminal, its question answered y`, on.status === 0 && /automatic upgrades are on/.test(on.stdout),
       `exit ${on.status}: ${String(on.stdout + on.stderr).slice(-800)}`)) return false;
 
+    const T0 = Date.now();
+    const s = await stand(T0);
+    report.homes.upgraded = {from, to: s.to, stoodIn: s.stoodIn};
+    say(`upgraded: ${s.stoodIn}`);
+    const trust = s.trust != null ? s.trust : {};
+    const want = fs.realpathSync.native(installed(home, 'lib/auto-apply.js'));
+    const applied = await driveHome(home, env, {what: 'auto-apply', registry: s.registry.url, ...trust, nows: [T0, T0 + 73 * HOUR]});
+    check(`upgraded: the automatic upgrade ran is the home's own (${from}'s), loaded from <home>/app, not this checkout`,
+      applied.loaded === want && !applied.loaded.startsWith(fs.realpathSync.native(path.join(__dirname, '..')) + path.sep), JSON.stringify({loaded: applied.loaded, want, error: applied.error}));
+    const outcomes = (applied.results || []).map((r) => r.outcome);
+    if (!check(`upgraded: ${from}'s automatic upgrade waits when it first sees ${s.to}, and installs it 73 hours later`,
+      JSON.stringify(outcomes) === '["waiting","installed"]' && versionOf(home) === s.to, JSON.stringify({results: applied.results, error: applied.error, installed: versionOf(home)}))) return false;
+    mark('upgraded: upgraded');
+    await s.after();
+    if (!await addPack2(home, env, s, trust)) return false;
+    return checkHome('upgraded', home, env, pins, packs, {autoOn: true, src});
+  };
+
+  // the script check's stand-in: this build on a local registry, signed under a test root
+  const checkStand = (built) => async (T0) => {
     const {fakeRegistry} = require('../test/fake-registry');
     const {testRoot} = require('../test/sigstore-fixture');
     registry = await fakeRegistry();
     const root = testRoot();
-    const T0 = Date.now();
-    const to = nextMinor(from);
-    const published = await publishCheckRelease({reg: registry, root, built, work, version: to, at: new Date(T0 - 100 * HOUR)});
-    const stoodIn = `ch-local ${from} installed from npm, then upgraded by its own automatic upgrade to this checkout published as ${published.version}; registry and trust stood in: a local registry serving this build, signed under a test root`;
-    report.homes.upgraded = {from, to: published.version, stoodIn};
-    say(`upgraded: ${stoodIn}`);
-    const drive = async (cfg) => {
-      const cfgFile = path.join(work, `driver-${cfg.what}.json`);
-      fs.writeFileSync(cfgFile, JSON.stringify({code: installed(home, ''), registry: registry.url, trustedRoot: root.trustedRoot, npmKeys: root.npmKeys, ...cfg}));
-      const r = await childRun(node, [path.join(__dirname, 'acceptance-home-driver.js'), cfgFile], {env: env(), cwd: work, timeout: 300000});
-      logs.push(r.stdout + r.stderr);
-      const line = r.stdout.split('\n').filter((l) => l.startsWith(driverMark)).pop();
-      return line != null ? JSON.parse(line.slice(driverMark.length)) : {error: `no answer (exit ${r.status}): ${String(r.stderr).slice(-1500)}`};
+    const published = await publishCheckRelease({reg: registry, root, built, work, version: nextMinor(from), at: new Date(T0 - 100 * HOUR)});
+    return {registry, to: published.version, trust: {trustedRoot: root.trustedRoot, npmKeys: root.npmKeys}, after: async () => {},
+      stoodIn: `ch-local ${from} installed from npm, then upgraded by its own automatic upgrade to this checkout published as ${published.version}; registry and trust stood in: a local registry serving this build, signed under a test root`};
+  };
+  // (pack 2 from that registry, at the release's pins, by the home's own install)
+  const checkAddPack2 = async (home, env, s, trust) => {
+    const added = await driveHome(home, env, {what: 'install', registry: s.registry.url, ...trust, pack: PACK2});
+    return check(`upgraded: ${PACK2} installs from the release (its pins), by the home's own code`, added.error == null && JSON.stringify(added.results) === '[0]' && added.loaded === fs.realpathSync.native(installed(home, 'lib/install.js')),
+      JSON.stringify(added).slice(0, 1500));
+  };
+
+  // the gate's stand-in: the dist-tag only, by a mirror of npm (npmMirror); the trust is the home's own
+  const gateStand = async () => {
+    const mirror = await npmMirror({self: SELF_NAME, latest: rc});
+    registry = mirror;
+    const after = async () => {
+      check('upgraded: the mirror served npm\'s tarballs and attestations as npm\'s bytes, each tarball at its packument\'s integrity', mirror.problems.length === 0, mirror.problems.join('; '));
+      const diffs = [];
+      for (const [name, {accept, doc}] of mirror.served) {
+        try {
+          const r = await globalThis.fetch(NPM_REGISTRY + encodeURIComponent(name).replace(/^%40/, '@'), {headers: {accept}, redirect: 'error'});
+          const fresh = await r.json();
+          for (const d of packumentDiff({fresh, served: doc, latest: name === SELF_NAME ? rc : null, mirror: mirror.url})) diffs.push(`${name}: ${d}`);
+        } catch (e) { diffs.push(`${name}: npm could not be read again (${e.message})`); }
+      }
+      check(`upgraded: every packument the mirror served (${mirror.served.size}, ch-local's among them) differs from a fresh fetch of npm's in exactly ${SELF_NAME}'s dist-tags.latest and each tarball URL's origin`,
+        mirror.served.has(SELF_NAME) && diffs.length === 0, diffs.slice(0, 20).join('; '));
     };
-    const want = fs.realpathSync.native(installed(home, 'lib/auto-apply.js'));
-    const applied = await drive({what: 'auto-apply', nows: [T0, T0 + 73 * HOUR]});
-    check(`upgraded: the automatic upgrade ran is the home's own (${from}'s), loaded from <home>/app, not this checkout`,
-      applied.loaded === want && !applied.loaded.startsWith(fs.realpathSync.native(path.join(__dirname, '..')) + path.sep), JSON.stringify({loaded: applied.loaded, want, error: applied.error}));
-    const outcomes = (applied.results || []).map((r) => r.outcome);
-    if (!check(`upgraded: ${from}'s automatic upgrade waits when it first sees ${published.version}, and installs it 73 hours later`,
-      JSON.stringify(outcomes) === '["waiting","installed"]' && versionOf(home) === published.version, JSON.stringify({results: applied.results, error: applied.error, installed: versionOf(home)}))) return false;
-    mark('upgraded: upgraded');
-    const added = await drive({what: 'install', pack: PACK2});
-    if (!check(`upgraded: ${PACK2} installs from the release (its pins), by the home's own code`, added.error == null && JSON.stringify(added.results) === '[0]' && added.loaded === fs.realpathSync.native(installed(home, 'lib/install.js')),
-      JSON.stringify(added).slice(0, 1500))) return false;
-    return checkHome('upgraded', home, env, built, packs, {autoOn: true});
+    return {registry: mirror, to: rc, trust: null, after,
+      stoodIn: `ch-local ${from} installed from npm, then upgraded by its own automatic upgrade to ${rc}; stood in: the dist-tag, by a local mirror of npm whose packuments differ from npm's in exactly two fields, ${SELF_NAME}'s dist-tags.latest (${rc}) and each tarball URL's origin (its path kept); tarballs and attestations are npm's bytes, and the trust is the home's own`};
+  };
+  // (pack 2 from npm, as a user adds it: install --pack, no CH_LOCAL_DEV)
+  const gateAddPack2 = (label) => async (home, env) => {
+    const r = launcherOf(home, env)(['install', '--pack', PACK2], {timeout: 300000, input: ''});
+    return check(`${label}: install --pack ${PACK2} adds it from npm, as a user runs it (no CH_LOCAL_DEV)`, r.status === 0, `exit ${r.status}: ${String(r.stdout + r.stderr).slice(-1500)}`);
+  };
+
+  // The gate: the release candidate from npm (its `next` tag), its own release pins; no build.
+  const gate = async () => {
+    say(`acceptance-pinned: ${GATE_SPLIT}`);
+    const home = homes.fresh;
+    const env = envOf(home, {dev: false});
+    if (!await npxInstall('fresh', home, env, rc)) return 1;
+    let doc;
+    try { doc = JSON.parse(fs.readFileSync(installed(home, 'lib/release-pins.json'), 'utf8')); } catch (e) { check(`fresh: ${rc}'s release pins can be read`, false, e.message); return 1; }
+    report.versions = Object.fromEntries(Object.entries(doc.pins || {}).map(([n, p]) => [n, p.version]));
+    const packs = {};
+    for (const name of [PACK1, PACK2]) if (doc.packs != null && doc.packs[name] != null) packs[name] = doc.packs[name].modules;
+    if (!check(`${rc}'s own release pins list both packs`, Object.keys(packs).length === 2, JSON.stringify(Object.keys(doc.packs || {})))) return 1;
+    if (!await gateAddPack2('fresh')(home, env)) return 1;
+    mark('fresh: installed');
+    const got = await gateSources({doc, args, work});
+    if (!check('the stand-ins\' fixtures: each scenario\'s clone at its pinned tag, the commit its provenance names, from the repository its pin names', got.problem == null, got.problem)) return 1;
+    report.sources = SCENARIO_FIXTURES.map(([repo]) => ({repo, tag: doc.pins[`@countinghouse/${repo}`].tag}));
+    await checkHome('fresh', home, env, doc.pins, packs, {src: got.src});
+    await upgradedHome({pins: doc.pins, packs, src: got.src, stand: gateStand, addPack2: gateAddPack2('upgraded')});
+    return report.checks.every((c) => c.ok) ? 0 : 1;
   };
 
   const run = async () => {
@@ -541,6 +745,10 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
     report.versions = Object.fromEntries(Object.entries(built.pins).map(([n, p]) => [n, p.version]));
     mark('built');
 
+    // the stand-ins' sources: the build's own trees
+    const src = {fixtures: path.join(work, 'src', 'ch-pack-ci-failure-triage', 'test', 'fixtures', 'mcp-results'),
+      LA: require(path.join(work, 'src', 'ch-pack-sentry-to-linear', 'testing', 'linear-answers.js')),
+      remoteOf: (home, m) => JSON.parse(fs.readFileSync(path.join(work, 'src', m, 'package.json'), 'utf8')).countinghouse.remotes[0]};
     // the fresh home: pack 1, then pack 2 added, both at the development pins
     const home = homes.fresh;
     const env = envOf(home, {dev: true});
@@ -553,15 +761,15 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
       const added = launcherOf(home, env)(['add-pack', PACK2, '--from', built.release, '--unreleased-pins', built.pinsFile]);
       if (check(`fresh: add-pack ${PACK2}`, added.status === 0, `exit ${added.status}: ${String(added.stdout + added.stderr).slice(-1500)}`)) {
         mark('fresh: installed');
-        await checkHome('fresh', home, env, built, packs);
+        await checkHome('fresh', home, env, built.pins, packs, {src});
       }
     }
-    await upgradedHome(built, packs);
+    await upgradedHome({pins: built.pins, packs, src, stand: checkStand(built), addPack2: checkAddPack2});
     return report.checks.every((c) => c.ok) ? 0 : 1;
   };
   let code = 1;
   try {
-    code = await run();
+    code = rc != null ? await gate() : await run();
   } catch (err) {
     check('the run completed', false, err.stack || err.message);
     code = 1;
@@ -576,4 +784,4 @@ if (require.main === module) {
   main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (err) => { process.stderr.write(`acceptance-pinned: ${err.message}\n`); process.exitCode = 1; });
 }
 
-module.exports = {main, pinnedSet, rewritePackument, packumentDiff, NPM_REGISTRY, SOURCES, SERVERS, SCRIPT_CHECK, PACK1, PACK2};
+module.exports = {main, pinnedSet, rewritePackument, packumentDiff, npmMirror, cloneProblem, gateSources, NPM_REGISTRY, SOURCES, SERVERS, SCRIPT_CHECK, GATE_SPLIT, AUTO_LIMIT, PACK1, PACK2};
