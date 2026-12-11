@@ -207,6 +207,20 @@ test('install --pack adds pack 2 beside pack 1 from a development folder: no que
   for (const m of new Set([...modulesOf(PACK1), ...modulesOf(PACK2)])) assert.ok(after.modules[m] != null, m);
 });
 
+test('install --pack takes pack 2 alone into a new home: its own modules, no other pack, and every module they call among them', async () => {
+  const r = bothPacks();
+  const home = tmp('ch-home-');
+  const io = fakeIo({env: {COUNTINGHOUSE_HOME: home, CH_LOCAL_DEV: '1'}, exec: npm()});
+  assert.strictEqual(await install({pack: PACK2, from: r.from, unreleasedPins: r.file}, io, r.allow), 0, io.err);
+  const after = record(home);
+  assert.deepStrictEqual(Object.keys(after.packs), [PACK2]);
+  assert.deepStrictEqual(Object.keys(after.modules).sort(), [...modulesOf(PACK2)].sort());
+  // (each placed module's calls, as its own manifest describes them, land on a placed module)
+  for (const m of Object.keys(after.modules)) {
+    for (const c of r.modules[m].calls) assert.ok(after.modules[c] != null, `${m} calls ${c}, which pack 2 alone did not place`);
+  }
+});
+
 test('install --pack adds pack 2 beside pack 1 from npm: pack 1 stays at the same release\'s pins', async () => {
   const b = bothPacks();
   const SELF = '@countinghouse/ch-local';
