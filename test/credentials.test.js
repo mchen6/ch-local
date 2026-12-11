@@ -1266,6 +1266,33 @@ test('a module with a key stored whose remote now names no tools, or is refused:
   }
 });
 
+// the stored credentials unread: no key is asked for, but a part a start refuses whatever the key is still said
+test('the stored credentials unread: install\'s end still says a part whose declaration is refused, or cannot be read, is not loaded', POSIX, async () => {
+  if (typeof process.getuid === 'function' && process.getuid() === 0) return;   // root reads anything
+  const {askMissing} = require('../lib/credentials-command');
+  const {storeModule, FIXTURE_HELD} = require('./store-helpers');
+  const NO_TOOLS = '@countinghouse/ch-access-other';
+  const TWO = '@countinghouse/ch-access-third';
+  const h = home({extra: {[NO_TOOLS]: 'https://other.example.invalid/mcp/', [TWO]: 'https://third.example.invalid/mcp/'}});
+  const {tools, ...noTools} = remote('https://other.example.invalid/mcp/');
+  storeModule(h, NO_TOOLS, '1.0.0', {countinghouse: {role: 'part', remotes: [noTools]}});
+  storeModule(h, TWO, '1.0.0', {countinghouse: {role: 'part', remotes: [remote('https://third.example.invalid/a/'), {...remote('https://third.example.invalid/b/'), credential: 'OTHER_TOKEN'}]}});
+  store.bind(h, NO_TOOLS, VAR, {origin: 'https://other.example.invalid', source: 'stored', value: made()}, {held: FIXTURE_HELD});
+  const file = path.join(h, 'credentials', 'credentials.json');
+  fs.chmodSync(file, 0o000);
+  try {
+    const f = io(h, {terminal: false});
+    await askMissing(f, [ACCESS, NO_TOOLS, TWO]);
+    const said = f.out + f.err;
+    assert.strictEqual(said.split('the stored credentials are not used (').length - 1, 1, said);
+    assert.strictEqual(said.split('ch-access-other names no tools on its remote: it is not loaded').length - 1, 1, said);
+    assert.strictEqual(said.split('ch-access-third is not loaded: it declares more than one credential').length - 1, 1, said);
+    assert.doesNotMatch(said, /credentials add|ch-access-github /);
+  } finally {
+    fs.chmodSync(file, 0o600);
+  }
+});
+
 // a declaration ch-local cannot read: not loaded, said at install's end and by list in ch-local's own words (every
 // such problem is one of its own texts), with a key stored or none
 test('a module whose declaration cannot be read: install\'s end and list say it is not loaded, and why', async () => {
