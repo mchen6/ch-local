@@ -23,9 +23,9 @@
 //   lib/auto-apply.js, loaded from the home and the path checked) to this
 //   checkout published as the next minor; the registry and the signing trust
 //   are stood in (test/fake-registry.js, a test root: the output says so),
-//   each package keeping the identity the release pins name; automatic
-//   upgrades turned off again, and pack 2 installed at the release's pins by
-//   the home's own code (scripts/acceptance-home-driver.js).
+//   each package keeping the identity the release pins name; pack 2
+//   installed at the release's pins by the home's own code
+//   (scripts/acceptance-home-driver.js); automatic upgrades left on.
 // The checks, on each:
 //   1. both packs installed, as above;
 //   2. stores a generated token for each server (GitHub, Sentry, Linear),
@@ -274,7 +274,7 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
 
   // Steps 2-6 on a home that has both packs: tokens, pack 2's settings, the
   // record against the pins, the server and each pack's scenario, and after.
-  const checkHome = async (name, home, env, built, packs) => {
+  const checkHome = async (name, home, env, built, packs, {autoOn = false} = {}) => {
     const c = (what, ok, detail) => check(`${name}: ${what}`, ok, detail);
     const launcher = path.join(home, 'bin', 'ch-local.js');
     const launch = launcherOf(home, env);
@@ -318,6 +318,8 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
     if (traced.traced) c('on Linux the server runs under strace', true);
     if (traced.waived === true) { report.skipped = [...(report.skipped || []), `${name}: ${acc.TRACE_SKIPPED}`]; say(`SKIP ${name}: ${acc.TRACE_SKIPPED}`); }
     stderr = '';
+    const historyFile = path.join(home, 'history.jsonl');
+    const historyBefore = fs.existsSync(historyFile) ? fs.readFileSync(historyFile, 'utf8').split('\n').filter(Boolean).length : 0;
     child = spawn(traced.command, traced.args, {cwd: repo, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32',
       env: env({CH_LOCAL_DEV: '1', CH_LOCAL_REMOTE_MAP: map, COUNTINGHOUSE_ACCEPTANCE: '1'})});
     child.stderr.setEncoding('utf8');
@@ -387,6 +389,21 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
       c('no connection of the server left the machine (strace, every process)', seen.away.length === 0, seen.away.join(', '));
     }
     await closeStandIns();
+    if (autoOn) {
+      // A home with automatic upgrades on, started as this run must start it
+      // (the stand-in map): start's own check is held by the development
+      // override the map is (lib/upgrade.js devOverride), so it reaches no
+      // registry, and the trace above allows no destination for it. Said, from
+      // the home's own history, whichever way it went.
+      const settings = require('../lib/settings').readSettings(require('../lib/home').layout(env(), os.homedir));
+      const during = fs.existsSync(historyFile) ? fs.readFileSync(historyFile, 'utf8').split('\n').filter(Boolean).slice(historyBefore).map((l) => JSON.parse(l)) : [];
+      const checks = during.filter((e) => e.by === 'auto-upgrade' && e.change === 'upgrade check');
+      const held = checks.length > 0 && checks.every((e) => /development override is set \((CH_LOCAL_DEV|CH_LOCAL_REMOTE_MAP)\)/.test(String(e.notice)));
+      const said = checks.length === 0 ? 'start\'s automatic check was not due, so it made none' : held ? `start's automatic check was held by the stand-in map's development override: ${checks[0].notice}` : JSON.stringify(checks);
+      report.homes[name] = {...(report.homes[name] || {}), startAutoCheck: said};
+      say(`${name}: start ran with automatic upgrades on; ${said}`);
+      c('start ran with automatic upgrades on, and its own check reached no registry', require('../lib/settings').valueOf(settings, 'autoUpgrade') === true && (checks.length === 0 || held), said);
+    }
     for (const [s, t] of Object.entries(tokens)) {
       const leaks = acc.filesContaining(home, t);
       c(`the ${s} token is in no file under the home but the credential store`, leaks.length === 1 && leaks[0] === path.join('credentials', 'credentials.json'), leaks.join(', '));
@@ -412,9 +429,8 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
   // The upgraded home: ch-local <from> from npm, as a user installs it, turned
   // to automatic upgrades at a terminal, then upgraded by its own auto-apply
   // (loaded from the home, never this checkout) to this checkout published as
-  // the next minor on the stand-in registry; automatic upgrades turned off
-  // again (so start makes no registry check of its own: the trace checks every
-  // connection), pack 2 installed at the release's pins, then checkHome.
+  // the next minor on the stand-in registry; pack 2 installed at the
+  // release's pins, then checkHome, automatic upgrades still on.
   const upgradedHome = async (built, packs) => {
     const home = homes.upgraded;
     const env = envOf(home, {dev: false});
@@ -458,12 +474,10 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
     if (!check(`upgraded: ${from}'s automatic upgrade waits when it first sees ${published.version}, and installs it 73 hours later`,
       JSON.stringify(outcomes) === '["waiting","installed"]' && versionOf(home) === published.version, JSON.stringify({results: applied.results, error: applied.error, installed: versionOf(home)}))) return false;
     mark('upgraded: upgraded');
-    const off = launch(['upgrade', '--auto', 'off'], {input: ''});
-    if (!check('upgraded: automatic upgrades turned off again, so start makes no registry check of its own', off.status === 0, `exit ${off.status}: ${String(off.stdout + off.stderr).slice(-500)}`)) return false;
     const added = await drive({what: 'install', pack: PACK2});
     if (!check(`upgraded: ${PACK2} installs from the release (its pins), by the home's own code`, added.error == null && JSON.stringify(added.results) === '[0]' && added.loaded === fs.realpathSync.native(installed(home, 'lib/install.js')),
       JSON.stringify(added).slice(0, 1500))) return false;
-    return checkHome('upgraded', home, env, built, packs);
+    return checkHome('upgraded', home, env, built, packs, {autoOn: true});
   };
 
   const run = async () => {
