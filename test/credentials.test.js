@@ -1324,6 +1324,54 @@ test('a module with a key stored whose files or copy are missing: list says it i
   assert.match(row[0], /^my-keyed  MY_TOKEN  https:\/\/other\.example\.invalid  stored  \(not loaded: its copy is missing: run `[^`]+ add-module [^`]+` again\)$/, row[0]);
 });
 
+// an own module whose copy changed since it was added, with a key stored: list says it is not loaded, in a start's
+// words, never that its version sends the key
+test('an own module whose copy changed, with a key stored: list says it is not loaded, and to add it again', async () => {
+  const {FIXTURE_HELD} = require('./store-helpers');
+  const {layout} = require('../lib/home');
+  const ownTree = require('../lib/own-tree');
+  const AT = 'https://mine.example.invalid';
+  const h = home();
+  const where = layout({COUNTINGHOUSE_HOME: h});
+  const src = fs.realpathSync.native(tmp('ch-cred-src-'));
+  fs.writeFileSync(path.join(src, 'package.json'), JSON.stringify({name: 'my-keyed', version: '1.0.0', countinghouse: {role: 'scenario', remotes: [{name: 'mine', url: `${AT}/mcp/`, credential: 'MY_TOKEN', tools: ['run']}]}}));
+  fs.writeFileSync(path.join(src, 'api.json'), JSON.stringify({device: {friendlyName: 'my-keyed', serviceList: {}}}));
+  const c = ownTree.checkFolder(src, where.home);
+  assert.ok(!c.problems, `the source folder is accepted: ${JSON.stringify(c.problems)}`);
+  const tree = ownTree.treeHash(c.real, c.entries);
+  ownTree.placeCopy(where, 'my-keyed', c.real, c.entries, tree);
+  require('../lib/own-record').writeOwnRecord(where, {v: 1, modules: {'my-keyed': {tree, version: '1.0.0', friendlyName: 'my-keyed', addedAt: new Date(0).toISOString(), from: c.real, calls: []}}});
+  const listed = async() => {
+    const l = io(h);
+    assert.strictEqual(await credentials({action: 'list'}, l), 0);
+    return l.out;
+  };
+  // (with no key stored: the add command while the copy is as added)
+  assert.match(await listed(), /^my-keyed  MY_TOKEN  https:\/\/mine\.example\.invalid  none stored  \(`[^`]+ credentials add my-keyed`\)$/m);
+  store.bind(h, 'my-keyed', 'MY_TOKEN', {origin: AT, source: 'stored', value: made()}, {held: FIXTURE_HELD});
+  const rowOf = async() => {
+    const l = io(h);
+    assert.strictEqual(await credentials({action: 'list'}, l), 0);
+    const row = l.out.split('\n').filter((x) => x.startsWith('my-keyed '));
+    assert.strictEqual(row.length, 1, l.out);
+    return row[0];
+  };
+  assert.match(await rowOf(), /^my-keyed  MY_TOKEN  https:\/\/mine\.example\.invalid  stored  \(its installed version sends it here\)$/);
+  // (read-only as placed: a change takes a chmod first)
+  const file = path.join(ownTree.copyDir(where, 'my-keyed', tree), 'api.json');
+  fs.chmodSync(file, 0o644);
+  fs.appendFileSync(file, ' ');
+  const row = await rowOf();
+  assert.ok(row.startsWith('my-keyed  MY_TOKEN  https://mine.example.invalid  stored  (not loaded: its files changed since you added it: run `'), row);
+  assert.ok(row.endsWith(` add-module ${require('../lib/command-line').folderArg(c.real)}\` again)`), row);
+  // with no key stored: not loaded, never the add command
+  store.unbind(h, 'my-keyed', {held: FIXTURE_HELD});
+  const out = await listed();
+  const line = out.split('\n').filter((x) => x.startsWith('my-keyed '));
+  assert.strictEqual(line.length, 1, out);
+  assert.ok(line[0].startsWith('my-keyed is not loaded: its files changed since you added it: run `') && line[0].endsWith(` add-module ${require('../lib/command-line').folderArg(c.real)}\` again`), line[0]);
+});
+
 // a declaration ch-local cannot read: not loaded, said at install's end and by list in ch-local's own words (every
 // such problem is one of its own texts), with a key stored or none
 test('a module whose declaration cannot be read: install\'s end and list say it is not loaded, and why', async () => {
