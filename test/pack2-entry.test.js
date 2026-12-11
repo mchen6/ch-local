@@ -13,6 +13,8 @@ const path = require('node:path');
 const {install, tarballName} = require('../lib/install');
 const {addPack, removePack} = require('../lib/packs-command');
 const {credentials} = require('../lib/credentials-command');
+const {isCredentialLine} = require('../lib/credentials-command');
+const store = require('../lib/credential-store');
 const {ALLOWLIST, ALLOWED_ORIGINS} = require('../lib/allowlist');
 const {describeModule} = require('../lib/describe-module');
 const {fakeIo, tmp} = require('./fake-io');
@@ -152,5 +154,38 @@ test('with pack 2 installed, credentials list names its Sentry and Linear keys, 
     assert.ok(line != null, `${m} is listed:\n${io.out}`);
     assert.match(line, new RegExp(variable));
     assert.match(line, new RegExp(`https://${m}\\.invalid`));
+  }
+});
+
+test('pack 2 added without a terminal says, for its Sentry and Linear parts each, the command that adds its key', async () => {
+  const r = bothPacks();
+  const {home, env} = await homeWithPack1(r);
+  const io = fakeIo({env, exec: npm()});
+  assert.strictEqual(await addPack({pack: PACK2, from: r.from, unreleasedPins: r.file}, io, r.allow), 0, io.err);
+  const lines = io.err.split('\n').filter(isCredentialLine);
+  for (const m of ['ch-access-sentry', 'ch-access-linear']) assert.ok(lines.some((l) => l.startsWith(`${m} needs a credential`) && l.includes(`credentials add ${m}`)), `${m}:\n${io.err}`);
+  assert.strictEqual(lines.length, 2, io.err);
+});
+
+test('pack 2 added at a terminal asks for the Sentry key, then the Linear key, each bound to its own origin; no gh login is offered', async () => {
+  const r = bothPacks();
+  const {home, env} = await homeWithPack1(r);
+  const typed = ['fake-sentry-key-for-a-test', 'fake-linear-key-for-a-test'];
+  const io = Object.assign(fakeIo({env, exec: npm()}), {terminal: true});
+  io.prompts = [];
+  io.readHidden = async (prompt) => { io.prompts.push(prompt); return typed.shift(); };
+  assert.strictEqual(await addPack({pack: PACK2, from: r.from, unreleasedPins: r.file}, io, r.allow), 0, io.err);
+  assert.strictEqual(io.prompts.length, 2, io.err);
+  // (the gh login is offered by a question, and only for GitHub's origin: none is asked here)
+  assert.deepStrictEqual(io.asked, [], 'no gh login offered');
+  const read = store.readStore(home).modules;
+  for (const [m, variable, value] of [['@countinghouse/ch-access-sentry', 'SENTRY_TOKEN', 'fake-sentry-key-for-a-test'], ['@countinghouse/ch-access-linear', 'LINEAR_TOKEN', 'fake-linear-key-for-a-test']]) {
+    const b = read.get(m) != null ? read.get(m).get(variable) : null;
+    assert.ok(b != null, `${m} has its key`);
+    assert.strictEqual(b.origin, `https://${short(m)}.invalid`);
+    assert.ok(!(io.out + io.err).includes(value), 'the key is never shown');
+    // (where the key goes is said before it is stored)
+    const said = io.err.indexOf(`${variable}, sent to https://${short(m)}.invalid`);
+    assert.ok(said >= 0 && said < io.err.indexOf(`stored for ${short(m)}: ${variable}`), io.err);
   }
 });
