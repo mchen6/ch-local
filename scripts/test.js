@@ -32,6 +32,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {spawn} = require('node:child_process');
+const {warmThen} = require('./warm-powershell');
 
 const root = path.resolve(__dirname, '..');
 // the temporary directory the files are handed (theirs is the runner's)
@@ -198,4 +199,5 @@ async function main() {
   process.exitCode = code;
 }
 
-main();
+// (on Windows, PowerShell warmed first: scripts/warm-powershell.js)
+warmThen(main);
