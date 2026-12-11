@@ -1240,3 +1240,28 @@ test('a module whose remote names no tools: install\'s end and list say why, nev
   assert.strictEqual(await credentials({action: 'list'}, l), 0);
   assert.match(l.out, /^ch-access-github {2}COUNTINGHOUSE_GITHUB_TOKEN {2}https:\/\/api\.githubcopilot\.com {2}none stored {2}\(names no tools on its remote: it is not loaded\)$/m);
 });
+
+// a key stored before the module's remote came to be refused keeps none of it loading (a start refuses the declaration
+// before it looks for a key): install's end says so, as it does with no key
+test('a module with a key stored whose remote now names no tools, or is refused: install\'s end says it is not loaded', async () => {
+  const {askMissing} = require('../lib/credentials-command');
+  const {storeModule, FIXTURE_HELD} = require('./store-helpers');
+  const OTHER = '@countinghouse/ch-access-other';
+  const AT = 'https://other.example.invalid';
+  for (const [tools, said] of [[undefined, 'names no tools on its remote: it is not loaded'], [['not a tool name'], 'has a remote declaration this countinghouse refuses: it is not loaded']]) {
+    const h = home({extra: {[OTHER]: `${AT}/mcp/`}});
+    store.bind(h, OTHER, VAR, {origin: AT, source: 'stored', value: made()}, {held: FIXTURE_HELD});
+    // (the same version's remote, now without its tools or with one the runtime refuses)
+    const r = {...remote(`${AT}/mcp/`), tools};
+    if (tools === undefined) delete r.tools;
+    storeModule(h, OTHER, '1.0.0', {countinghouse: {role: 'part', remotes: [r]}});
+    const f = io(h, {terminal: false});
+    await askMissing(f, [OTHER]);
+    assert.strictEqual((f.out + f.err).split(`ch-access-other ${said}`).length - 1, 1, f.out + f.err);
+    assert.doesNotMatch(f.out + f.err, /credentials add|not a tool name/);
+    // (list: the reason where "its installed version sends it here" was)
+    const l = io(h);
+    assert.strictEqual(await credentials({action: 'list'}, l), 0);
+    assert.ok(l.out.split('\n').includes(`ch-access-other  ${VAR}  ${AT}  stored  (${said})`), l.out);
+  }
+});
