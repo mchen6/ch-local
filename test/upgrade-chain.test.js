@@ -126,7 +126,7 @@ for (const {what, publish, then, code} of [
 }
 
 // release 1.0.0's own commit: its code builds the home and runs the upgrade (CONTRIBUTING.md's release commit)
-const V1 = '9d4d11230970c97cdb9bd5491a51a9d8f9540a9f';
+const V1 = '595e99dad41bbc9b8e62523fed34db4b48cc92ff';
 test('the 1.0 path: a home built and upgraded by ch-local 1.0.0\'s own code, to this tree, starts', {timeout: 2400000, skip}, async () => {
   await c.world(async (w) => {
     const {home, env, at} = await installedHome(w, {tree: (dir, version) => h.treeAt(V1, dir, version), version: '1.0.0'});
