@@ -245,4 +245,4 @@ function runtimeAt(runtimeTgz, version, work) {
   return out;
 }
 
-module.exports = {SELF, chainIo, publishRelease, installFromRegistry, upgradeFromHome, autoApplyFromHome, autoCheckFromHome, sharedSession, shim, fromNpmOf, tmpWork, world, identityFor, addCredential, runtimeAt};
+module.exports = {SELF, chainIo, publishRelease, installFromRegistry, upgradeFromHome, autoApplyFromHome, autoCheckFromHome, sharedSession, shim, fromNpmOf, tmpWork, world, homeCode, identityFor, addCredential, runtimeAt};

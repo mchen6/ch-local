@@ -1,0 +1,37 @@
+{
+  "v": 2,
+  "runtime": {
+    "versions": {
+      "@countinghouse/ch-local": "1.0.0",
+      "countinghouse": "8.0.0"
+    }
+  },
+  "release": {
+    "version": "1.0.0",
+    "security": null
+  },
+  "unreleased": false,
+  "packs": {
+    "smoke": {
+      "from": {
+        "release": "1.0.0"
+      },
+      "modules": {
+        "@countinghouse/ch-pack-smoke": "0.0.1",
+        "@countinghouse/ch-step-smoke": "0.0.1"
+      }
+    }
+  },
+  "withdrawn": [],
+  "modules": {
+    "@countinghouse/ch-pack-smoke": {
+      "version": "0.0.1",
+      "role": "scenario"
+    },
+    "@countinghouse/ch-step-smoke": {
+      "version": "0.0.1",
+      "role": "part"
+    }
+  },
+  "at": "2026-12-11T17:53:35.575Z"
+}

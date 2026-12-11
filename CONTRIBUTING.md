@@ -25,15 +25,22 @@ Two tests pin this:
 
 Before a release is published:
 
-1. Capture its home: `CH_SMOKE_RUNTIME_TGZ=<countinghouse tarball> node
-   scripts/capture-home.js --from <the release commit> --label <version>`,
-   and commit `test/fixtures/homes/<version>/`, so the release's formats
-   are read by every later tree. The home is the unreleased shape (a
-   checkout install of the release commit: the record says unreleased, the
-   packs' `from` is an unreleased hash, the launcher is
-   `0.1.0-from.<commit>`), not the home an npm install of the release makes,
-   and its `from.json` says so. A released-shape home is started and
-   upgraded by `test/upgrade-chain.test.js`.
+1. Capture its home: `CH_SMOKE_RUNTIME_TGZ=<countinghouse tarball>
+   CH_CHAIN_NPM_CACHE=<npm cache> node scripts/capture-home.js --from <the
+   release commit> --label <version> --released`, and commit
+   `test/fixtures/homes/<version>/`, so the release's formats are read by
+   every later tree. The home has the released shape, the one the release's
+   users have: the release is published to a test registry and installed
+   from it as npx installs it, so the record names the release, the packs'
+   `from` is the release and the launcher is its version. The release is a
+   repack of its commit under the test root, not the registry's own
+   tarball, and the home holds the smoke pack; its `from.json` says so. npm
+   runs offline on the cache a `CH_CHAIN_PRIME=1` run of
+   `test/upgrade-chain.test.js` primed. Without `--released`, the capture
+   is the unreleased shape (a checkout install of the commit: the record
+   says unreleased, the packs' `from` is an unreleased hash, the launcher is
+   `0.1.0-from.<commit>`), for a commit that is not a release
+   (`--label main-<sha>`).
 2. Add the release commit to `FROM` in `test/upgrade-path.test.js`, so every
    later tree is upgraded from it. From release 1 on, a release has own
    modules, so its entry also adds one with its own `add-module` and checks
@@ -41,5 +48,6 @@ Before a release is published:
    tree under another version) runs that step.
 
 `scripts/capture-home.js` refuses to capture a file that holds a path of the
-machine it ran on (the temporary home, the user's home, the node binary):
+machine it ran on (the capture's temporary work folder, which holds its
+home, the user's home, the node binary) or the test registry's address:
 fixtures are public.

@@ -1,7 +1,7 @@
 {
   "commit": "e8cb5d1ebd5454de03eab9edd1b533c8a35020e5",
   "release": "1.0.1",
-  "installedAs": "0.1.0-from.e8cb5d1e",
-  "shape": "unreleased",
-  "about": "unreleased shape (a checkout install of the release commit): the record says unreleased, the packs' from is an unreleased hash, the launcher is 0.1.0-from.<commit>; not the home an npm install of the release makes"
+  "installedAs": "1.0.1",
+  "shape": "released",
+  "about": "released shape (the release published to a test registry and installed from it, as npx installs it): the record names the release, the packs' from is the release, the launcher is the release's version; the release is a repack of its commit under the test root, not the real registry's tarball"
 }
