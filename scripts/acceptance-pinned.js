@@ -114,6 +114,56 @@ function pinnedSet({record, pins, packs}) {
   return {problems: [...new Set(problems)], shared};
 }
 
+// The gate's mirror of npm (the upgraded home's registry: the one difference
+// it needs is ch-local's latest, the RC, which npm moves only after the gate).
+// What it serves is npm's packument with exactly two named differences:
+// dist-tags.latest (ch-local's only), and each version's dist.tarball with its
+// origin, exactly https://registry.npmjs.org/, made the mirror's, the path kept
+// (ch-local takes a tarball only from the registry it asked: lib/npm-fetch.js).
+// The attestations' URL is left: ch-local builds that path itself.
+const NPM_REGISTRY = 'https://registry.npmjs.org/';
+const tarballsOf = (doc) => Object.entries(doc != null && doc.versions != null ? doc.versions : {})
+  .filter(([, v]) => v != null && v.dist != null && v.dist.tarball !== undefined);
+// -> the packument served; throws when a tarball URL's origin isn't exactly npm's (a surprise stops the gate)
+function rewritePackument(doc, {latest, mirror}) {
+  const out = JSON.parse(JSON.stringify(doc));
+  if (latest != null) out['dist-tags'] = {...out['dist-tags'], latest};
+  for (const [version, v] of tarballsOf(out)) {
+    if (typeof v.dist.tarball !== 'string' || !v.dist.tarball.startsWith(NPM_REGISTRY)) throw new Error(`${doc.name}@${version}'s tarball URL is not on ${NPM_REGISTRY} exactly`);
+    v.dist.tarball = mirror + v.dist.tarball.slice(NPM_REGISTRY.length);
+  }
+  return out;
+}
+// every path at which a and b differ (JSON values)
+function differences(a, b, at = '') {
+  if (a === b) return [];
+  if (a == null || b == null || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return [at || '(the whole)'];
+  const keys = [...new Set([...Object.keys(a), ...Object.keys(b)])];
+  return keys.flatMap((k) => (Object.prototype.hasOwnProperty.call(a, k) && Object.prototype.hasOwnProperty.call(b, k) ? differences(a[k], b[k], `${at}/${k}`) : [`${at}/${k}`]));
+}
+// What the mirror served against a fresh fetch of npm's: [] when the two named
+// differences are the only ones (latest: the RC for ch-local, null for any other).
+function packumentDiff({fresh, served, latest, mirror}) {
+  const problems = [];
+  const copy = JSON.parse(JSON.stringify(served));
+  if (latest != null) {
+    if (copy['dist-tags'] == null || copy['dist-tags'].latest !== latest) problems.push(`dist-tags.latest is not ${latest}`);
+    else copy['dist-tags'].latest = fresh['dist-tags'] != null ? fresh['dist-tags'].latest : undefined;
+  }
+  const original = new Map(tarballsOf(fresh).map(([version, v]) => [version, v.dist.tarball]));
+  for (const [version, url] of original) {
+    if (typeof url !== 'string' || !url.startsWith(NPM_REGISTRY)) problems.push(`npm's ${version} tarball URL is not on ${NPM_REGISTRY} exactly`);
+  }
+  for (const [version, v] of tarballsOf(copy)) {
+    const was = original.get(version);
+    if (typeof was !== 'string' || !was.startsWith(NPM_REGISTRY)) continue;
+    if (v.dist.tarball !== mirror + was.slice(NPM_REGISTRY.length)) problems.push(`${version}'s tarball URL is not npm's with only its origin made the mirror's`);
+    else v.dist.tarball = was;
+  }
+  for (const at of differences(fresh, copy)) problems.push(`differs from npm's at ${at}`);
+  return [...new Set(problems)];
+}
+
 // The installed ch-local's own code, from the home: never this checkout's.
 const installed = (home, file) => path.join(home, 'app', 'node_modules', '@countinghouse', 'ch-local', file);
 
@@ -526,4 +576,4 @@ if (require.main === module) {
   main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (err) => { process.stderr.write(`acceptance-pinned: ${err.message}\n`); process.exitCode = 1; });
 }
 
-module.exports = {main, pinnedSet, SOURCES, SERVERS, SCRIPT_CHECK, PACK1, PACK2};
+module.exports = {main, pinnedSet, rewritePackument, packumentDiff, NPM_REGISTRY, SOURCES, SERVERS, SCRIPT_CHECK, PACK1, PACK2};

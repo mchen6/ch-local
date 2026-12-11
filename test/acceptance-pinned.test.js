@@ -59,3 +59,51 @@ test('pinnedSet: a module with no pin is a problem, never a pass', () => {
 test('the script check says what it is, never the gate', () => {
   assert.match(pinned.SCRIPT_CHECK, /^script check, not the gate: /);
 });
+
+// the gate's mirror: npm's packument with exactly two named differences
+const NPM = 'https://registry.npmjs.org/';
+const MIRROR = 'http://127.0.0.1:4873/';
+function packument() {
+  const v = (n) => ({name: '@x/self', version: n, dist: {integrity: `sha512-${n}`, tarball: `${NPM}@x/self/-/self-${n}.tgz`,
+    attestations: {url: `${NPM}-/npm/v1/attestations/@x/self@${n}`, provenance: {predicateType: 'https://slsa.dev/provenance/v1'}}}});
+  return {name: '@x/self', 'dist-tags': {latest: '1.0.1', next: '1.1.0'}, versions: {'1.0.1': v('1.0.1'), '1.1.0': v('1.1.0')}, time: {'1.0.1': '2026-12-11T00:00:00.000Z'}};
+}
+
+test('the mirror changes only latest and each tarball URL\'s origin, the path kept', () => {
+  const served = pinned.rewritePackument(packument(), {latest: '1.1.0', mirror: MIRROR});
+  assert.strictEqual(served['dist-tags'].latest, '1.1.0');
+  assert.strictEqual(served['dist-tags'].next, '1.1.0');
+  assert.strictEqual(served.versions['1.0.1'].dist.tarball, `${MIRROR}@x/self/-/self-1.0.1.tgz`);
+  assert.strictEqual(served.versions['1.1.0'].dist.attestations.url, `${NPM}-/npm/v1/attestations/@x/self@1.1.0`, 'the attestations URL is left as npm has it');
+  assert.deepStrictEqual(pinned.packumentDiff({fresh: packument(), served, latest: '1.1.0', mirror: MIRROR}), []);
+  // a package other than ch-local: its tags untouched
+  const other = pinned.rewritePackument(packument(), {latest: null, mirror: MIRROR});
+  assert.strictEqual(other['dist-tags'].latest, '1.0.1');
+  assert.deepStrictEqual(pinned.packumentDiff({fresh: packument(), served: other, latest: null, mirror: MIRROR}), []);
+});
+
+test('the mirror\'s diff names any other difference', () => {
+  const served = () => pinned.rewritePackument(packument(), {latest: '1.1.0', mirror: MIRROR});
+  const changed = (edit) => { const s = served(); edit(s); return pinned.packumentDiff({fresh: packument(), served: s, latest: '1.1.0', mirror: MIRROR}); };
+  assert.ok(changed((s) => { s.versions['1.1.0'].dist.integrity = 'sha512-other'; }).length > 0, 'an integrity');
+  assert.ok(changed((s) => { s.versions['1.1.0'].dist.attestations.url = `${MIRROR}-/npm/v1/attestations/@x/self@1.1.0`; }).length > 0, 'the attestations URL');
+  assert.ok(changed((s) => { s.versions['1.2.0'] = s.versions['1.1.0']; }).length > 0, 'a version added');
+  assert.ok(changed((s) => { delete s.time; }).length > 0, 'a field dropped');
+  assert.ok(changed((s) => { s['dist-tags'].next = '1.0.1'; }).length > 0, 'another tag');
+  assert.ok(changed((s) => { s['dist-tags'].latest = '1.0.1'; }).length > 0, 'latest not the RC');
+  assert.ok(changed((s) => { s.versions['1.1.0'].dist.tarball = `${MIRROR}@x/self/-/self-1.1.1.tgz`; }).length > 0, 'a tarball path');
+  assert.ok(changed((s) => { s.versions['1.1.0'].dist.tarball = `${NPM}@x/self/-/self-1.1.0.tgz`; }).length > 0, 'a tarball left on npm');
+  // latest asked for a package that is not ch-local: not changed
+  const s = served();
+  assert.ok(pinned.packumentDiff({fresh: packument(), served: s, latest: null, mirror: MIRROR}).length > 0, 'latest moved on a package that should keep it');
+});
+
+test('a tarball URL whose origin is not exactly npm\'s stops the gate', () => {
+  for (const origin of ['http://registry.npmjs.org/', 'https://registry.npmjs.org.invalid/', 'https://registry.npmjs.com/', 'https://registry.yarnpkg.com/']) {
+    const doc = packument();
+    doc.versions['1.1.0'].dist.tarball = `${origin}@x/self/-/self-1.1.0.tgz`;
+    assert.throws(() => pinned.rewritePackument(doc, {latest: '1.1.0', mirror: MIRROR}), /not .*registry\.npmjs\.org/, origin);
+    const served = pinned.rewritePackument(packument(), {latest: '1.1.0', mirror: MIRROR});
+    assert.ok(pinned.packumentDiff({fresh: doc, served, latest: '1.1.0', mirror: MIRROR}).length > 0, origin);
+  }
+});
