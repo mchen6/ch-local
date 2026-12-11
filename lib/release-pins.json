@@ -3998,6 +3998,7 @@
         "@countinghouse/ch-pack-sentry-to-linear",
         "@countinghouse/ch-access-sentry",
         "@countinghouse/ch-access-linear",
+        "@countinghouse/ch-access-github",
         "@countinghouse/ch-step-issue-report",
         "@countinghouse/ch-step-log-clean",
         "@countinghouse/ch-step-redact"
@@ -4066,6 +4067,7 @@
       "role": "scenario",
       "credentials": [],
       "calls": [
+        "@countinghouse/ch-access-github",
         "@countinghouse/ch-access-linear",
         "@countinghouse/ch-access-sentry",
         "@countinghouse/ch-step-issue-report",
