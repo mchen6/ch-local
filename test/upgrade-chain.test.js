@@ -18,12 +18,15 @@ const h = require('./upgrade-helpers');
 const c = require('./upgrade-chain-helpers');
 const {fakeRegistry} = require('./fake-registry');
 const {testRoot} = require('./sigstore-fixture');
+const {warmPowershell} = require('../scripts/warm-powershell');
 
 const RUNTIME = process.env.CH_SMOKE_RUNTIME_TGZ;
 const CACHE = process.env.CH_CHAIN_NPM_CACHE;
 const PRIME = process.env.CH_CHAIN_PRIME === '1';
 const skip = RUNTIME == null ? 'CH_SMOKE_RUNTIME_TGZ is not set (a countinghouse tarball, as for the smoke test)'
   : CACHE == null ? 'CH_CHAIN_NPM_CACHE is not set (an npm cache primed by a CH_CHAIN_PRIME=1 run)' : false;
+// on Windows, PowerShell warmed before the first row (CI runs this file with node --test, not the runner)
+test.before(() => warmPowershell());
 const H = 3600e3;
 const TOOLS = ['countinghouse_load_module', 'countinghouse_overview', 'countinghouse_settings', 'countinghouse_usage_report', 'countinghouse_validate_module', 'countinghouse_validate_plan', 'smoke_echo'];
 
