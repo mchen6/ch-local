@@ -1333,10 +1333,11 @@ test('an own module whose copy changed, with a key stored: list says it is not l
   const AT = 'https://mine.example.invalid';
   const h = home();
   const where = layout({COUNTINGHOUSE_HOME: h});
-  const src = tmp('ch-cred-src-');
+  const src = fs.realpathSync.native(tmp('ch-cred-src-'));
   fs.writeFileSync(path.join(src, 'package.json'), JSON.stringify({name: 'my-keyed', version: '1.0.0', countinghouse: {role: 'scenario', remotes: [{name: 'mine', url: `${AT}/mcp/`, credential: 'MY_TOKEN', tools: ['run']}]}}));
   fs.writeFileSync(path.join(src, 'api.json'), JSON.stringify({device: {friendlyName: 'my-keyed', serviceList: {}}}));
   const c = ownTree.checkFolder(src, where.home);
+  assert.ok(!c.problems, `the source folder is accepted: ${JSON.stringify(c.problems)}`);
   const tree = ownTree.treeHash(c.real, c.entries);
   ownTree.placeCopy(where, 'my-keyed', c.real, c.entries, tree);
   require('../lib/own-record').writeOwnRecord(where, {v: 1, modules: {'my-keyed': {tree, version: '1.0.0', friendlyName: 'my-keyed', addedAt: new Date(0).toISOString(), from: c.real, calls: []}}});
