@@ -2,7 +2,7 @@
 // The test runner's PowerShell warm-up (Windows only). A fresh CI runner's
 // first PowerShell run is much slower than the next, and with several test
 // files starting at once a file's first access-list read could
-// pass the product's own 10 s bound (lib/win-acl.js) and be refused. One run
+// outlast the product's own bound (lib/win-acl.js) and be refused. One run
 // here, before any file starts, takes that cost on its own, under a bound of
 // its own. Only the TEST runner is warmed: the product's bound and its
 // refusal of a read that times out are unchanged. A warm-up that fails is
