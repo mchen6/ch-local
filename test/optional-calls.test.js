@@ -126,7 +126,10 @@ test('the optional part bound to the gh login: no ask and no install line, it be
   };
   for (const [gh, state] of [[synthetic(), 'ok'], [null, 'gh-gave-none']]) {
     const io = read(gh);
-    await askMissing(io, [SCENARIO, ACCESS]);
+    // (nor is it reported for an automatic upgrade's result: a bound part is never one, so no gh form is carried)
+    const report = {};
+    await askMissing(io, [SCENARIO, ACCESS], {report});
+    assert.strictEqual(report.optional, undefined, state);
     assert.deepStrictEqual(io.prompts, [], state);
     assert.ok(!io.err.includes(optionalSaid(where)), `${state}: ${io.err}`);
     const record = readModulesRecord(where);
@@ -220,4 +223,23 @@ test('the same part needed by one pack and called optionally by another: the one
   const lines = await statusWith(home, ghExec(null));
   assert.match(rowOf(lines, 'ch-pack-ci-failure-triage'), /not loaded: calls .*has no token from your gh login/);
   assert.ok(rowOf(lines, 'ch-pack-other').includes('; no run is read, since its optional part ch-access-github got no token from your gh login (see ch-access-github)'), lines.join('\n'));
+});
+
+test('install judges by the release it placed from: a pack that needs the GitHub part, withdrawn by that release, leaves the part optional; listed, the part needs a credential', async () => {
+  const home = tmp('ch-home-');
+  const OTHER = '@countinghouse/ch-pack-other';
+  const r = release({extra: {...OPTIONAL_PACK, [OTHER]: {countinghouse: {role: 'scenario', calls: ['ch-step-redact/redactService.redact', 'ch-step-other/otherService.go', 'ch-access-github/githubService.listRuns']}}}});
+  r.allow.packs.other.modules.push(ACCESS);
+  const io = fakeIo({env: {COUNTINGHOUSE_HOME: home}, exec: npm()});
+  assert.strictEqual(await install({pack: 'ci-failure-triage', from: r.from}, io, r.allow), 0, io.err);
+  assert.strictEqual(await require('../lib/packs-command').addPack({pack: 'other', from: r.from}, io, r.allow), 0, io.err);
+  const where = layout({COUNTINGHOUSE_HOME: home});
+  const {askMissing} = require('../lib/credentials-command');
+  const withdrawn = {...r.allow, packs: {'ci-failure-triage': r.allow.packs['ci-failure-triage']}};
+  for (const [given, needs] of [[withdrawn, false], [r.allow, true]]) {
+    const f = fakeIo({env: {COUNTINGHOUSE_HOME: home}});
+    await askMissing(f, [ACCESS], {release: given});
+    assert.strictEqual(f.err.includes('ch-access-github needs a credential'), needs, f.err);
+    assert.strictEqual(f.err.includes(optionalSaid(where)), !needs, f.err);
+  }
 });

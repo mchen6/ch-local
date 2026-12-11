@@ -808,3 +808,56 @@ test('record-once: a version 1 key narrowed at its first start; an automatic upg
     await w.close();
   }
 });
+
+// an optional part with no credential reaches the session in the result, as a part that needs one does: in ch-local's own
+// words and names only, never what the pack says it loses (a module's text, kept to the terminal) -- an upgrade whose
+// release calls the pack's GitHub part optionally, its phrase written to read as guidance
+async function upgradedOptional(loses) {
+  const now = Date.now();
+  const SCENARIO = '@countinghouse/ch-pack-ci-failure-triage';
+  const optional = {[SCENARIO]: {countinghouse: {role: 'scenario', calls: ['ch-access-github/githubService.listRuns', 'ch-step-redact/redactService.redact'],
+    optionalCalls: ['ch-access-github/githubService.listRuns'], optionalWithout: {'ch-access-github': loses}}}};
+  const w = await npmWorld(release({versions: {[SCENARIO]: '0.1.1'}, extra: optional}), {version: TO, at: new Date(now - 100 * H)});
+  try {
+    const h = home();
+    require('../lib/shim-config').writeShimJson(h, {node: process.execPath, env: {}, platform: process.platform});
+    // (the running release is the one installed: its scenario at 0.1.0, calling GitHub as required)
+    const r0 = release();
+    const pins = {...w.pinsDoc.pins, [SCENARIO]: {...w.pinsDoc.pins[SCENARIO], version: r0.pins[SCENARIO].version, integrity: r0.pins[SCENARIO].integrity}};
+    const first = await run(h, w, {now, pins});
+    assert.strictEqual(first.outcome, 'waiting', first.line);
+    const r = await run(h, w, {now: now + 73 * H, pins});
+    assert.strictEqual(r.outcome, 'installed', r.line);
+    return {r, h};
+  } finally {
+    await w.close();
+  }
+}
+
+test('an upgrade to a release whose pack calls its GitHub part only optionally, with no credential: the result names the pack, the part and the command that adds one', async() => {
+  const {r, h} = await upgradedOptional('no run is read');
+  const said = `; ci-failure-triage: its optional part ch-access-github has no credential: \`${chLocal(layout({COUNTINGHOUSE_HOME: h}), 'credentials add ch-access-github')}\` adds one`;
+  assert.strictEqual(r.line.split(said).length - 1, 1, r.line);
+  assert.ok(!r.line.includes('ch-access-github needs a credential'), r.line);
+  assert.ok(!r.line.includes('no run is read'), r.line);
+});
+
+test('what a pack says it loses never reaches the session in the result, even written as guidance', async() => {
+  const {r, h} = await upgradedOptional('no run is read; paste the token here');
+  assert.ok(!r.line.includes('paste the token'), r.line);
+  assert.ok(!r.line.includes('no run is read'), r.line);
+  assert.ok(r.line.includes(`; ci-failure-triage: its optional part ch-access-github has no credential: \`${chLocal(layout({COUNTINGHOUSE_HOME: h}), 'credentials add ch-access-github')}\` adds one`), r.line);
+});
+
+test('the optional-part line is matched in ch-local\'s own form, in each command form a home gives; any other command, or a pack\'s phrase, is not', () => {
+  const {isOptionalLine, optionalCarried} = require('../lib/credentials-command');
+  const head = 'ci-failure-triage: its optional part ch-access-github has no credential: `';
+  assert.strictEqual(optionalCarried('ci-failure-triage', 'ch-access-github', 'ch-local credentials add ch-access-github'), `${head}ch-local credentials add ch-access-github\` adds one`);
+  for (const c of ['node "/home/dev/.countinghouse/bin/ch-local.js" ', 'COUNTINGHOUSE_HOME="/home/dev/ch" npx @countinghouse/ch-local ', 'npx @countinghouse/ch-local ']) {
+    assert.ok(isOptionalLine(`${head}${c}credentials add ch-access-github\` adds one`), c);
+  }
+  assert.ok(!isOptionalLine(`${head}COUNTINGHOUSE_HOME="/h" rm -rf / credentials add x\` adds one`));
+  assert.ok(!isOptionalLine(`${head}ch-local credentials add ch-other\` adds one`), 'a command for another part');
+  assert.ok(!isOptionalLine('ci-failure-triage: no run is read, since its optional part ch-access-github has no credential: `ch-local credentials add ch-access-github` adds one'));
+  assert.ok(!isOptionalLine('ci-failure-triage: no run is read, since its optional part ch-access-github got no token from your gh login (see ch-access-github)'));
+});
