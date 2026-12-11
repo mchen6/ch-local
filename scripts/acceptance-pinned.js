@@ -423,6 +423,7 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
   let registry = null;
   let child = null;
   let stderr = '';
+  const runtimeLogs = {};
   const logs = [];
   report.work = work;
   let finished = null;
@@ -434,9 +435,10 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
     if (registry != null) await registry.close();
     report.finishedAt = new Date().toISOString();
     report.ok = report.checks.length > 0 && report.checks.every((c) => c.ok);
-    if (!report.ok && stderr !== '') report.runtimeLog = stderr.split('\n').slice(-400).join('\n');
+    const runtime = Object.entries({...runtimeLogs, ...(stderr !== '' ? {last: stderr} : {})});
+    if (!report.ok && runtime.length > 0) report.runtimeLog = runtime.map(([n, s]) => `[${n}]\n${s.split('\n').slice(-400).join('\n')}`).join('\n');
     try {
-      fs.writeFileSync(reportFile, acc.reportText(report, all, [stderr, ...logs]));
+      fs.writeFileSync(reportFile, acc.reportText(report, all, [...runtime.map(([, s]) => s), ...logs]));
       say(`report: ${reportFile} (${report.ok ? 'passed' : 'FAILED'}; ${rc != null ? `the gate, release candidate ${rc}` : SCRIPT_CHECK})`);
     } finally {
       try { require('../lib/own-tree').unlockTree(path.join(homes.upgraded, 'own')); } catch (e) { /* the removal says it */ }
@@ -463,7 +465,20 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
 
   // Steps 2-6 on a home that has both packs: tokens, pack 2's settings, the
   // record against the pins, the server and each pack's scenario, and after.
-  const checkHome = async (name, home, env, pins, packs, {autoOn = false, src}) => {
+  // Each home's server and stand-ins are stopped when its check ends, on every
+  // path, and its runtime's log is kept: the next home starts its own, and
+  // finish scans and reports every home's (runtimeLogs).
+  const checkHome = async (name, ...rest) => {
+    try {
+      return await checkOneHome(name, ...rest);
+    } finally {
+      if (child != null) { await acc.stopTree(child); child = null; }
+      await closeStandIns();
+      if (stderr !== '') runtimeLogs[name] = stderr;
+      stderr = '';
+    }
+  };
+  const checkOneHome = async (name, home, env, pins, packs, {autoOn = false, src}) => {
     const c = (what, ok, detail) => check(`${name}: ${what}`, ok, detail);
     const launcher = path.join(home, 'bin', 'ch-local.js');
     const launch = launcherOf(home, env);
