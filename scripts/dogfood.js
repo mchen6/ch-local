@@ -37,11 +37,13 @@ const SOURCES = [['countinghouse', 'origin/master'], ['ch-pack-ci-failure-triage
   ...['redact', 'log-clean', 'error-patterns', 'failure-signature', 'dedupe', 'owner-hint', 'report'].map((s) => [`ch-step-${s}`, 'origin/main'])];
 const USAGE = 'usage: node scripts/dogfood.js [--home <dir> | --release-dir <dir>] [--src <dir of clones>] [--clone <repo>=<path>]... [--ref <repo>=<ref>]...\n';
 
-const sources = () => SOURCES.map(([repo, ref]) => ({repo, ref}));
+// (list: [[repo, ref]], dogfood's own by default; scripts/acceptance-pinned.js
+// adds pack 2's repositories)
+const sources = (list = SOURCES) => list.map(([repo, ref]) => ({repo, ref}));
 
-function parseArgs(argv) {
+function parseArgs(argv, list = SOURCES) {
   const out = {src: null, clones: {}, refs: {}, home: null};
-  const repos = new Set(SOURCES.map(([r]) => r));
+  const repos = new Set(list.map(([r]) => r));
   const pair = (v, flag) => {
     const m = /^([a-z0-9-]+)=(.+)$/.exec(v || '');
     if (m == null) throw new Error(`${flag} takes repo=value\n${USAGE}`);
@@ -142,9 +144,9 @@ function instructions({node, home, defaultHome = DEFAULT_HOME()}) {
 // explicit --clone must exist. Any other repo is cloned from GitHub, so its
 // ref must be a branch (origin/<branch> or <branch>). Checked before anything
 // is built.
-function planSources(args) {
+function planSources(args, list = SOURCES) {
   const out = [];
-  for (const s of sources()) {
+  for (const s of sources(list)) {
     const ref = args.refs[s.repo] || s.ref;
     let dir = null;
     if (args.clones[s.repo] != null) {
@@ -505,4 +507,4 @@ if (require.main === module) {
   main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (err) => { process.stderr.write(`dogfood: ${err.message}\n`); process.exitCode = 1; });
 }
 
-module.exports = {main, remapLost, instructions, releaseLine, placeRelease, bundledProblem, parseArgs, sources, planSources, homeFor, buildRelease, shimInto, releaseShim, builtExecutable, remapFlags, rustflagsFor, cargoBuild, resolveRefs, run, PACK};
+module.exports = {SOURCES, main, remapLost, instructions, releaseLine, placeRelease, bundledProblem, parseArgs, sources, planSources, homeFor, buildRelease, shimInto, releaseShim, builtExecutable, remapFlags, rustflagsFor, cargoBuild, resolveRefs, run, PACK};
