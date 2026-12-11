@@ -43,10 +43,10 @@ const SVC = 'urn:countinghouse-test:serviceID:toolService';
 const MINE = {units: {type: 'enum', values: ['metric', 'imperial'], default: 'metric', title: 'Units'},
   shareStats: {type: 'boolean', default: false, confirm: true, title: 'Share stats'}};
 // ceiling: the runtime ceiling reader's answer (as settings-modules stubs it)
-async function installed({ceiling = null} = {}) {
+async function installed({ceiling = null, extra = {}} = {}) {
   const base = fs.realpathSync.native(tmp('ch-ownset-'));
   const home = path.join(base, 'home');
-  const r = release();
+  const r = release({extra});
   assert.strictEqual(await install({pack: 'ci-failure-triage', from: r.from}, fakeIo({env: {COUNTINGHOUSE_HOME: home}, exec: npm()}), r.allow), 0);
   const lib = path.join(home, 'app', 'node_modules', 'countinghouse', 'lib');
   fs.mkdirSync(path.join(lib, 'fs-broker'), {recursive: true});
@@ -68,10 +68,10 @@ async function installed({ceiling = null} = {}) {
   const where = layout({COUNTINGHOUSE_HOME: home});
   let n = 0;
   // an own module, placed and recorded as add-module does it
-  const own = (settings = MINE, name = 'my-tool') => {
+  const own = (settings = MINE, name = 'my-tool', calls = null) => {
     const src = path.join(base, 'work', `${name}-${n++}`);
     fs.mkdirSync(path.join(src, 'handlers', 'toolService'), {recursive: true});
-    fs.writeFileSync(path.join(src, 'package.json'), JSON.stringify({name, version: '1.0.0', countinghouse: {role: 'scenario', settings}}));
+    fs.writeFileSync(path.join(src, 'package.json'), JSON.stringify({name, version: '1.0.0', countinghouse: {role: 'scenario', settings, ...(calls != null ? {calls} : {})}}));
     fs.writeFileSync(path.join(src, 'api.json'), JSON.stringify({device: {friendlyName: name, serviceList: {[SVC]: {actionList: [{name: 'run'}]}}}}));
     fs.writeFileSync(path.join(src, 'handlers', 'toolService', 'run.js'), 'module.exports = async () => ({output: {}});\n');
     const c = ownTree.checkFolder(src, home);
@@ -100,6 +100,49 @@ test('settings modules lists an own module\'s settings, from its copy', async ()
   assert.match(r.io.out, /^my-tool\.units = metric {2}\(Units; default metric; metric or imperial\)$/m);
   const one = await cli(h.home, ['settings', 'modules', 'my-tool']);
   assert.match(one.io.out, /^my-tool\.shareStats = off {2}\(Share stats; default off; true or false; asks before a change\)$/m);
+});
+
+test('settings modules <own module> lists the settings of the pack modules it calls after its own', async () => {
+  const ACCESS = '@countinghouse/ch-access-github';
+  const org = {org: {type: 'string', maxLength: 50, required: true, title: 'Organization', description: 'The slug of the organization to read.'}};
+  const {home, own} = await installed({extra: {[ACCESS]: {countinghouse: {role: 'part', remotes: [{name: 'github', url: 'https://api.example.invalid/mcp', credential: 'GITHUB_TOKEN', tools: ['list_runs']}], settings: org}}}});
+  own({units: MINE.units}, 'my-tool', ['ch-access-github/githubService.listRuns']);
+  const r = await cli(home, ['settings', 'modules', 'my-tool']);
+  assert.strictEqual(r.code, 0, r.io.err);
+  assert.deepStrictEqual(r.io.out.trimEnd().split('\n'), [
+    'my-tool.units = metric  (Units; default metric; metric or imperial)',
+    'ch-access-github.org = (not set)  (Organization; text of at most 50 characters)',
+    '    The slug of the organization to read.'
+  ]);
+});
+
+test('settings modules <own module> walks no call of a copy changed since the yes, nor of one whose device name a pack module holds; a shared short name is printed in full', async () => {
+  const ACCESS = '@countinghouse/ch-access-github';
+  const REDACT = '@countinghouse/ch-step-redact';
+  const org = {org: {type: 'string', maxLength: 50, required: true, title: 'Organization', description: 'The slug of the organization to read.'}};
+  const team = {team: {type: 'string', maxLength: 16, title: 'Team key'}};
+  const h = await installed({extra: {
+    [ACCESS]: {countinghouse: {role: 'part', remotes: [{name: 'github', url: 'https://api.example.invalid/mcp', credential: 'GITHUB_TOKEN', tools: ['list_runs']}], settings: org}},
+    [REDACT]: {countinghouse: {role: 'part', settings: team}}}});
+  // a copy changed after the yes: its calls are not read
+  const {tree} = h.own({units: MINE.units}, 'my-tool', ['ch-access-github/githubService.listRuns']);
+  const pkg = path.join(ownTree.copyDir(h.where, 'my-tool', tree), 'package.json');
+  fs.chmodSync(pkg, 0o644);
+  fs.appendFileSync(pkg, ' ');
+  const changed = await cli(h.home, ['settings', 'modules', 'my-tool']);
+  assert.strictEqual(changed.code, 0, changed.io.err);
+  assert.match(changed.io.out, /^my-tool: my-tool's files changed since you added it: run `[^`]+` again$/m);
+  assert.doesNotMatch(changed.io.out, /ch-access-github/);
+  // an own module named and known as ch-step-redact: the pack module keeps
+  // the device name, so the own one never loads and its calls are not walked
+  h.own({units: MINE.units}, 'ch-step-redact', ['ch-access-github/githubService.listRuns']);
+  const shadowed = await cli(h.home, ['settings', 'modules', 'ch-step-redact']);
+  assert.strictEqual(shadowed.code, 0, shadowed.io.err);
+  assert.deepStrictEqual(shadowed.io.out.trimEnd().split('\n'), ['ch-step-redact.units = metric  (Units; default metric; metric or imperial)']);
+  // the whole listing: the pack's ch-step-redact by its full name, as a command takes it
+  const all = await cli(h.home, ['settings', 'modules']);
+  assert.match(all.io.out, /^@countinghouse\/ch-step-redact\.team = \(not set\) {2}\(Team key; text of at most 16 characters\)$/m);
+  assert.match(all.io.out, /^ch-step-redact\.units = metric /m);
 });
 
 test('settings set and reset an own module\'s setting; its own confirm is asked at a terminal, refused elsewhere', async () => {
