@@ -689,6 +689,66 @@ test('L4: what a release adds is judged against the home\'s installed modules, n
   }
 });
 
+// R-chlocal-upgrade-line-moves (business's words): the automatic upgrade's
+// line names the runtime's move and every forward move, each module with its
+// packs, after the parts to act on; back moves and drops keep their words; the
+// preview gains the runtime
+test('the upgrade line names the runtime\'s move and each module that moved forward, with its packs; the preview names the runtime too', () => {
+  const {autoMovesText, forwardMovesText, movesLines, runtimeMove} = require('../lib/upgrade');
+  const moved = {moves: [
+    {module: '@countinghouse/ch-access-github', from: '0.3.2', to: '0.7.0', back: false, packs: ['ci-failure-triage', 'sentry-to-linear']},
+    {module: '@countinghouse/ch-step-log-clean', from: '0.3.0', to: '0.2.9', back: true, packs: ['ci-failure-triage']},
+    {module: '@countinghouse/ch-step-redact', from: '0.2.8', to: '0.2.9', back: false, packs: ['ci-failure-triage']}
+  ], dropped: [{module: '@countinghouse/ch-step-old', packs: ['sentry-to-linear'], keptBy: []}]};
+  const runtime = runtimeMove({runtime: {versions: {countinghouse: '8.0.1'}}}, {pins: {countinghouse: {version: '9.0.0'}}});
+  assert.deepStrictEqual(runtime, {from: '8.0.1', to: '9.0.0', back: false});
+  assert.strictEqual(autoMovesText(moved, runtime),
+    '; ch-step-log-clean moved back 0.3.0 -> 0.2.9 (ci-failure-triage)' +
+    '; ch-step-old is no longer in sentry-to-linear: it stays installed and is not started');
+  assert.strictEqual(forwardMovesText(moved, runtime),
+    '; the countinghouse runtime moved 8.0.1 -> 9.0.0' +
+    '; the packs\' modules moved: ch-access-github 0.3.2 -> 0.7.0 (ci-failure-triage, sentry-to-linear), ch-step-redact 0.2.8 -> 0.2.9 (ci-failure-triage)');
+  assert.deepStrictEqual(movesLines(moved, runtime), [
+    'its runtime and modules move:\n  the countinghouse runtime 8.0.1 -> 9.0.0\n' +
+    '  ch-access-github 0.3.2 -> 0.7.0 (ci-failure-triage, sentry-to-linear)\n' +
+    '  ch-step-log-clean 0.3.0 -> 0.2.9, back to an earlier version (ci-failure-triage)\n' +
+    '  ch-step-redact 0.2.8 -> 0.2.9 (ci-failure-triage)',
+    'it no longer lists:\n  ch-step-old (sentry-to-linear): it stays installed and is not started']);
+  // (no move: nothing said; a record with no runtime version, or a release with no runtime pin: nothing)
+  assert.strictEqual(runtimeMove({runtime: {versions: {countinghouse: '9.0.0'}}}, {pins: {countinghouse: {version: '9.0.0'}}}), null);
+  assert.strictEqual(runtimeMove({runtime: {versions: {}}}, {pins: {countinghouse: {version: '9.0.0'}}}), null);
+  assert.strictEqual(runtimeMove({runtime: {versions: {countinghouse: '8.0.1'}}}, {pins: {}}), null);
+  assert.strictEqual(autoMovesText({moves: [], dropped: []}), '');
+  assert.strictEqual(forwardMovesText({moves: [], dropped: []}, null), '');
+  assert.deepStrictEqual(movesLines({moves: [], dropped: []}, null), []);
+  // (no runtime move: the block keeps its heading)
+  assert.deepStrictEqual(movesLines({moves: moved.moves.slice(0, 1), dropped: []}, null), ['its modules move:\n  ch-access-github 0.3.2 -> 0.7.0 (ci-failure-triage, sentry-to-linear)']);
+  // (only the runtime moving: the preview's block holds it alone)
+  assert.deepStrictEqual(movesLines({moves: [], dropped: []}, runtime), ['its runtime and modules move:\n  the countinghouse runtime 8.0.1 -> 9.0.0']);
+  // (a release that pins an earlier runtime: said as moving back, as a module's is)
+  const earlier = runtimeMove({runtime: {versions: {countinghouse: '9.0.0'}}}, {pins: {countinghouse: {version: '8.5.0'}}});
+  assert.deepStrictEqual(earlier, {from: '9.0.0', to: '8.5.0', back: true});
+  // (first on the line, with the modules moved back: never what a cut takes)
+  assert.strictEqual(autoMovesText(moved, earlier), '; the countinghouse runtime moved back 9.0.0 -> 8.5.0' +
+    '; ch-step-log-clean moved back 0.3.0 -> 0.2.9 (ci-failure-triage)' +
+    '; ch-step-old is no longer in sentry-to-linear: it stays installed and is not started');
+  assert.strictEqual(forwardMovesText({moves: [], dropped: []}, earlier), '');
+  assert.deepStrictEqual(movesLines({moves: [], dropped: []}, earlier), ['its runtime and modules move:\n  the countinghouse runtime 9.0.0 -> 8.5.0, back to an earlier version']);
+});
+
+test('the preview names the runtime\'s move in its moves block', async () => {
+  const s = setup({'@countinghouse/ch-local': '0.1.0', countinghouse: '8.0.0'});
+  const w = await npmWorld(release({versions: {countinghouse: '9.0.0'}}));
+  try {
+    const io = tty({env: {COUNTINGHOUSE_HOME: s.home}, answers: ['no'], fetch: realFetch});
+    assert.strictEqual(await upgrade({}, io, w.fromNpm), 0, io.err);
+    assert.match(io.out, /its runtime and modules move:\n  the countinghouse runtime 8\.0\.0 -> 9\.0\.0\n/);
+  } finally {
+    await w.close();
+    s.done();
+  }
+});
+
 // the medium on L4, 4 and 5: moves and drops are judged per pack, against
 // that pack's own list in the new release; a pack the release lists again
 // (relisted after a withdrawal) is counted
