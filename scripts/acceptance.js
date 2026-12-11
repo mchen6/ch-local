@@ -131,13 +131,16 @@ function recordedAnswer(fixtures, tool, args) {
 // JSON answers. A request without exactly one of the run's tokens is refused
 // (401); each call is recorded with whose token it carried (tokens: {who:
 // token}). Every call it has no recording for is an isError answer, and
-// counted.
-function startStandIn({fixtures, token, tokens = {pack: token}}) {
-  const tools = JSON.parse(fs.readFileSync(path.join(fixtures, 'tools-list.json'), 'utf8')).tools;
+// counted. Another server's stand-in (scripts/acceptance-pinned.js, pack 2's
+// Sentry and Linear) gives its own tools ([{name, inputSchema}]) and
+// answer(tool, args) -> an MCP result, or null for none, and the scheme its
+// module's credential declares (Sentry's is not Bearer).
+function startStandIn({fixtures, token, tokens = {pack: token}, tools: given = null, answer: answerOf = (name, args) => recordedAnswer(fixtures, name, args), scheme = 'Bearer'}) {
+  const tools = given != null ? given : JSON.parse(fs.readFileSync(path.join(fixtures, 'tools-list.json'), 'utf8')).tools;
   // (seen: every authorised request -- handshakes too -- with whose token it
   // carried and the module header it came with, OWN_HEADER's value or null)
   const state = {requests: 0, refused: 0, calls: [], args: [], by: [], seen: [], unexpected: []};
-  const whose = (header) => { for (const [who, t] of Object.entries(tokens)) if (header === `Bearer ${t}`) return who; return null; };
+  const whose = (header) => { for (const [who, t] of Object.entries(tokens)) if (header === `${scheme} ${t}`) return who; return null; };
   const server = http.createServer((req, res) => {
     let body = '';
     req.setEncoding('utf8');
@@ -167,7 +170,7 @@ function startStandIn({fixtures, token, tokens = {pack: token}}) {
         state.calls.push(name);
         state.args.push(args);
         state.by.push(who);
-        const result = recordedAnswer(fixtures, name, args);
+        const result = answerOf(name, args);
         if (result != null) return answer(result);
         state.unexpected.push({tool: name, args});
         return answer({isError: true, content: [{type: 'text', text: `the acceptance stand-in has no recording for ${name}`}]});
@@ -803,4 +806,4 @@ if (require.main === module) {
   main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (err) => { process.stderr.write(`acceptance: ${err.message}\n`); process.exitCode = 1; });
 }
 
-module.exports = {main, outboundOf, traceCommand, canTrace, onCi, TRACE_ARGS, TRACE_SKIPPED, reportText, trapSignals, startStandIn, recordedAnswer, standInReceipt, filesContaining, launcherEnv, waitForText, stopTree, endTree, writeOwnModule, addOwn, removeTree, RECEIPT};
+module.exports = {main, session, outboundOf, traceCommand, canTrace, onCi, TRACE_ARGS, TRACE_SKIPPED, reportText, trapSignals, startStandIn, recordedAnswer, standInReceipt, filesContaining, launcherEnv, waitForText, stopTree, endTree, writeOwnModule, addOwn, removeTree, RECEIPT};
