@@ -911,7 +911,8 @@ test('no --from: one package whose provenance fails stops the install, naming it
 
 test('a launcher that pins no release of the pack says so; its runtime is ch-local and countinghouse', async () => {
   assert.deepStrictEqual(ALLOWLIST.runtime.packages, ['@countinghouse/ch-local', 'countinghouse']);
-  assert.deepStrictEqual(Object.keys(ALLOWLIST.packs), ['ci-failure-triage']);
+  // (the triage pack and pack 2, named by its scenario: test/pack2-entry.test.js)
+  assert.deepStrictEqual(Object.keys(ALLOWLIST.packs), ['ci-failure-triage', Object.keys(ALLOWLIST.packs).find((p) => ALLOWLIST.packs[p].modules[0] === '@countinghouse/ch-pack-sentry-to-linear')]);
   const triage = ALLOWLIST.packs['ci-failure-triage'].modules;
   assert.ok(triage.includes('@countinghouse/ch-pack-ci-failure-triage'));
   assert.ok(triage.includes('@countinghouse/ch-access-github'));
