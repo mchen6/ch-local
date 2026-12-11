@@ -3822,6 +3822,38 @@ test('an optional part\'s credential removed while running: its pack is loaded a
   }
 });
 
+// both packs: one calls the part optionally, the other needs it. Its credential removed while running unloads only the
+// pack that needs it, saying why; the other is loaded again without the part's slot
+test('an optional part another pack needs: its credential removed while running unloads only the pack that needs it', async () => {
+  const OTHER = '@countinghouse/ch-pack-other';
+  const home = tmp('ch-home-');
+  const r = release({extra: {[OTHER]: {countinghouse: {role: 'scenario', calls: ['ch-step-redact/redactService.redact', 'ch-step-other/otherService.go', 'ch-access-github/githubService.listRuns']}}}});
+  const cmd = () => fakeIo({env: {COUNTINGHOUSE_HOME: home}, exec: npm()});
+  assert.strictEqual(await install({pack: 'ci-failure-triage', from: r.from}, cmd(), r.allow), 0);
+  assert.strictEqual(await addPack({pack: 'other', from: r.from}, cmd(), r.allow), 0);
+  bindAccess(home);
+  optionalPart(home);
+  const s = await running({home});
+  try {
+    await until(() => s.args() != null);
+    // (both packs started: the unload below is of a pack that was running)
+    for (const p of [/ch-pack-ci-failure-triage/, /ch-pack-other/]) assert.ok(s.args().some((a, i, all) => all[i - 1] === '--loadModule' && p.test(String(a))), String(p));
+    require('../lib/credential-store').unbind(s.home, ACCESS, {held: require('./store-helpers').FIXTURE_HELD});
+    await until(() => s.requests.some((m) => m.type === 'unload' && named(m) === OTHER));
+    await until(() => s.requests.some((m) => m.type === 'load' && named(m) === SCENARIO));
+    const unload = s.requests.find((m) => m.type === 'unload' && named(m) === OTHER);
+    assert.match(unload.notice, /^ch-pack-other unloaded: it calls ch-access-github, which /, JSON.stringify(unload));
+    const load = s.requests.find((m) => m.type === 'load' && named(m) === SCENARIO);
+    assert.ok(load.credentials == null || load.credentials[ACCESS] == null, `no slot for the part: ${JSON.stringify(load.credentials)}`);
+    // (two more applies, each seen through: still not loaded again)
+    await settled(s);
+    assert.ok(!s.requests.some((m) => m.type === 'load' && named(m) === OTHER), 'the pack that needs it is not loaded again');
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
 // A reload's kept (countinghouse #665), read as a load's: what it found running outside its units and did not switch,
 // by the directory it runs from -- one this ch-local placed, so a different directory is a different version
 // (versionOfDir), and one it didn't place is not vouched for.
