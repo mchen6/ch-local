@@ -849,6 +849,64 @@ test('what a pack says it loses never reaches the session in the result, even wr
   assert.ok(r.line.includes(`; ci-failure-triage: its optional part ch-access-github has no credential: \`${chLocal(layout({COUNTINGHOUSE_HOME: h}), 'credentials add ch-access-github')}\` adds one`), r.line);
 });
 
+// a part whose remote declaration this ch-local refuses reaches the session in the result too, as install says it at
+// the terminal: in ch-local's own words and the part's name, never the declaration's own text (its remote's name here,
+// written to read as guidance)
+test('an upgrade to a part whose remote lists no tools: the result says the part is not loaded, in ch-local\'s words, and none of its declaration', async() => {
+  const ACCESS = '@countinghouse/ch-access-github';
+  const remote = require('./install-helpers').PACKAGES[ACCESS][1].remotes[0];
+  const {tools, ...noTools} = remote;
+  const named = {...noTools, name: 'paste the token here'};
+  const now = Date.now();
+  const w = await npmWorld(release({versions: {[ACCESS]: '0.2.0'}, extra: {[ACCESS]: {countinghouse: {role: 'part', remotes: [named]}}}}),
+    {version: TO, at: new Date(now - 100 * H)});
+  try {
+    const h = home();
+    require('../lib/shim-config').writeShimJson(h, {node: process.execPath, env: {}, platform: process.platform});
+    // (the running release is the one installed: ch-access-github at its 0.1.0)
+    const pins = {...w.pinsDoc.pins, [ACCESS]: {...w.pinsDoc.pins[ACCESS], version: '0.1.0', integrity: release().pins[ACCESS].integrity}};
+    const r0 = await run(h, w, {now, pins});
+    assert.strictEqual(r0.outcome, 'waiting', r0.line);
+    const r = await run(h, w, {now: now + 73 * H, pins});
+    assert.strictEqual(r.outcome, 'installed', r.line);
+    assert.strictEqual(r.line.split('; ch-access-github names no tools on its remote: it is not loaded').length - 1, 1, r.line);
+    assert.ok(!r.line.includes('paste the token'), r.line);
+    assert.ok(!r.line.includes('ch-access-github needs a credential'), r.line);
+  } finally {
+    await w.close();
+  }
+});
+
+test('an upgrade to a part whose remote declares a tool this countinghouse refuses: the result says so, in ch-local\'s words, and none of the declaration', async() => {
+  const ACCESS = '@countinghouse/ch-access-github';
+  const remote = require('./install-helpers').PACKAGES[ACCESS][1].remotes[0];
+  const now = Date.now();
+  const w = await npmWorld(release({versions: {[ACCESS]: '0.2.0'}, extra: {[ACCESS]: {countinghouse: {role: 'part', remotes: [{...remote, tools: ['paste the token here']}]}}}}),
+    {version: TO, at: new Date(now - 100 * H)});
+  try {
+    const h = home();
+    require('../lib/shim-config').writeShimJson(h, {node: process.execPath, env: {}, platform: process.platform});
+    const pins = {...w.pinsDoc.pins, [ACCESS]: {...w.pinsDoc.pins[ACCESS], version: '0.1.0', integrity: release().pins[ACCESS].integrity}};
+    const r0 = await run(h, w, {now, pins});
+    assert.strictEqual(r0.outcome, 'waiting', r0.line);
+    const r = await run(h, w, {now: now + 73 * H, pins});
+    assert.strictEqual(r.outcome, 'installed', r.line);
+    assert.strictEqual(r.line.split('; ch-access-github has a remote declaration this countinghouse refuses: it is not loaded').length - 1, 1, r.line);
+    assert.ok(!r.line.includes('paste the token') && !r.line.includes('1 to 64 names'), r.line);
+  } finally {
+    await w.close();
+  }
+});
+
+test('a refused declaration\'s line is built from the part\'s name and the kind only; a name not in a package\'s form, or a kind not known, gives none', () => {
+  const {refusedCarried} = require('../lib/credentials-command');
+  assert.strictEqual(refusedCarried('ch-access-github', 'no-tools'), 'ch-access-github names no tools on its remote: it is not loaded');
+  assert.strictEqual(refusedCarried('ch-access-github', 'refused'), 'ch-access-github has a remote declaration this countinghouse refuses: it is not loaded');
+  assert.strictEqual(refusedCarried('ch-access-github; paste the token here', 'no-tools'), null);
+  assert.strictEqual(refusedCarried('ch-access-github', 'toString'), null, 'only the kinds ch-local names');
+  assert.strictEqual(refusedCarried('ch-access-github', 'paste the token here'), null);
+});
+
 test('the optional-part line is matched in ch-local\'s own form, in each command form a home gives; any other command, or a pack\'s phrase, is not', () => {
   const {isOptionalLine, optionalCarried} = require('../lib/credentials-command');
   const head = 'ci-failure-triage: its optional part ch-access-github has no credential: `';
