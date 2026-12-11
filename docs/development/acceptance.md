@@ -51,3 +51,89 @@ script itself:
 ```bash
 node scripts/acceptance.js --src <dir of clones> [--clone repo=path]... [--ref repo=ref]... [--report <file>]
 ```
+
+## The pinned set
+
+`scripts/acceptance-pinned.js` checks both packs in one home, every module at
+the release's pin, by hand before a release. It checks two homes the same
+way:
+- **fresh**: ch-local installed with pack 1, then pack 2 added;
+- **upgraded**: an earlier release (`--from-version`, default 1.0.1) installed
+  from npm with `npx`, as a user installs it, automatic upgrades turned on at a
+  terminal, then upgraded by that release's own automatic upgrade (the code
+  in the home, its path checked), then pack 2 added.
+
+On each home it:
+1. stores a generated token for each server (GitHub, Sentry, Linear), piped on
+   standard input, and answers pack 2's two settings at a terminal;
+2. checks the home's `modules.json`: each module of both packs is active at
+   its pin, each pack records it at its pin, and the modules both packs hold
+   (the shared steps) are at one version;
+3. starts the server as a client does, with the three servers' origins sent to
+   local stand-ins (`CH_LOCAL_REMOTE_MAP`, `COUNTINGHOUSE_ACCEPTANCE=1`), under
+   strace on Linux;
+4. calls `ci_failure_triage` and `sentry_to_linear`, then the usage report;
+5. after the server exits, checks that no connection left the machine, that
+   each token is only in the credential store, and that the usage records are
+   marked `mapped`; uninstall is refused through a pipe and leaves nothing at
+   a terminal.
+
+The stand-ins need `CH_LOCAL_DEV=1` at start, and that also holds start's own
+automatic check. The upgraded home starts with automatic upgrades on, and the
+run checks that this check was held for that reason. So no run shows a real
+start's automatic check against npm.
+
+It runs in two ways.
+
+### The script check
+
+```bash
+node scripts/acceptance-pinned.js --src <dir of clones> [--clone repo=path]... [--ref repo=ref]... [--from-version x.y.z] [--report <file>]
+```
+
+Every package is built from its `origin/main`, as `scripts/dogfood.js` builds
+pack 1, and installed under `CH_LOCAL_DEV=1` with `--unreleased-pins`. This
+proves the script, not a release. With development pins only the pack named
+takes them, and a module two packs record at different versions is active at
+the highest; a released home installs exactly its pins. Each line of the
+output and the report that could be read as a result says "script check, not
+the gate".
+
+For the upgraded home, the build is published as the next minor on a local
+registry, signed under a test root. The output names what was stood in: the
+registry and the trust.
+
+### The gate
+
+```bash
+node scripts/acceptance-pinned.js --rc <version> --src <dir of clones> [--clone repo=path]... [--from-version x.y.z] [--report <file>]
+```
+
+The gate checks the release candidate as npm serves it, under its `next` tag,
+with its own `release-pins.json`; nothing is built. Every install and upgrade
+runs without `CH_LOCAL_DEV`, as a user's does; only start runs under the
+stand-ins' map. The output states this split.
+
+- **fresh**: `npx @countinghouse/ch-local@<version> install --pack
+  ci-failure-triage`, then `install --pack sentry-to-linear`.
+- **upgraded**: the earlier release's automatic upgrade reads a local mirror
+  of npm. The candidate is not npm's `latest` until it passes, and the mirror
+  stands in for that dist-tag alone. Its packuments differ from npm's in
+  exactly two fields:
+  1. ch-local's `dist-tags.latest` is the candidate;
+  2. each version's `dist.tarball` has the mirror's origin in place of
+     `https://registry.npmjs.org/`, with the path unchanged, because ch-local
+     takes a tarball only from the registry it asked.
+
+  The attestations' URL is left as npm has it. Tarballs and attestations are
+  npm's bytes, and each tarball is checked against its packument's integrity.
+  The trust is the home's own. After the run, every packument the mirror
+  served is compared with a fresh fetch from npm, and any other difference
+  fails the gate, as does a tarball URL whose origin is not exactly npm's.
+
+npm's tarballs carry no test fixtures, so the stand-ins' recorded answers come
+from a clone of each scenario's repository, read at the tag its pin names.
+Before the run reads a clone, it checks the package's provenance from npm
+against the pin, and the clone's tag must be the commit that provenance names
+and its `origin` the repository the pin names. A missing tag fails the gate;
+fetch the tags first. The packages under test are still npm's.
