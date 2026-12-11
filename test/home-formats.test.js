@@ -8,12 +8,13 @@ require('./tmp-dirs');
 // own modules' record and copies -- which must read what that release's own
 // readers read (expected.json).
 //
-// Each is the unreleased shape (a checkout install of the release commit:
+// A release's home is the released shape (capture-home.js --released: the
+// release published to the test registry and installed from it as npx
+// installs it -- the record names the release, the packs' from is the
+// release, the launcher is its version), the home its users have. A
+// main-<sha> home is the unreleased shape (a checkout install of the commit:
 // "unreleased" in the record, the packs' from an unreleased hash, the
-// launcher under a 0.1.0-from.<commit> version), never what npm installs
-// for that release; from.json says so. A released-shape home is started
-// and upgraded by test/upgrade-chain.test.js, but its formats are not
-// pinned here.
+// launcher under a 0.1.0-from.<commit> version). from.json says which.
 //
 // The rule (CONTRIBUTING.md): from release 1 on, every change to a home's
 // format ships the reader for the older one. A change that can't read a
@@ -33,18 +34,35 @@ const HOMES = path.join(__dirname, 'fixtures', 'homes');
 // (a capture in progress, or one left by a failed run, is a dot-directory:
 // never a home of a release)
 const captured = fs.existsSync(HOMES) ? fs.readdirSync(HOMES).filter((d) => !d.startsWith('.') && fs.existsSync(path.join(HOMES, d, 'expected.json'))).sort() : [];
+const fromOf = (label) => JSON.parse(fs.readFileSync(path.join(HOMES, label, 'from.json'), 'utf8'));
+const SHAPES = {released: 'released shape: an npm install of that release', unreleased: 'unreleased shape: a checkout install of its commit'};
 
 test('at least one older home is captured (release gating adds the release\'s own)', () => {
   assert.ok(captured.length > 0, 'no home under test/fixtures/homes');
 });
 
+test('at least one released-shape home is captured (the home a release\'s users have)', () => {
+  assert.ok(captured.some((label) => fromOf(label).shape === 'released'), 'no home under test/fixtures/homes is the released shape');
+});
+
 for (const label of captured) {
-  test(`a home built by ${label} (unreleased shape: a checkout install of its commit), read by this tree: the same packs, settings, credentials and own modules`, () => {
-    const from = JSON.parse(fs.readFileSync(path.join(HOMES, label, 'from.json'), 'utf8'));
+  const from = fromOf(label);
+  test(`a home built by ${label} (${SHAPES[from.shape] || 'a shape from.json does not name'}), read by this tree: the same packs, settings, credentials and own modules`, () => {
     assert.ok(/^[0-9a-f]{40}$/.test(from.commit), 'from.json names the commit it was built by');
-    assert.strictEqual(from.shape, 'unreleased', 'from.json says which shape the home is');
+    assert.ok(Object.hasOwn(SHAPES, from.shape), 'from.json says which shape the home is: released or unreleased');
     // (a home labelled by a version is that release's: its package.json said so)
     if (/^\d+\.\d+\.\d+$/.test(label)) assert.strictEqual(from.release, label, 'from.json names the release its label is');
+    if (from.shape === 'released') {
+      // (the record as an npm install of the release writes it: the release
+      // named, no unreleased mark, every pack from that release)
+      const record = JSON.parse(fs.readFileSync(path.join(HOMES, label, 'home', 'modules.json'), 'utf8'));
+      assert.ok(/^\d+\.\d+\.\d+$/.test(label), 'a released home is labelled by its release');
+      assert.strictEqual(from.installedAs, label, 'a released home was installed as its release');
+      assert.strictEqual(record.release.version, label, 'the record names the release');
+      assert.strictEqual(record.unreleased, false, 'the record says it is not unreleased');
+      const froms = Object.values(record.packs).map((p) => JSON.stringify(p.from));
+      assert.ok(froms.length > 0 && froms.every((f) => f === JSON.stringify({release: label})), `every pack is from the release: ${froms.join(', ')}`);
+    }
     const work = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-home-formats-'));
     try {
       const home = path.join(work, 'home');

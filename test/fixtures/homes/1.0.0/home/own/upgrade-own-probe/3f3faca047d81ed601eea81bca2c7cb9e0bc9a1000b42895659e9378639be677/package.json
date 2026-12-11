@@ -1,0 +1,9 @@
+{
+  "name": "upgrade-own-probe",
+  "version": "1.0.0",
+  "private": true,
+  "countinghouse": {
+    "role": "scenario",
+    "calls": []
+  }
+}

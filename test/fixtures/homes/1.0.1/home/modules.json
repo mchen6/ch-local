@@ -2,19 +2,19 @@
   "v": 2,
   "runtime": {
     "versions": {
-      "@countinghouse/ch-local": "0.1.0-from.e8cb5d1e",
+      "@countinghouse/ch-local": "1.0.1",
       "countinghouse": "8.0.0"
     }
   },
   "release": {
-    "version": "0.1.0-from.e8cb5d1e",
+    "version": "1.0.1",
     "security": null
   },
-  "unreleased": true,
+  "unreleased": false,
   "packs": {
     "smoke": {
       "from": {
-        "unreleased": "de43b93d9e0bb52d"
+        "release": "1.0.1"
       },
       "modules": {
         "@countinghouse/ch-pack-smoke": "0.0.1",
@@ -33,5 +33,5 @@
       "role": "part"
     }
   },
-  "at": "2026-12-05T04:21:45.684Z"
+  "at": "2026-12-11T17:53:19.109Z"
 }
