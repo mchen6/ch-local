@@ -17,6 +17,8 @@ const path = require('node:path');
 const {spawnSync} = require('node:child_process');
 const h = require('./upgrade-helpers');
 const provenance = require('../lib/provenance');
+const {fakeRegistry} = require('./fake-registry');
+const {testRoot} = require('./sigstore-fixture');
 
 const SELF = '@countinghouse/ch-local';
 const hex = (b) => crypto.createHash('sha512').update(b).digest('hex');
@@ -185,6 +187,36 @@ function shim() {
 const fromNpmOf = (reg, root) => ({registry: reg.url, trust: provenance.trustMaterial(root.trustedRoot, root.npmKeys)});
 const tmpWork = (prefix) => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 
+// npm through the environment every npm the chain runs reads: the primed cache (CH_CHAIN_NPM_CACHE), offline unless
+// priming (CH_CHAIN_PRIME=1)
+function npmEnv() {
+  const env = {...process.env, npm_config_cache: process.env.CH_CHAIN_NPM_CACHE, npm_config_update_notifier: 'false'};
+  // (offline, and any network attempt refused at a closed local port, so a test that reached the network would fail, not pass)
+  if (process.env.CH_CHAIN_PRIME === '1') delete env.npm_config_offline;
+  else Object.assign(env, {npm_config_offline: 'true', npm_config_proxy: 'http://127.0.0.1:9', npm_config_https_proxy: 'http://127.0.0.1:9'});
+  return env;
+}
+
+// a world: the fake registry and the test root, and a work folder (named by prefix) removed on every path; the chain
+// test's and scripts/capture-home.js --released's
+async function world(fn, prefix = 'ch-upgrade-chain-') {
+  const work = tmpWork(prefix);
+  const reg = await fakeRegistry();
+  const root = testRoot();
+  const saved = {...process.env};
+  // (priming really online: an offline the shell exported is taken away, not left in place)
+  if (process.env.CH_CHAIN_PRIME === '1') delete process.env.npm_config_offline;
+  Object.assign(process.env, npmEnv());
+  try {
+    return await fn({work, reg, root, fromNpm: fromNpmOf(reg, root)});
+  } finally {
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+    await reg.close();
+    h.removeTree(work, [path.join(work, 'home', 'own')]);
+  }
+}
+
 // A tree's smoke step given a remote with a credential, at a new version: what a release that adds to a pack carries
 // (lib/describe-module.js reads it from package.json's countinghouse.remotes)
 function addCredential(tree, {variable = 'SMOKE_EXTRA_TOKEN', url = 'https://api.extra.invalid/v1', version = '0.0.2'} = {}) {
@@ -213,4 +245,4 @@ function runtimeAt(runtimeTgz, version, work) {
   return out;
 }
 
-module.exports = {SELF, chainIo, publishRelease, installFromRegistry, upgradeFromHome, autoApplyFromHome, autoCheckFromHome, sharedSession, shim, fromNpmOf, tmpWork, identityFor, addCredential, runtimeAt};
+module.exports = {SELF, chainIo, publishRelease, installFromRegistry, upgradeFromHome, autoApplyFromHome, autoCheckFromHome, sharedSession, shim, fromNpmOf, tmpWork, world, homeCode, identityFor, addCredential, runtimeAt};

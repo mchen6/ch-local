@@ -1,0 +1,23 @@
+{
+  "device": {
+    "friendlyName": "upgrade-own-probe",
+    "manufacturer": "ch-local-test",
+    "modelDescription": "the upgrade-path test's own module",
+    "serviceList": {
+      "urn:ch-local-test:serviceID:probeService": {
+        "actionList": [
+          {
+            "name": "own_probe",
+            "description": "Says it is here.",
+            "input": {
+              "schema": "/probeService/own_probe/input"
+            },
+            "output": {
+              "schema": "/probeService/own_probe/output"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

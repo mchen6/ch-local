@@ -1,0 +1,7 @@
+{
+  "commit": "595e99dad41bbc9b8e62523fed34db4b48cc92ff",
+  "release": "1.0.0",
+  "installedAs": "1.0.0",
+  "shape": "released",
+  "about": "released shape (the release published to a test registry and installed from it, as npx installs it): the record names the release, the packs' from is the release, the launcher is the release's version; the release is a repack of its commit under the test root, not the real registry's tarball"
+}

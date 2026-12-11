@@ -34,7 +34,7 @@
   "own": {
     "modules": {
       "upgrade-own-probe": {
-        "addedAt": "2026-12-05T04:21:45.982Z",
+        "addedAt": "2026-12-11T17:53:19.392Z",
         "calls": [],
         "copy": "intact",
         "friendlyName": "upgrade-own-probe",
