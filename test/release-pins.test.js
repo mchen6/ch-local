@@ -263,7 +263,7 @@ test('floors: optional; each a strict version of a module some pack lists, or of
   // store lines describe (countinghouse 8.0.0)
   assert.deepStrictEqual(d.floors, {countinghouse: '8.0.0', '@countinghouse/ch-access-github': '0.3.2', '@countinghouse/ch-pack-ci-failure-triage': '0.7.6', '@countinghouse/ch-step-dedupe': '0.1.3',
     '@countinghouse/ch-step-error-patterns': '0.3.1', '@countinghouse/ch-step-failure-signature': '0.2.2', '@countinghouse/ch-step-log-clean': '0.2.5',
-    '@countinghouse/ch-step-owner-hint': '0.1.3', '@countinghouse/ch-step-redact': '0.2.5', '@countinghouse/ch-step-report': '0.4.6'});
+    '@countinghouse/ch-step-owner-hint': '0.1.3', '@countinghouse/ch-step-redact': '0.2.8', '@countinghouse/ch-step-report': '0.4.6'});
   assert.strictEqual(problemOf(d), undefined);
   const without = shipped();
   delete without.floors;
@@ -272,7 +272,7 @@ test('floors: optional; each a strict version of a module some pack lists, or of
     [(x) => { x.floors = []; }, /floors must be an object/],
     [(x) => { x.floors['@countinghouse/ch-step-nope'] = '1.0.0'; }, /floor for @countinghouse\/ch-step-nope names no module/],
     [(x) => { x.floors['@countinghouse/ch-step-redact'] = '0.2'; }, /floor for @countinghouse\/ch-step-redact is no strict/],
-    [(x) => { x.pins['@countinghouse/ch-step-redact'] = Object.assign(pin('0.2.4'), {repository: 'mchen6/ch-step-redact'}); }, /ch-step-redact 0\.2\.4 is below its floor 0\.2\.5/],
+    [(x) => { x.pins['@countinghouse/ch-step-redact'] = Object.assign(pin('0.2.7'), {repository: 'mchen6/ch-step-redact'}); }, /ch-step-redact 0\.2\.7 is below its floor 0\.2\.8/],
     // (the runtime has a floor too: its store's refusal of a corrupt file)
     [(x) => { x.pins.countinghouse = Object.assign(pin('7.1.2'), {repository: 'mchen6/countinghouse'}); }, /countinghouse 7\.1\.2 is below its floor 8\.0\.0/],
     [(x) => { x.floors['@countinghouse/ch-shim-linux-x64'] = '1.0.0'; }, /floor for @countinghouse\/ch-shim-linux-x64 names no module/],
@@ -284,7 +284,7 @@ test('floors: optional; each a strict version of a module some pack lists, or of
     assert.match(problemOf(x) || '', re);
   }
   const at = shipped();
-  at.pins['@countinghouse/ch-step-redact'] = pin('0.2.5');
+  at.pins['@countinghouse/ch-step-redact'] = pin('0.2.8');
   at.pins['@countinghouse/ch-step-redact'].repository = 'mchen6/ch-step-redact';
   assert.strictEqual(problemOf(at), undefined, 'at its floor');
   const runtimeAt = shipped();
