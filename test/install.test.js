@@ -1016,6 +1016,18 @@ test('each tarball is read once: the bytes checked are the bytes installed', asy
   assert.strictEqual(Object.keys(reads).length, 5, 'the runtime\'s two and the pack\'s three');
 });
 
+test('--unreleased-pins refuses descriptions under which a pack calls a module it does not list, as a release\'s are', async () => {
+  const OTHER = '@countinghouse/ch-pack-other';
+  // (other calls ch-access-github, which only ci-failure-triage lists)
+  const r = release({extra: {[OTHER]: {countinghouse: {role: 'scenario', calls: ['ch-step-redact/redactService.redact', 'ch-access-github/githubService.listRuns']}}}});
+  const h = home();
+  const io = fakeIo({env: {COUNTINGHOUSE_HOME: h, CH_LOCAL_DEV: '1'}, exec: npm()});
+  const allow = {...r.allow, pins: {}, runtime: {...r.allow.runtime, lockfile: null}};
+  assert.strictEqual(await install({pack: 'ci-failure-triage', from: r.from, unreleasedPins: pinsFile(r, {pins: r.pins, runtimeLockfile: r.lockfile})}, io, allow), 2);
+  assert.match(io.err, new RegExp(`the pack other lists ${OTHER}, which calls @countinghouse/ch-access-github: the pack must list @countinghouse/ch-access-github too`));
+  assert.deepStrictEqual(io.execs, []);
+});
+
 test('--unreleased-pins needs CH_LOCAL_DEV=1', async () => {
   const r = release(); const h = home();
   const allow = {...r.allow, pins: {}, runtime: {...r.allow.runtime, lockfile: null}};

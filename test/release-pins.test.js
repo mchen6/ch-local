@@ -114,6 +114,20 @@ test('the packs, the module descriptions and the runtime: exact shapes, nothing 
   assert.match(String(problemOf(v1)), /version 2|v must be 2|\bv\b/);
 });
 
+test('each pack lists every module its own modules call: a call to a module only another pack lists is refused, as a fresh home with that pack alone would lack it', () => {
+  const ACCESS = '@countinghouse/ch-access-github';
+  const OTHER = '@countinghouse/ch-pack-other';
+  const d = shipped();
+  d.packs['other-pack'] = {modules: [OTHER]};
+  d.modules[OTHER] = {role: 'scenario', credentials: [], calls: [ACCESS], confirmSettings: {}};
+  assert.strictEqual(problemOf(d), `release-pins.json: the pack other-pack lists ${OTHER}, which calls ${ACCESS}: the pack must list ${ACCESS} too`);
+  // (listed by both packs: one module, installed once)
+  d.packs['other-pack'].modules = [ACCESS, OTHER];
+  assert.strictEqual(problemOf(d), undefined);
+  // (the shipped file and every pack in it: each closed)
+  assert.strictEqual(problemOf(shipped()), undefined);
+});
+
 test('what a new release adds that needs the user\'s yes, for the installed packs: a module, a credential destination, a new caller of a key, a confirm setting changed', () => {
   const ACCESS = '@countinghouse/ch-access-github';
   const TRIAGE = '@countinghouse/ch-pack-ci-failure-triage';

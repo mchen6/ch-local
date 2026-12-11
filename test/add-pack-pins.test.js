@@ -333,6 +333,8 @@ test('install: a home that changed before the lock places what it now needs', as
 test('install --pack again: its own modules are not "shared", and the way back is only said when another pack keeps it', async (t) => {
   const ACCESS = '@countinghouse/ch-access-github';
   const otherCalls = {extra: {[OTHER]: {countinghouse: {role: 'scenario', calls: ['ch-step-redact/redactService.redact', 'ch-access-github/githubService.listRuns']}}}};
+  // (a pack lists every module it calls: other lists ch-access-github too)
+  const callingRelease = (opts) => { const r = release(opts); r.allow.packs.other = {modules: [...r.allow.packs.other.modules, ACCESS]}; return r; };
   const reinstall = async (h, r, opts = {}) => {
     const a = Object.assign(fakeIo({env: h.env, exec: npm(), answers: opts.answers || []}), {interactive: opts.interactive === true});
     const code = await install({pack: 'ci-failure-triage', from: r.from, unreleasedPins: pinsFile(r)}, a, {...r.allow, pins: {}, runtime: {...r.allow.runtime, lockfile: null}});
@@ -344,15 +346,17 @@ test('install --pack again: its own modules are not "shared", and the way back i
     assert.strictEqual(code, 0, io.err);
     assert.doesNotMatch(io.out, /it shares/);
   });
-  await t.test('Question A on a reinstall: no way back that remove-pack would not keep', async () => {
-    const h = await devHome(release(otherCalls));
-    assert.strictEqual((await h.add(release(otherCalls))).code, 0);
-    const {code, io} = await reinstall(h, release({versions: {[ACCESS]: '1.0.0'}, ...otherCalls}), {interactive: true, answers: ['y']});
+  // (a caller in a pack that does not list the module can't be installed
+  // (packsProblem), so another pack's caller keeps its version: the way back
+  // remove-pack gives is real)
+  await t.test('Question A on a reinstall: the way back is said, as another pack calling it keeps the older version', async () => {
+    const h = await devHome(callingRelease(otherCalls));
+    assert.strictEqual((await h.add(callingRelease(otherCalls))).code, 0);
+    const {code, io} = await reinstall(h, callingRelease({versions: {[ACCESS]: '1.0.0'}, ...otherCalls}), {interactive: true, answers: ['y']});
     assert.strictEqual(code, 0, io.err);
     assert.match(io.out, /^updated ch-access-github 0\.1\.0 -> 1\.0\.0$/m);
-    assert.match(io.out, /^ch-pack-other 0\.3\.0 was written for 0\.1\.x and still loads$/m);
-  });
-});
+    assert.match(io.out, /^ch-pack-other 0\.3\.0 was written for 0\.1\.x and still loads; if it stops working, `node ".*" remove-pack ci-failure-triage` puts ch-access-github back to 0\.1\.0, unless a pack added later relies on the newer version$/m);
+  });});
 
 // The reviewer's high review of #94, 2: unknown is never "no callers".
 test('a breaking update whose callers cannot be read is refused, never taken for uncalled', async (t) => {
