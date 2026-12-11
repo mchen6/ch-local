@@ -10,7 +10,7 @@
         "source": "git-subdir",
         "url": "https://github.com/mchen6/ch-local.git",
         "path": "clients/claude-code",
-        "ref": "v1.0.1"
+        "ref": "v1.0.2"
       },
       "description": "countinghouse packs for Claude Code: ci_failure_triage answers why CI failed, with a receipt of what was read and returned; sentry_to_linear files a Sentry organization's unresolved errors in Linear, as new issues or comments, and lists what it doesn't write, with drafts to copy."
     }

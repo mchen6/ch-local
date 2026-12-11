@@ -1,9 +1,16 @@
 {
   "v": 2,
   "release": {
-    "security": null,
+    "security": {
+      "fixes": "the redact step masks more secrets and card numbers"
+    },
     "notes": [
-      "the default request time limit is 60s (it was 30s); a value you set yourself is kept"
+      "A secret's value at the start of a line (a YAML key or list item, an INI or .env line) is masked to the line's end or its closing quote.",
+      "More is masked on lines with invisible characters.",
+      "More forms of JWTs, of credentials in URLs, of private key blocks and of card numbers are masked.",
+      "Hardening of how the step scans a line.",
+      "Fewer false masks: a 13-digit number starting with 1 is kept as a millisecond time, so a JSON log record keeps its time.",
+      "A row or table of numbers can be masked as a card when a stretch of its digits passes the card check."
     ]
   },
   "self": {
@@ -35,14 +42,14 @@
         "": {
           "name": "countinghouse-home-app",
           "dependencies": {
-            "@countinghouse/ch-local": "file:tarballs/countinghouse-ch-local-1.0.1.tgz",
+            "@countinghouse/ch-local": "file:tarballs/countinghouse-ch-local-1.0.2.tgz",
             "countinghouse": "file:tarballs/countinghouse-8.0.0.tgz"
           }
         },
         "node_modules/@countinghouse/ch-local": {
-          "version": "1.0.1",
-          "resolved": "file:tarballs/countinghouse-ch-local-1.0.1.tgz",
-          "integrity": "sha512-QpRh0NCNoIUvZSbWhxyZ3Ihg7uG7eJ77XgQ4KYVLBuChUU/sqqM16gSMN/J9L+E3V6YInAT46yWRdP3fPGp2AQ==",
+          "version": "1.0.2",
+          "resolved": "file:tarballs/countinghouse-ch-local-1.0.2.tgz",
+          "integrity": "sha512-nCspOo4a9IPmRqNFsn+0yuqMsVgdLpiSvPW/KN+65P7RLcMuofY3s96Sy2jUEzO+SUrDr/YJ34uOEfrlfmOmcg==",
           "bundleDependencies": [
             "@sigstore/bundle",
             "@sigstore/core",
@@ -4145,13 +4152,13 @@
       "tag": "v0.3.2"
     },
     "@countinghouse/ch-step-redact": {
-      "version": "0.2.5",
-      "integrity": "sha512-iV2cB/dbdaH7D99syFy9iD2mOXrzK7AWPXQWSkF7/HmkM8oSIeTVG3BkEFIvro08bczNcE25ffie7dGMtGZesQ==",
+      "version": "0.2.8",
+      "integrity": "sha512-p0hA59Wqan4J5ffEyuNrYshd52XVI5C8KxP79vIinwB48BSOtTxoVjrOAAdMy39d65gYljjaEDL7+H8E78gVFw==",
       "repository": "mchen6/ch-step-redact",
       "repositoryId": 1454653978,
       "ownerId": 1168741,
       "workflow": ".github/workflows/publish.yml",
-      "tag": "v0.2.5"
+      "tag": "v0.2.8"
     },
     "@countinghouse/ch-step-log-clean": {
       "version": "0.2.5",
@@ -4280,7 +4287,7 @@
     "@countinghouse/ch-step-failure-signature": "0.2.2",
     "@countinghouse/ch-step-log-clean": "0.2.5",
     "@countinghouse/ch-step-owner-hint": "0.1.3",
-    "@countinghouse/ch-step-redact": "0.2.5",
+    "@countinghouse/ch-step-redact": "0.2.8",
     "@countinghouse/ch-step-report": "0.4.6"
   }
 }
