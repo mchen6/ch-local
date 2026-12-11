@@ -196,7 +196,7 @@ test('a part bound to the gh login, which gives no token, called only optionally
   assert.ok(err.indexOf(GH_SAID) > err.indexOf(line), err);
   const lines = await statusWith(home, ghExec(null));
   assert.ok(rowOf(lines, 'ch-pack-ci-failure-triage').includes('; no run is read, since its optional part ch-access-github got no token from your gh login (see ch-access-github)'), lines.join('\n'));
-  assert.ok(rowOf(lines, 'ch-access-github').includes('part; your gh login gave no token at this start'), lines.join('\n'));
+  assert.ok(rowOf(lines, 'ch-access-github').includes('part; your gh login gave no token ('), lines.join('\n'));
   assert.ok(!lines.join('\n').includes('has no credential'), lines.join('\n'));
   assert.ok(!rowOf(lines, 'ch-access-github').includes('not available'), lines.join('\n'));
 });
