@@ -140,9 +140,16 @@ those are dropped anyway (below).
    upgrade` installs it: every installed pack the release lists moves to its
    pins, whichever way each module's version moves. A module moving, forward
    or back, never holds an automatic upgrade back, but none is silent:
-   - the session line names each module moved back and each a pack no longer
-     lists (one another pack keeps "stays running through" it);
-   - history records the moves and the drops.
+   - the session line names the runtime or a module moved back and each
+     module a pack no longer lists (one another pack keeps "stays running
+     through" it), with the other lines to act on (a credential, the shim),
+     first; then the runtime's forward move and the modules moved forward,
+     each with its packs, last,
+     so a notice the runtime cuts at 200 characters loses the forward moves
+     first;
+   - `ch-local upgrade`'s preview lists the runtime's move with the modules'
+     ("its runtime and modules move:");
+   - history records the moves, the drops and the runtime's move.
 
    A home whose record can't be read is never upgraded automatically. It
    says so without naming a path, and records it in history. A home an
@@ -318,7 +325,7 @@ failure changes nothing that's installed.
 
 | Outcome | Announced as |
 |---|---|
-| installed | `upgraded ch-local <a> -> <b> (<the packages that changed>); ch-local rollback undoes it` |
+| installed | `upgraded ch-local <a> -> <b>; ch-local rollback undoes it`, then the lines to act on, then the runtime's and the modules' forward moves |
 | nothing newer | nothing for `auto`; `everything is up to date` for `upgrade` |
 | a major version | `ch-local <b> is a major upgrade: run ch-local upgrade to install it` |
 | something new to agree to | `ch-local <b> adds <a package, credential or origin>: run ch-local upgrade to see it and install` |

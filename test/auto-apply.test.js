@@ -227,6 +227,31 @@ test('L4: a home changed while the automatic upgrade was prepared: not installed
   }
 });
 
+// R-chlocal-upgrade-line-moves: the runtime's move and each module moved
+// forward, with its packs, are named too, and the runtime's move recorded
+test('an automatic upgrade that moves the runtime and a module forward names both in its line', async() => {
+  const now = Date.now();
+  const REDACT = '@countinghouse/ch-step-redact';
+  const w = await npmWorld(release({versions: {countinghouse: '9.0.0', [REDACT]: '0.2.0'}}), {version: TO, at: new Date(now - 100 * H)});
+  try {
+    const h = home();
+    // the running release is the one installed: the runtime at 8.0.0, ch-step-redact at its 0.1.0
+    const r0 = release();
+    const back = (m) => ({...w.pinsDoc.pins[m], version: r0.pins[m].version, integrity: r0.pins[m].integrity});
+    const pins = {...w.pinsDoc.pins, countinghouse: back('countinghouse'), [REDACT]: back(REDACT)};
+    const first = await run(h, w, {now, pins});
+    assert.strictEqual(first.outcome, 'waiting', first.line);
+    const r = await run(h, w, {now: now + 73 * H, pins});
+    assert.strictEqual(r.outcome, 'installed', r.line);
+    // (last on the line, after the parts to act on)
+    assert.match(r.line, /; the countinghouse runtime moved 8\.0\.0 -> 9\.0\.0; the packs' modules moved: ch-step-redact 0\.1\.0 -> 0\.2\.0 \(ci-failure-triage\)$/);
+    const last = historyOf(h).filter((e) => e.outcome === 'installed').pop();
+    assert.deepStrictEqual(last.runtime, {from: '8.0.0', to: '9.0.0', back: false});
+  } finally {
+    await w.close();
+  }
+});
+
 // the Reviewer's high on L4, 1: a module moving back, and one a pack no
 // longer lists, hold nothing, but the session line names them and history
 // records them
@@ -249,6 +274,42 @@ test('L4: an automatic upgrade that moves a module back and drops one says each,
     const last = historyOf(h).filter((e) => e.outcome === 'installed').pop();
     assert.deepStrictEqual(last.moves, [{module: REDACT, from: '0.1.0', to: '0.0.9', back: true, packs: ['ci-failure-triage']}]);
     assert.deepStrictEqual(last.dropped, [{module: REDACT, packs: ['other'], keptBy: ['ci-failure-triage']}]);
+  } finally {
+    await w.close();
+  }
+});
+
+// R-chlocal-upgrade-line-moves (business's order): the parts to act on come
+// before the runtime's and the forward moves, so a notice the runtime cuts at
+// 200 characters keeps them. (A home with no credential to ask for and a
+// valid shim.json, so a module moved back is the one part to act on; the
+// first 200 counted as a default home's line has them, its rollback command
+// `ch-local rollback`, whatever the test home's path.)
+test('a line over 200 characters keeps a module moved back within its first 200, before the runtime\'s and forward moves', async() => {
+  const now = Date.now();
+  const REDACT = '@countinghouse/ch-step-redact';
+  const OTHER = '@countinghouse/ch-pack-other';
+  // (other's scenario now calls only ch-step-other: a pack lists every module its modules call)
+  const others = {[OTHER]: {countinghouse: {role: 'scenario', calls: ['ch-step-other/otherService.go']}}};
+  const w = await npmWorld(release({versions: {countinghouse: '9.0.0', [REDACT]: '0.0.9', [OTHER]: '0.3.1'}, extra: others}), {version: TO, at: new Date(now - 100 * H)});
+  try {
+    const h = home({packs: ['other']});
+    require('../lib/shim-config').writeShimJson(h, {node: process.execPath, env: {}, platform: process.platform});
+    // the running release is the one installed: the runtime at 8.0.0, ch-step-redact at 0.1.0, ch-pack-other at 0.3.0
+    const r0 = release();
+    const back = (m) => ({...w.pinsDoc.pins[m], version: r0.pins[m].version, integrity: r0.pins[m].integrity});
+    const pins = {...w.pinsDoc.pins, countinghouse: back('countinghouse'), [REDACT]: back(REDACT), [OTHER]: back(OTHER)};
+    const first = await run(h, w, {now, pins});
+    assert.strictEqual(first.outcome, 'waiting', first.line);
+    const r = await run(h, w, {now: now + 73 * H, pins});
+    assert.strictEqual(r.outcome, 'installed', r.line);
+    const rollback = /^upgraded ch-local \S+ -> \S+; (.+) undoes it;/.exec(r.line)[1];
+    const shift = [...rollback].length - [...'ch-local rollback'].length;
+    assert.ok([...r.line].length - shift > 200, r.line);
+    const moved = ' undoes it; ch-step-redact moved back 0.1.0 -> 0.0.9 (other)';
+    assert.ok([...r.line].slice(0, 200 + shift).join('').includes(moved), r.line);
+    // then the runtime's and the forward moves, last, in full on the line
+    assert.ok(r.line.endsWith(`${moved}; the countinghouse runtime moved 8.0.0 -> 9.0.0; the packs' modules moved: ch-pack-other 0.3.0 -> 0.3.1 (other)`), r.line);
   } finally {
     await w.close();
   }
