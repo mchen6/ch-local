@@ -1086,8 +1086,9 @@ test('a pack that drops a module another pack moves reloads in the same group as
   const s = await running();
   assert.strictEqual(await addPack({pack: 'other', from: s.r.from}, s.cmd(), s.r.allow), 0);
   await until(() => s.requests.some((m) => m.type === 'load' && m.name === '@countinghouse/ch-pack-other'));
-  // ci-failure-triage moves ch-step-redact to 0.2.0; other no longer takes it
-  const r2 = release({versions: {'@countinghouse/ch-step-redact': '0.2.0', '@countinghouse/ch-step-other': '0.2.1'}});
+  // ci-failure-triage moves ch-step-redact to 0.2.0; other no longer takes it, nor calls it (a pack lists every module it calls)
+  const r2 = release({versions: {'@countinghouse/ch-step-redact': '0.2.0', '@countinghouse/ch-step-other': '0.2.1', '@countinghouse/ch-pack-other': '0.3.1'},
+    extra: {'@countinghouse/ch-pack-other': {countinghouse: {role: 'scenario', calls: ['ch-step-other/otherService.go']}}}});
   r2.allow.packs.other = {...r2.allow.packs.other, modules: r2.allow.packs.other.modules.filter((n) => n !== '@countinghouse/ch-step-redact')};
   assert.strictEqual(await install({pack: 'ci-failure-triage', from: r2.from}, s.cmd(), r2.allow), 0);
   await until(() => s.requests.some((m) => m.type === 'reload'));
