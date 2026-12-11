@@ -1265,3 +1265,37 @@ test('a module with a key stored whose remote now names no tools, or is refused:
     assert.ok(l.out.split('\n').includes(`ch-access-other  ${VAR}  ${AT}  stored  (${said})`), l.out);
   }
 });
+
+// a declaration ch-local cannot read: not loaded, said at install's end and by list in ch-local's own words (every
+// such problem is one of its own texts), with a key stored or none
+test('a module whose declaration cannot be read: install\'s end and list say it is not loaded, and why', async () => {
+  const {askMissing} = require('../lib/credentials-command');
+  const {storeModule, FIXTURE_HELD} = require('./store-helpers');
+  const OTHER = '@countinghouse/ch-access-other';
+  const AT = 'https://other.example.invalid';
+  const spoil = {
+    'it declares more than one credential': (h) => storeModule(h, OTHER, '1.0.0', {countinghouse: {role: 'part', remotes: [remote(`${AT}/a/`), {...remote(`${AT}/b/`), credential: 'OTHER_TOKEN'}]}}),
+    'its remote declaration cannot be read': (h) => storeModule(h, OTHER, '1.0.0', {countinghouse: {role: 'part', remotes: [{...remote(`${AT}/mcp/`), credential: 'not a variable'}]}}),
+    'its files are missing; run `': (h) => fs.rmSync(path.join(h, 'module-store', '@countinghouse', 'ch-access-other', '1.0.0'), {recursive: true}),
+  };
+  for (const [why, make] of Object.entries(spoil)) {
+    for (const keyed of [false, true]) {
+      const h = home({extra: {[OTHER]: `${AT}/mcp/`}});
+      if (keyed) store.bind(h, OTHER, VAR, {origin: AT, source: 'stored', value: made()}, {held: FIXTURE_HELD});
+      make(h);
+      const f = io(h, {terminal: false});
+      await askMissing(f, [OTHER]);
+      const lines = (f.out + f.err).split('\n').filter((x) => x.startsWith('ch-access-other '));
+      assert.strictEqual(lines.length, 1, f.out + f.err);
+      assert.ok(lines[0].startsWith(`ch-access-other is not loaded: ${why}`), lines[0]);
+      // (list reads only modules whose files are in place: one whose files are missing isn't among them)
+      if (why.startsWith('its files are missing')) continue;
+      const l = io(h);
+      assert.strictEqual(await credentials({action: 'list'}, l), 0);
+      const row = l.out.split('\n').filter((x) => x.startsWith('ch-access-other '));
+      assert.strictEqual(row.length, 1, l.out);
+      assert.ok(keyed ? row[0].startsWith(`ch-access-other  ${VAR}  ${AT}  stored  (not loaded: ${why}`) : row[0].startsWith(`ch-access-other is not loaded: ${why}`), row[0]);
+      assert.doesNotMatch(l.out, /undefined/);
+    }
+  }
+});
