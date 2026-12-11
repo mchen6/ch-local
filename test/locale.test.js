@@ -102,15 +102,19 @@ test('the language chosen for a stream: the setting, a terminal, and no --englis
     ['zh-CN', 'en', 'en', 'en', 'en', 'en']);
 });
 
-test('ch-local ships its language data: zh-CN, every entry an id of the table that passes its checks', () => {
+test('ch-local ships its language data: zh-CN, every entry an id of the table that passes its checks, or one of countinghouse\'s forms', () => {
   const pkg = require('../package.json');
   assert.ok(pkg.files.includes('locales/'), JSON.stringify(pkg.files));
   const got = locale.load('zh-CN');
-  assert.deepStrictEqual([got.broken, got.dropped, got.stale], [false, [], []], 'every entry shipped passes its checks');
-  // (every English id is translated or not yet: an entry in the data is never one the table lacks, never failing)
   const data = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'locales', 'zh-CN.json'), 'utf8'));
+  // (countinghouse's own forms: the runtime checks them against its English, and the acceptance run checks that it takes every one)
+  const runtime = Object.keys(data).filter((id) => id.startsWith('runtime.form.'));
+  assert.ok(runtime.length > 0, 'countinghouse\'s forms are in the data');
+  assert.ok(runtime.every((id) => /^[0-9a-f]{16}$/.test(data[id].en) && typeof data[id].text === 'string' && data[id].text !== '' && !data[id].text.includes('\n')), 'each in its shape');
+  assert.deepStrictEqual([got.broken, got.dropped, got.stale], [false, runtime, []], 'every entry of ch-local\'s own passes its checks; countinghouse\'s are not its own');
+  // (every English id is translated or not yet: an entry in the data is never one the table lacks, never failing)
   const table = require('../lib/messages/en');
-  assert.ok(Object.keys(data).every((id) => Object.prototype.hasOwnProperty.call(table, id) && got.texts.has(id)));
+  assert.ok(Object.keys(data).filter((id) => !runtime.includes(id)).every((id) => Object.prototype.hasOwnProperty.call(table, id) && got.texts.has(id)));
   assert.deepStrictEqual(fs.readdirSync(path.join(__dirname, '..', 'locales')), ['zh-CN.json'], 'the folder holds language data only');
 });
 
@@ -240,7 +244,7 @@ test('with the shipped data, uninstall asks in zh-CN at a terminal, and in Engli
   assert.strictEqual(await ask({env: {COUNTINGHOUSE_HOME: home, CH_LOCAL_ENGLISH: '1'}}), `Remove the client entries and ch-local's files in ${home}? (yes/no) `);
   // (every question the table has is in the data, each current: none waits for its translation)
   const table = require('../lib/messages/en');
-  assert.deepStrictEqual(Object.keys(data), Object.keys(table));
+  assert.deepStrictEqual(Object.keys(data).filter((id) => !id.startsWith('runtime.form.')), Object.keys(table));
   // (the gh offer's question with each of its rights sentences, all in the data's words: never half English)
   const say = locale.renderer({language: 'zh-CN', tty: true});
   for (const rights of ['value.ghWrite', 'value.ghFineGrained', 'value.ghUnknown']) {
