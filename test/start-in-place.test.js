@@ -1234,7 +1234,7 @@ test('module-stopped: dropped, recorded in run.json, told once; not loaded again
 test('module-stopped at start (its plan refused): never loaded in place; a fresh start tries it again', async () => {
   const s = await running();
   s.ask({type: 'module-stopped', name: SCENARIO, code: 'TOOL_NAME_TAKEN', when: 'start'});
-  await until(() => notices(s).some(([, t]) => t === 'ch-pack-ci-failure-triage stopped (TOOL_NAME_TAKEN); restart your client'));
+  await until(() => notices(s).some(([, t]) => t === 'ch-pack-ci-failure-triage is not loaded: its load failed (TOOL_NAME_TAKEN); restart your client to try it again'));
   assert.ok(s.history().some((h) => h.module === SCENARIO && h.change === 'stopped' && h.when === 'start'));
   fs.writeFileSync(path.join(s.home, 'settings.json'), JSON.stringify({version: 1, values: {requestTimeout: 20000}}));
   await until(() => s.requests.some((m) => m.type === 'set' && m.name === 'requestTimeout'));
@@ -1250,6 +1250,165 @@ test('module-stopped at start (its plan refused): never loaded in place; a fresh
   } finally {
     again.end();
     await again.done;
+  }
+});
+
+// A module whose load failed at the runtime's start carries the runtime's own
+// sentence (reason): said in the notice and kept in run.json for status, the
+// part that failed named; one of another shape is not shown, and the code is
+// said instead.
+test('module-stopped at start with the runtime\'s sentence: the notice and run.json say why, the failed part named', async () => {
+  const FAILED = 'handlers/svc/run.js: its load stopped (SyntaxError)';
+  const PART = '@countinghouse/ch-step-dedupe';
+  const CASES = [
+    [`Module load failed: ${SCENARIO} ${FAILED}`, FAILED, {module: SCENARIO, why: FAILED}],
+    [`Module load failed: ${PART} ${FAILED}`, `ch-step-dedupe ${FAILED}`, {module: PART, why: FAILED}],
+    // (the runtime's own words where the error has no code)
+    [`Module load failed: ${SCENARIO} api.json could not be read (not JSON)`, 'api.json could not be read (not JSON)', {module: SCENARIO, why: 'api.json could not be read (not JSON)'}],
+    [`Module load failed: ${PART} its load stopped (no error code)`, 'ch-step-dedupe its load stopped (no error code)', {module: PART, why: 'its load stopped (no error code)'}],
+    [undefined, 'its load failed (LOAD_MODULE_FAIL)', {}],
+    // (of another shape, or longer than the runtime sends: the code)
+    ['another sentence', 'its load failed (LOAD_MODULE_FAIL)', {}],
+    [`Module load failed: ${SCENARIO} two\nlines`, 'its load failed (LOAD_MODULE_FAIL)', {}],
+    [`Module load failed: ${SCENARIO} ${FAILED}; run another command`, 'its load failed (LOAD_MODULE_FAIL)', {}],
+    [`Module load failed: ${SCENARIO} handlers/svc/a b.js: its load stopped (SyntaxError)`, 'its load failed (LOAD_MODULE_FAIL)', {}],
+    [`Module load failed: No Name ${FAILED}`, 'its load failed (LOAD_MODULE_FAIL)', {}],
+    [`Module load failed: ${SCENARIO} ${'x'.repeat(500)}`, 'its load failed (LOAD_MODULE_FAIL)', {}],
+    [{text: FAILED}, 'its load failed (LOAD_MODULE_FAIL)', {}]
+  ];
+  for (const [reason, why, kept] of CASES) {
+    const s = await running();
+    try {
+      s.ask({type: 'module-stopped', name: SCENARIO, code: 'LOAD_MODULE_FAIL', when: 'start', reason});
+      const said = `ch-pack-ci-failure-triage is not loaded: ${why}; restart your client to try it again`;
+      await until(() => notices(s).some(([, t]) => t === said));
+      const run = JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8'));
+      assert.deepStrictEqual(run.stopped, {[SCENARIO]: 'LOAD_MODULE_FAIL'});
+      assert.deepStrictEqual(run.notLoaded, {[SCENARIO]: {code: 'LOAD_MODULE_FAIL', ...kept}});
+      assert.ok(s.history().some((h) => h.module === SCENARIO && h.change === 'stopped' && h.when === 'start' && h.notice === said));
+    } finally {
+      s.end();
+      await s.done;
+    }
+  }
+});
+
+test('a pack that failed at the start stays so in run.json until a load of it lands: a new version refused in place says its own reason', async () => {
+  const FAILED = 'handlers/svc/run.js: its load stopped (SyntaxError)';
+  let next = {ok: false, code: 'LOAD_MODULE_FAIL', message: `Module load failed: ${SCENARIO} api.json could not be read (not JSON)`};
+  const s = await running({answer: (m) => (m.type === 'load' ? next : {ok: true})});
+  try {
+    const run = () => JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8'));
+    s.ask({type: 'module-stopped', name: SCENARIO, code: 'LOAD_MODULE_FAIL', when: 'start', reason: `Module load failed: ${SCENARIO} ${FAILED}`});
+    await until(() => (run().notLoaded || {})[SCENARIO] != null);
+    const to = async (version) => {
+      const r = release({versions: {[SCENARIO]: version}});
+      assert.strictEqual(await install({pack: 'ci-failure-triage', from: r.from}, s.cmd(), r.allow), 0);
+    };
+    await to('0.1.1');
+    await until(() => run().notLoaded[SCENARIO] != null && run().notLoaded[SCENARIO].why !== FAILED);
+    assert.deepStrictEqual(run().notLoaded, {[SCENARIO]: {code: 'LOAD_MODULE_FAIL', module: SCENARIO, why: 'api.json could not be read (not JSON)'}});
+    next = {ok: true};
+    await to('0.1.2');
+    await until(() => run().loaded[SCENARIO] === '0.1.2');
+    assert.deepStrictEqual(run().notLoaded, {});
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
+test('a pack added while running whose first load is refused: run.json says it is not loaded, and why; one the runtime did not take, or did not answer, says nothing', async () => {
+  const OTHER = '@countinghouse/ch-pack-other';
+  const WHY = 'api.json could not be read (not JSON)';
+  const CASES = [
+    [{ok: false, code: 'LOAD_MODULE_FAIL', message: `Module load failed: ${OTHER} ${WHY}`}, {[OTHER]: {code: 'LOAD_MODULE_FAIL', module: OTHER, why: WHY}}],
+    [{ok: false, code: 'TOOL_NAME_TAKEN', message: 'another sentence'}, {[OTHER]: {code: 'TOOL_NAME_TAKEN'}}],
+    [{ok: false, code: 'CONTROL_NO_ANSWER'}, {}],
+    [{ok: false, code: 'CONTROL_BUSY'}, {}]
+  ];
+  for (const [answer, expected] of CASES) {
+    const s = await running({answer: (m) => (m.type === 'load' ? answer : {ok: true})});
+    try {
+      assert.strictEqual(await addPack({pack: 'other', from: s.r.from}, s.cmd(), s.r.allow), 0);
+      await until(() => s.history().some((h) => h.module === OTHER && h.problem != null));
+      // (a later change applied: what the load left in run.json is final)
+      await settled(s);
+      const run = JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8'));
+      assert.deepStrictEqual(run.notLoaded || {}, expected, answer.code);
+    } finally {
+      s.end();
+      await s.done;
+    }
+  }
+});
+
+// (two answers of a runtime that speaks the codes mean it loaded nothing and changed nothing: the reason stays)
+test('a pack that is not loaded keeps its reason when the runtime is busy with another operation or still unloading a part', async () => {
+  for (const code of ['CONTROL_OPERATION_UNDER_WAY', 'CONTROL_STILL_UNLOADING']) {
+    const s = await running({codes: NEW_CODES, answer: (m) => (m.type === 'load' ? {ok: false, code, message: 'x'} : {ok: true})});
+    try {
+      const run = () => JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8'));
+      s.ask({type: 'module-stopped', name: SCENARIO, code: 'LOAD_MODULE_FAIL', when: 'start'});
+      await until(() => (run().notLoaded || {})[SCENARIO] != null);
+      const r = release({versions: {[SCENARIO]: '0.1.1'}});
+      assert.strictEqual(await install({pack: 'ci-failure-triage', from: r.from}, s.cmd(), r.allow), 0);
+      await until(() => s.history().some((h) => h.module === SCENARIO && h.problem != null));
+      await settled(s);
+      assert.deepStrictEqual(run().notLoaded, {[SCENARIO]: {code: 'LOAD_MODULE_FAIL'}}, code);
+    } finally {
+      s.end();
+      await s.done;
+    }
+  }
+});
+
+test('a new version refused while the earlier one runs: run.json does not say the pack is not loaded', async () => {
+  const s = await running({answer: (m) => (m.type === 'reload' || m.type === 'load' ? {ok: false, code: 'LOAD_MODULE_FAIL', message: `Module load failed: ${SCENARIO} its load stopped (Error)`} : {ok: true})});
+  try {
+    const run = () => JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8'));
+    const was = run().loaded[SCENARIO];
+    const r = release({versions: {[SCENARIO]: '0.1.1'}});
+    assert.strictEqual(await install({pack: 'ci-failure-triage', from: r.from}, s.cmd(), r.allow), 0);
+    await until(() => s.history().some((h) => h.module === SCENARIO && h.problem != null));
+    await settled(s);
+    assert.strictEqual(run().loaded[SCENARIO], was);
+    assert.deepStrictEqual(run().notLoaded || {}, {});
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
+// (the runtime cuts a notice at 200 characters: what to do is never what goes)
+test('a load that failed at the start, its sentence long: the notice is cut in the sentence, what to do whole', async () => {
+  const FAILED = `handlers/${'s'.repeat(100)}/${'a'.repeat(100)}.js: its load stopped (SyntaxError)`;
+  for (const shared of [false, true]) {
+    const s = await running({shared, deep: true});
+    try {
+      s.ask({type: 'module-stopped', name: SCENARIO, code: 'LOAD_MODULE_FAIL', when: 'start', reason: `Module load failed: ${SCENARIO} ${FAILED}`});
+      const act = shared ? `run \`${chLocal(layout({COUNTINGHOUSE_HOME: s.home}), 'restart')}\` to try it again` : 'restart your client to try it again';
+      await until(() => notices(s).some(([, t]) => t.startsWith('ch-pack-ci-failure-triage') && t.endsWith(act)));
+      const told = notices(s).map(([, t]) => t).find((t) => t.endsWith(act));
+      assert.ok([...told].length <= 200, told);
+      // (the history keeps the whole sentence)
+      assert.ok(s.history().some((h) => h.change === 'stopped' && h.notice === `ch-pack-ci-failure-triage is not loaded: ${FAILED}; ${act}`));
+    } finally {
+      s.end();
+      await s.done;
+    }
+  }
+});
+
+test('module-stopped at a restart: stopped, whatever else it carries', async () => {
+  const s = await running();
+  try {
+    s.ask({type: 'module-stopped', name: SCENARIO, code: 'MODULE_SUSPENDED', when: 'restart', reason: `Module load failed: ${SCENARIO} its load stopped (Error)`});
+    await until(() => notices(s).some(([, t]) => t === STOPPED));
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8')).notLoaded, {});
+  } finally {
+    s.end();
+    await s.done;
   }
 });
 
@@ -2580,6 +2739,71 @@ test('ownSeen: a new key is not a restart where the settings turn the next start
   }
 });
 
+test('ownSeen: an own module refused while the runtime runs carries the runtime\'s sentence; one of another shape, or none, only the code', {skip: OWN_SKIP}, async () => {
+  const WHY = 'handlers/svc/run.js: its load stopped (SyntaxError)';
+  for (const [message, kept] of [[`Module load failed: my-tool ${WHY}`, {module: 'my-tool', why: WHY}], [`Module load failed: my-tool ${WHY}; run another command`, {}], [undefined, {}]]) {
+    const s = await running({answer: (m) => (m.type === 'load' && named(m) === 'my-tool' ? {ok: false, code: 'LOAD_MODULE_FAIL', message} : {ok: true})});
+    try {
+      const seen = () => (JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8')).ownSeen || {})['my-tool'];
+      const a = placeOwn(s.home, 'my-tool');
+      writeOwnRecord(a.where, {v: 1, modules: {'my-tool': a.entry}});
+      await until(() => seen() != null);
+      assert.deepStrictEqual(seen(), {addedAt: a.entry.addedAt, state: 'refused', code: 'LOAD_MODULE_FAIL', ...kept}, String(message));
+    } finally {
+      s.end();
+      await s.done;
+    }
+  }
+});
+
+// (each apply sends a refused load again: one the runtime did not take says nothing new of it, so the refusal stands;
+// the same module added again is not the one it refused)
+test('ownSeen: an own module refused, then its next load not taken: still refused, until it is added again', {skip: OWN_SKIP}, async () => {
+  for (const code of ['CONTROL_BUSY', 'CONTROL_SEND_FAILED', 'CONTROL_OPERATION_UNDER_WAY']) {
+    let next = {ok: false, code: 'LOAD_MODULE_FAIL', message: 'x'};
+    const s = await running({codes: NEW_CODES, answer: (m) => (m.type === 'load' && named(m) === 'my-tool' ? next : {ok: true})});
+    try {
+      const run = () => JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8'));
+      const seen = () => (run().ownSeen || {})['my-tool'] || {};
+      const a = placeOwn(s.home, 'my-tool');
+      writeOwnRecord(a.where, {v: 1, modules: {'my-tool': a.entry}});
+      await until(() => seen().state === 'refused');
+      next = {ok: false, code, message: 'x'};
+      const asks = ownAsks(s).length;
+      await settled(s);
+      await until(() => ownAsks(s).length > asks);
+      await settled(s);
+      assert.deepStrictEqual(seen(), {addedAt: a.entry.addedAt, state: 'refused', code: 'LOAD_MODULE_FAIL'}, code);
+      const later = new Date(Date.parse(a.entry.addedAt) + 1000).toISOString();
+      writeOwnRecord(a.where, {v: 1, modules: {'my-tool': {...a.entry, addedAt: later}}});
+      await until(() => seen().addedAt === later);
+      assert.deepStrictEqual(seen(), {addedAt: later, state: 'restart'}, code);
+    } finally {
+      s.end();
+      await s.done;
+    }
+  }
+});
+
+// (the refusal was this runtime's: once the home holds another release, the next start decides)
+test('ownSeen: an own module the runtime refused, then another release installed: one a restart loads', {skip: OWN_SKIP}, async () => {
+  const s = await running({answer: (m) => (m.type === 'load' && named(m) === 'my-tool' ? {ok: false, code: 'MODULE_INVALID'} : {ok: true})});
+  try {
+    const seen = () => (JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8')).ownSeen || {})['my-tool'] || {};
+    const a = placeOwn(s.home, 'my-tool');
+    writeOwnRecord(a.where, {v: 1, modules: {'my-tool': a.entry}});
+    await until(() => seen().state === 'refused');
+    stale(s);
+    const r2 = otherRelease({versions: {'@countinghouse/ch-step-redact': '0.2.0'}});
+    assert.strictEqual(await install({pack: 'ci-failure-triage', from: r2.from}, s.cmd(), r2.allow), 0);
+    await until(() => seen().state !== 'refused');
+    assert.deepStrictEqual(seen(), {addedAt: a.entry.addedAt, state: 'restart'});
+  } finally {
+    s.end();
+    await s.done;
+  }
+});
+
 test('ownSeen: a load not answered, then refused: no longer one that may yet be done', {skip: OWN_SKIP}, async () => {
   let answer = null;
   const s = await running({timeoutMs: 300, answer: (m) => (m.type === 'load' && named(m) === 'my-slow' ? answer : {ok: true})});
@@ -2691,6 +2915,26 @@ test('an own module the runtime refuses: held back as refused with its code, its
   } finally {
     s.end();
     await s.done;
+  }
+});
+
+test('an own module whose load failed at the runtime\'s start: its notice and run.json say the runtime\'s sentence, or the code', {skip: OWN_SKIP}, async () => {
+  const FAILED = 'handlers/svc/run.js: its load stopped (SyntaxError)';
+  for (const [reason, why, kept] of [[`Module load failed: my-tool ${FAILED}`, FAILED, {module: 'my-tool', why: FAILED}], [undefined, 'its load failed (LOAD_MODULE_FAIL)', {}]]) {
+    const s = await running();
+    try {
+      const a = placeOwn(s.home, 'my-tool');
+      writeOwnRecord(a.where, {v: 1, modules: {'my-tool': a.entry}});
+      await until(() => ownAsks(s).length === 1);
+      s.ask({type: 'module-stopped', name: 'my-tool', code: 'LOAD_MODULE_FAIL', when: 'start', reason});
+      const said = `my-tool, your own module, is not loaded: ${why}; \`${chLocal(layout({COUNTINGHOUSE_HOME: s.home}), 'status')}\` says how to add it again or remove it`;
+      await until(() => notices(s).some(([, t]) => sentAs(t, said)));
+      const run = JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8'));
+      assert.deepStrictEqual(run.refused, {'my-tool': {code: 'LOAD_MODULE_FAIL', tree: a.tree, ...kept}});
+    } finally {
+      s.end();
+      await s.done;
+    }
   }
 });
 
