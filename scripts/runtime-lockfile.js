@@ -20,8 +20,9 @@
 // integrity (so the lockfile carries the published bytes' integrity), a
 // tarball of another package, and a ch-local whose version is not this
 // checkout's. The lockfile is held to lib/lockfile-rules.js with those
-// tarballs, and the whole file, as written, to lib/release-pins.js (its size
-// and floors included) before it is written, atomically (lib/atomic.js).
+// tarballs, every qs in it to the lowest version its line may have (QS_LOWEST),
+// and the whole file, as written, to lib/release-pins.js (its size and floors
+// included) before it is written, atomically (lib/atomic.js).
 //
 // It writes runtime.lockfile only; with --print it writes nothing and prints
 // the lockfile. Never the pins, never a tag, never a publish. It reaches the
@@ -38,10 +39,26 @@ const {runtimeLockfile} = require('../lib/release');
 const {lockfileProblem} = require('../lib/lockfile-rules');
 const {parseReleasePins} = require('../lib/release-pins');
 const {writeAtomic} = require('../lib/atomic');
+const {compareVersions} = require('../lib/semver-order');
 
 const RELEASE_PINS = path.join(__dirname, '..', 'lib', 'release-pins.json');
 const SELF = require('../package.json');
 const USAGE = 'usage: node scripts/runtime-lockfile.js --countinghouse <tarball> --ch-local <tarball> [--print]';
+
+// The lowest qs a lockfile written here may have: a 6.14 or a 6.15 from its own line's, any other from the newest's
+const QS_LOWEST = [['6.14.', '6.14.4'], ['6.15.', '6.15.5'], ['', '6.16.1']];
+
+// -> null, or the first qs entry below its lowest, at any depth (an alias too: the entry's own name is the package's)
+function qsProblem(lockfile) {
+  for (const [key, entry] of Object.entries(lockfile.packages)) {
+    const name = typeof entry.name === 'string' ? entry.name : key.slice(key.lastIndexOf('node_modules/') + 'node_modules/'.length);
+    if (key === '' || name !== 'qs') continue;
+    if (compareVersions(entry.version, entry.version) == null) return `the runtime lockfile has ${key} at ${JSON.stringify(entry.version)}, not a version`;
+    const [, lowest] = QS_LOWEST.find(([line]) => entry.version.startsWith(line));
+    if (compareVersions(entry.version, lowest) === -1) return `the runtime lockfile has ${key} at ${entry.version}, below ${lowest}, the lowest its line may have`;
+  }
+  return null;
+}
 
 class StepError extends Error {}
 const refuse = (why) => { throw new StepError(why); };
@@ -107,7 +124,7 @@ async function main(argv, {stdout = process.stdout, stderr = process.stderr, rel
       let lockfile;
       try { lockfile = await runtimeLockfile(npmIo, release, runtime, pins, path.join(work, 'lock')); }
       catch (err) { refuse(err.message); }
-      const why = lockfileProblem(lockfile, {runtime: runtime.packages, pins, tarballs});
+      const why = lockfileProblem(lockfile, {runtime: runtime.packages, pins, tarballs}) || qsProblem(lockfile);
       if (why != null) refuse(why);
       if (a.print) { stdout.write(JSON.stringify(lockfile, null, 2) + '\n'); return 0; }
       // (the bytes to be written are the ones checked, as a command reads them: a Buffer, so its size limit applies)
