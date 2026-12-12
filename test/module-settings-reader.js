@@ -1,7 +1,7 @@
 'use strict';
 // The installed runtime's reader, as the app holds it: the shapes of
 // countinghouse lib/module-settings.js parseDeclaration and checkValue
-// (a stub, as test/start-in-place.test.js stubs the ceiling's reader).
+// (a stub, as test/in-place-helpers.js stubs the ceiling's reader).
 const READER = `
 const allowed = (d) => d.type === 'enum' ? d.values.join(' or ') : d.type === 'boolean' ? 'true or false' : d.format === 'repo' ? 'owner/name' : 'text of at most ' + (d.maxLength || 256) + ' characters';
 module.exports = {
