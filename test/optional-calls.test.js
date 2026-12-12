@@ -4,6 +4,7 @@ require('./tmp-dirs');
 // optionally has no credential starts with that part loaded (the runtime disables its remote) and tells, once, what it
 // loses and the command that adds one; a credential set but refused still keeps the pack out.
 const test = require('node:test');
+const {describe} = test;
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -51,24 +52,104 @@ test('start: a pack whose optional part has no credential starts with the part, 
   const {args, err} = await startOnce(home);
   assert.ok(args != null, `started: ${err}`);
   // (as the line is built for this home: a long temp path on macOS or Windows cuts it, as it should)
-  const line = require('../lib/start').optionalStartLine('ch-pack-ci-failure-triage', 'ch-access-github', 'no run is read', chLocal(where, 'credentials add ch-access-github'));
+  const line = require('../lib/start').optionalStartLine('ch-pack-ci-failure-triage', 'ch-access-github', 'no run is read', `To add the credential: \`${chLocal(where, 'credentials add ch-access-github')}\``);
   assert.strictEqual(err.split(line).length - 1, 1, err);
   // (the part is loaded with the pack: its directory is among the parts the runtime is given)
   assert.ok(args.some((a, i) => args[i - 1] === '--partDir' && a.includes('ch-access-github')), JSON.stringify(args.filter((a, i) => args[i - 1] === '--partDir')));
 });
 
-// the Fable high on #250, 1: at a real home's launcher path (a long user name), the cut takes the part's name, never what the
-// pack loses; the command whole -- built for fixed paths, so a CI machine's temp directory decides nothing
-test('the start line at a real home: the pack\'s phrase kept, the command whole, within the cut', () => {
-  const {optionalStartLine} = require('../lib/start');
+// the client's notices for such a part: what the pack loses on a notice of its own, with no
+// path, so no cut takes its meaning; the command on the next, whole, or no such notice at all
+test('the start notices at a real home: what it loses whole and without a path, the command whole on its own notice', () => {
+  const {optionalStartNotices} = require('../lib/start');
   const {NOTICE_MAX} = require('../lib/command-line');
   for (const launcher of ['/Users/alexandra-montgomery/.countinghouse/bin/ch-local.js', 'C:\\Users\\alexandra-montgomery\\AppData\\Local\\countinghouse\\bin\\ch-local.js']) {
-    const cmd = `node "${launcher}" credentials add ch-access-github`;
-    const line = optionalStartLine('ch-pack-sentry-to-linear', 'ch-access-github', 'commits aren\'t checked', cmd);
-    assert.ok(line.startsWith('ch-pack-sentry-to-linear: on; commits aren\'t checked'), line);
-    assert.ok(line.endsWith(`\`${cmd}\` adds one`), line);
-    assert.ok([...line].length <= NOTICE_MAX, `${[...line].length}: ${line}`);
+    const add = `To add the credential: \`node "${launcher}" credentials add ch-access-github\``;
+    const [meaning, command, ...rest] = optionalStartNotices('ch-pack-sentry-to-linear', 'ch-access-github', 'commits aren\'t checked', add);
+    assert.strictEqual(meaning, 'ch-pack-sentry-to-linear: on; commits aren\'t checked, since its optional part ch-access-github has no credential.');
+    assert.strictEqual(command, add);
+    assert.deepStrictEqual(rest, []);
+    for (const n of [meaning, command]) assert.ok([...n].length <= NOTICE_MAX, `${[...n].length}: ${n}`);
   }
+  assert.deepStrictEqual(optionalStartNotices('ch-pack-sentry-to-linear', 'ch-access-github', 'commits aren\'t checked', null),
+    ['ch-pack-sentry-to-linear: on; commits aren\'t checked, since its optional part ch-access-github has no credential.'], 'no command notice when none fits');
+});
+
+// names near their longest (a pack's and a part's short names may be long; a phrase up to 80): past the cut, what the pack
+// loses is cut, never the part's name or that it has no credential
+test('the start notice with names near their longest: within the cut, the part named whole, with no credential', () => {
+  const {optionalStartNotices, optionalStartLine} = require('../lib/start');
+  const {NOTICE_MAX} = require('../lib/command-line');
+  const pack = `ch-pack-${'x'.repeat(62)}`;
+  const part = `ch-access-${'y'.repeat(50)}`;
+  const loses = 'z'.repeat(70);
+  const [meaning] = optionalStartNotices(pack, part, loses, null);
+  assert.ok([...meaning].length <= NOTICE_MAX, `${[...meaning].length}: ${meaning}`);
+  assert.ok(meaning.endsWith(`, since its optional part ${part} has no credential.`), meaning);
+  assert.ok(meaning.startsWith(`${pack}: `), meaning);
+  // (the terminal has no cut: whole there)
+  assert.strictEqual(optionalStartLine(pack, part, loses, null), `${pack}: on; ${loses}, since its optional part ${part} has no credential.`);
+});
+
+// The command notice: the home's launcher when it fits; else npx at the HOME's release (the version its launcher runs,
+// never this process's, which may be older or newer), the home before it when it isn't the default; else none
+describe('the command notice for an optional part\'s credential', () => {
+  const {addCredentialNotice, NOTICE_MAX} = require('../lib/command-line');
+  const os = require('node:os');
+  const OWN = require('../package.json').version;
+  const HOME_RELEASE = OWN === '0.0.1' ? '0.0.2' : '0.0.1';
+  const rec = (v, more = {}) => ({runtime: {versions: v === undefined ? {} : {'@countinghouse/ch-local': v}}, ...more});
+  // (a home with no launcher in it: the path named is never there)
+  const bare = (home) => ({home, launcher: path.join(tmp('ch-none-'), 'bin', 'ch-local.js')});
+  const defaultHome = () => require('../lib/home').home({...process.env, COUNTINGHOUSE_HOME: ''}, os.homedir, process.platform);
+
+  test('a home with its launcher: the launcher\'s command', () => {
+    const h = tmp('ch-home-');
+    const where = layout({COUNTINGHOUSE_HOME: h});
+    fs.mkdirSync(path.dirname(where.launcher), {recursive: true});
+    fs.writeFileSync(where.launcher, '// a test launcher: only its path is read\n');
+    assert.strictEqual(addCredentialNotice(where, rec(HOME_RELEASE), 'ch-access-github'), `To add the credential: \`${chLocal(where, 'credentials add ch-access-github')}\``);
+  });
+
+  test('a stale ch-local (its own version not the home\'s): npx at the home\'s release, never its own', () => {
+    assert.notStrictEqual(OWN, HOME_RELEASE);
+    const n = addCredentialNotice(bare(defaultHome()), rec(HOME_RELEASE), 'ch-access-github', process.platform);
+    assert.strictEqual(n, `To add the credential: \`npx @countinghouse/ch-local@${HOME_RELEASE} credentials add ch-access-github\``);
+    assert.ok(!n.includes(`@${OWN} `), n);
+  });
+
+  test('a home set by COUNTINGHOUSE_HOME on macOS or Linux: the home before the npx command', () => {
+    assert.strictEqual(addCredentialNotice(bare('/srv/ch-custom-home'), rec(HOME_RELEASE), 'ch-access-github', 'linux'),
+      `To add the credential: \`COUNTINGHOUSE_HOME="/srv/ch-custom-home" npx @countinghouse/ch-local@${HOME_RELEASE} credentials add ch-access-github\``);
+  });
+
+  test('on Windows, a home that isn\'t the default: no command notice (npx there would act on the default home)', () => {
+    assert.strictEqual(addCredentialNotice(bare('C:\\ch-custom-home'), rec(HOME_RELEASE), 'ch-access-github', 'win32'), null);
+  });
+
+  test('a development install, or a home release missing or not plain: no command notice', () => {
+    const where = bare('/srv/ch-custom-home');
+    assert.strictEqual(addCredentialNotice(where, rec(HOME_RELEASE, {unreleased: true}), 'ch-access-github', 'linux'), null, 'unreleased');
+    assert.strictEqual(addCredentialNotice(where, rec(undefined), 'ch-access-github', 'linux'), null, 'missing');
+    assert.strictEqual(addCredentialNotice(where, {}, 'ch-access-github', 'linux'), null, 'no runtime');
+    assert.strictEqual(addCredentialNotice(where, null, 'ch-access-github', 'linux'), null, 'no record');
+    for (const v of ['1.0', '1.0.3-dev.1', '^1.0.3', '1.0.3 && x', 'latest']) assert.strictEqual(addCredentialNotice(where, rec(v), 'ch-access-github', 'linux'), null, v);
+  });
+
+  test('a home a shell wouldn\'t read plainly, or one so long the command can\'t fit: no command notice', () => {
+    assert.strictEqual(addCredentialNotice(bare('/srv/ch "quoted" home'), rec(HOME_RELEASE), 'ch-access-github', 'linux'), null);
+    const far = `/srv/${'alexandra'.repeat(17)}`;
+    assert.strictEqual(addCredentialNotice(bare(far), rec(HOME_RELEASE), 'ch-access-github', 'linux'), null);
+    // (at the terminal, which has no cut: the same rule, whole at any length)
+    assert.strictEqual(addCredentialNotice(bare(far), rec(HOME_RELEASE), 'ch-access-github', 'linux', Infinity),
+      `To add the credential: \`COUNTINGHOUSE_HOME="${far}" npx @countinghouse/ch-local@${HOME_RELEASE} credentials add ch-access-github\``);
+    assert.strictEqual(addCredentialNotice(bare('C:\\ch-custom-home'), rec(HOME_RELEASE), 'ch-access-github', 'win32', Infinity), null, 'never on Windows at another home');
+    assert.strictEqual(addCredentialNotice(bare(far), rec(HOME_RELEASE, {unreleased: true}), 'ch-access-github', 'linux', Infinity), null, 'never for a development install');
+    // (one that fits is whole)
+    const sixty = `/srv/${'a'.repeat(55)}`;
+    const n = addCredentialNotice(bare(sixty), rec(HOME_RELEASE), 'ch-access-github', 'linux');
+    assert.ok(n != null && [...n].length <= NOTICE_MAX && n.endsWith('credentials add ch-access-github`'), n);
+  });
 });
 
 // Install and add-pack (askMissing): a part no credential is found for, that what is installed calls only optionally,
@@ -77,7 +158,8 @@ const ACCESS = '@countinghouse/ch-access-github';
 const {credentials} = require('../lib/credentials-command');
 const OPTIONAL_PACK = {[SCENARIO]: {countinghouse: {role: 'scenario', calls: ['ch-access-github/githubService.listRuns', 'ch-step-redact/redactService.redact'],
   optionalCalls: ['ch-access-github/githubService.listRuns'], optionalWithout: {'ch-access-github': 'no run is read'}}}};
-const optionalSaid = (where) => `ci-failure-triage: no run is read, since its optional part ch-access-github has no credential: \`${chLocal(where, 'credentials add ch-access-github')}\` adds one`;
+// (install's terminal lines: what it loses, then the command on a line of its own)
+const optionalSaid = (where) => `ci-failure-triage: no run is read, since its optional part ch-access-github has no credential.\nTo add the credential: \`${chLocal(where, 'credentials add ch-access-github')}\``;
 // (gh: what gh auth token answers; null: no login)
 const ghExec = (gh) => async(cmd) => (cmd === 'gh' && gh != null ? {status: 0, stdout: `${gh}\n`, stderr: ''} : (cmd === 'gh' ? {status: 1, stdout: '', stderr: 'not logged in'} : npm()(cmd)));
 // (a plainly fake token, of the shape gh's answer is taken in)

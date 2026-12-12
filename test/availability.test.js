@@ -271,14 +271,13 @@ test('optional calls: a part without its credential, reached only optionally, lo
   assert.deepStrictEqual(av.units.map((u) => u.name), [A]);
   assert.deepStrictEqual(av.units[0].modules, {[A]: '1.0.0', [X]: '1.0.0'}, 'the part stays in the closure: loaded, its remote disabled by the runtime');
   assert.deepStrictEqual([...av.withoutCredential.keys()], [X]);
-  assert.deepStrictEqual(Object.keys(av.withoutCredential.get(X)).sort(), ['command', 'losesBy', 'reason', 'state']);
+  assert.deepStrictEqual(Object.keys(av.withoutCredential.get(X)).sort(), ['losesBy', 'reason', 'state']);
   assert.strictEqual(av.withoutCredential.get(X).state, 'none');
   // (a gh login that gave no token is no credential either: the part loads with its caller, gh's reason kept with it)
   const ghNone = availability(where, record, {release: releaseOf({a: PACKS.a}), seams: {...NONE, credential: (m) => (m === X ? {state: 'gh-gave-none', reason: 'gh gave no token', which: 'has no gh token'} : null)}});
   assert.deepStrictEqual(ghNone.units.map((u) => u.name), [A]);
-  assert.deepStrictEqual({...ghNone.withoutCredential.get(X), losesBy: null, command: null}, {reason: 'gh gave no token', state: 'gh-gave-none', losesBy: null, command: null});
+  assert.deepStrictEqual({...ghNone.withoutCredential.get(X), losesBy: null}, {reason: 'gh gave no token', state: 'gh-gave-none', losesBy: null});
   assert.deepStrictEqual(av.withoutCredential.get(X).losesBy, {[A]: 'some answers are less complete'});
-  assert.match(av.withoutCredential.get(X).command, /credentials add ch-step-x/);
   assert.strictEqual(av.unavailable.size, 0);
   // (set up but refused -- the ceiling -- fails the caller, as a declared callee does)
   const refused = availability(where, record, {release: releaseOf({a: PACKS.a}), seams: {...noCred, ceiling: (m) => (m === X ? 'the operator\'s ceiling refuses it' : null)}});

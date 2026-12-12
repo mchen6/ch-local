@@ -3800,6 +3800,36 @@ test('a pack turned on while running, its optional part without a credential: ad
   }
 });
 
+// a start with an optional part waived, at a home (set by COUNTINGHOUSE_HOME, as every home here) as long as a user's
+// or far longer: what the pack loses told whole, then the command whole on its own notice,
+// or -- where even the command can't fit -- no such notice; the terminal has both lines whole
+for (const deep of [true, 'long', 'far']) {
+  test(`a start at a ${deep === true ? 'user-length' : deep === 'long' ? 'long' : 'far longer'} home, an optional part without a credential: what it loses whole, the command whole or not told`, {skip: deep === 'far' && process.platform === 'win32' && 'a path past what Windows tools take'}, async () => {
+    const s = await running({bound: null, deep, beforeStart: optionalPart});
+    try {
+      const meaning = 'ch-pack-ci-failure-triage: on; no run is read, since its optional part ch-access-github has no credential.';
+      await until(() => notices(s).some(([, t]) => t === meaning));
+      // (and a later change applied, so every notice start told has arrived)
+      fs.writeFileSync(path.join(s.home, 'settings.json'), JSON.stringify({version: 1, values: {requestTimeout: 20000}}));
+      await until(() => s.requests.some((m) => m.type === 'set' && m.name === 'requestTimeout'));
+      const told = notices(s).map(([, t]) => t);
+      assert.strictEqual(told.filter((t) => t === meaning).length, 1, told.join(' | '));
+      const adds = told.filter((t) => t.startsWith('To add the credential: '));
+      const command = said(s.home, 'credentials add ch-access-github');
+      const whole = `To add the credential: \`${command}\``;
+      if ([...whole].length <= 200) assert.deepStrictEqual(adds, [whole], told.join(' | '));
+      else assert.ok(adds.every((t) => [...t].length <= 200 && /^To add the credential: `[^`]+credentials add ch-access-github`$/.test(t)), adds.join(' | '));
+      if (deep === 'far') assert.deepStrictEqual(adds, [], 'a home so long no command fits: none told');
+      if (adds.length > 0) assert.strictEqual(told.indexOf(adds[0]), told.indexOf(meaning) + 1, 'right after what it loses');
+      for (const t of told) assert.ok(!t.includes('…') || !/credentials add/.test(t), `no command cut short: ${t}`);
+      assert.ok(s.f.err.includes(`${meaning}\nTo add the credential: \`${command}\``), 'the terminal: both lines, whole');
+    } finally {
+      s.end();
+      await s.done;
+    }
+  });
+}
+
 // a pack turned on while running with an optional part waived: told once, in start's words (what the pack loses and the
 // command that adds a credential; for a gh login that gave no token, gh's own reason once for the part), as start and
 // status say it
@@ -3811,17 +3841,20 @@ test('a pack turned on while running, its optional part without a credential: wh
   }});
   try {
     await until(() => s.args() != null);
-    const full = `ch-pack-ci-failure-triage: on; no run is read, since its optional part ch-access-github has no credential: \`${said(s.home, 'credentials add ch-access-github')}\` adds one`;
-    // (whole, or as start sends it at a home long enough for the runtime's cut: the phrase cut, its command whole)
-    const tail = full.slice(full.indexOf(': `'));
-    const line = {test: (t) => t === full || ([...t].length <= 200 && t.endsWith(tail) && full.startsWith(t.slice(0, t.indexOf('…'))) && t.includes('…'))};
-    assert.ok(!notices(s).some(([, t]) => line.test(t)), 'not told while the pack is off');
+    // (to the client: what it loses, whole, then the command on a notice of its own; the terminal: the one line)
+    const meaning = 'ch-pack-ci-failure-triage: on; no run is read, since its optional part ch-access-github has no credential.';
+    const add = `To add the credential: \`${said(s.home, 'credentials add ch-access-github')}\``;
+    assert.ok(!notices(s).some(([, t]) => t === meaning || t === add), 'not told while the pack is off');
     fs.writeFileSync(path.join(s.home, 'settings.json'), JSON.stringify({version: 1, values: {'pack.ci-failure-triage': true}}));
     await until(() => s.requests.some((m) => m.type === 'load' && named(m) === '@countinghouse/ch-pack-ci-failure-triage'));
-    await until(() => notices(s).some(([, t]) => line.test(t)));
+    await until(() => notices(s).some(([, t]) => t === add));
     fs.writeFileSync(path.join(s.home, 'settings.json'), JSON.stringify({version: 1, values: {'pack.ci-failure-triage': true, requestTimeout: 20000}}));
     await until(() => s.requests.some((m) => m.type === 'set' && m.name === 'requestTimeout'));
-    assert.strictEqual(notices(s).filter(([, t]) => line.test(t)).length, 1, 'told once');
+    const told = notices(s).map(([, t]) => t);
+    assert.strictEqual(told.filter((t) => t === meaning).length, 1, `told once: ${told.join(' | ')}`);
+    assert.strictEqual(told.filter((t) => t === add).length, 1, `told once: ${told.join(' | ')}`);
+    assert.strictEqual(told.indexOf(add), told.indexOf(meaning) + 1, 'the command right after what it loses');
+    assert.strictEqual(s.f.err.split(`${meaning}\n${add}\n`).length - 1, 1, `the terminal: both lines, whole, once: ${s.f.err}`);
   } finally {
     s.end();
     await s.done;
