@@ -51,6 +51,7 @@ function fakeNpm(calls, bad = null) {
     if (bad === 'host') packages['node_modules/dep'].resolved = 'https://elsewhere.invalid/dep-1.0.0.tgz';
     // (ch-local bundling `bundled`, as the real one bundles @sigstore: npm writes the entry inBundle, the parent's bundleDependencies)
     if (bad === 'bundled') { packages[`node_modules/${SELF.name}`].bundleDependencies = ['bundled']; packages[`node_modules/${SELF.name}/node_modules/bundled`] = {version: '1.0.0', inBundle: true}; }
+    if (bad != null && typeof bad === 'object') Object.assign(packages, bad);
     if (bad === 'huge') for (let i = 0; i < 9000; i++) packages[`node_modules/dep${i}`] = {version: '1.0.0', resolved: `https://registry.npmjs.org/dep${i}/-/dep${i}-1.0.0.tgz`, integrity: DEP};
     fs.writeFileSync(path.join(cwd, 'package-lock.json'), JSON.stringify({name: manifest.name, lockfileVersion: 3, requires: true, packages}));
     return {status: 0, stdout: '', stderr: ''};
@@ -132,6 +133,41 @@ test('a lockfile that breaks the runtime lockfile rules is refused before anythi
     assert.match(err.text, /node_modules\/dep must come from https:\/\/registry\.npmjs\.org\//);
     assert.strictEqual(fs.readFileSync(s.releasePins, 'utf8'), s.before);
   } finally { fs.rmSync(s.dir, {recursive: true, force: true}); }
+});
+
+test('a qs below the lowest version its line may have is refused, wherever it is in the tree, and nothing is written', async () => {
+  const at = (version, more = {}) => Object.assign({version, resolved: `https://registry.npmjs.org/qs/-/qs-${version}.tgz`, integrity: DEP}, more);
+  const top = 'node_modules/qs'; const nested = 'node_modules/dep/node_modules/qs';
+  const cases = [
+    // [the qs entries, the entry refused and its lowest version, or null]
+    [{[top]: at('6.16.3'), [nested]: at('6.14.4')}, null],
+    [{[top]: at('6.15.5')}, null], [{[top]: at('6.16.1')}, null], [{[top]: at('6.17.0')}, null], [{[top]: at('7.0.0')}, null],
+    [{[top]: at('6.16.3'), [nested]: at('6.14.3')}, [nested, '6.14.3', '6.14.4']],
+    [{[top]: at('6.15.4')}, [top, '6.15.4', '6.15.5']],
+    [{[top]: at('6.16.0')}, [top, '6.16.0', '6.16.1']],
+    [{[top]: at('6.13.9')}, [top, '6.13.9', '6.16.1']],
+    [{[top]: at('6.16.1-rc.1')}, [top, '6.16.1-rc.1', '6.16.1']],
+    // (an alias: the entry names the package it holds)
+    [{'node_modules/other': at('6.14.3', {name: 'qs'})}, ['node_modules/other', '6.14.3', '6.14.4']],
+    [{[top]: at('1.0.0', {name: 'not-qs'})}, null],
+    [{[top]: at('latest')}, [top, 'latest', null]]
+  ];
+  for (const [entries, refused] of cases) {
+    for (const print of [false, true]) {
+      const s = setup(); const out = sink(); const err = sink();
+      try {
+        const code = await main(['--countinghouse', s.ch, '--ch-local', s.cl, ...(print ? ['--print'] : [])], {stdout: out, stderr: err, releasePins: s.releasePins, npmIo: fakeNpm([], entries)});
+        assert.strictEqual(code, refused == null ? 0 : 1, `${JSON.stringify(entries)}: ${err.text}`);
+        if (refused != null) {
+          const [key, version, lowest] = refused;
+          assert.ok(err.text.includes(lowest != null ? `has ${key} at ${version}, below ${lowest}` : `has ${key} at "${version}", not a version`), err.text);
+          assert.match(err.text, /nothing was written/);
+          assert.strictEqual(out.text, '');
+          assert.strictEqual(fs.readFileSync(s.releasePins, 'utf8'), s.before);
+        }
+      } finally { fs.rmSync(s.dir, {recursive: true, force: true}); }
+    }
+  }
 });
 
 test('the file as written is held to lib/release-pins.js: its size limit, and the floors', async () => {
