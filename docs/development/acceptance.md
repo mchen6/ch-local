@@ -55,24 +55,35 @@ node scripts/acceptance.js --src <dir of clones> [--clone repo=path]... [--ref r
 ## The pinned set
 
 `scripts/acceptance-pinned.js` checks both packs in one home, every module at
-the release's pin, by hand before a release. It checks two homes the same
+the release's pin, by hand before a release. It checks three homes the same
 way:
-- **fresh**: ch-local installed with pack 1, then pack 2 added;
+- **fresh**: ch-local installed with pack 1, its GitHub token stored, then
+  pack 2 added. Adding pack 2 asks for credentials for Sentry and Linear only,
+  never again for GitHub, and each module both packs hold is placed once in
+  the module store, at its one version;
+- **alone**: pack 2 only, in a clean home of its own. GitHub is optional for
+  pack 2, so the home first runs, given a repository, with no GitHub token:
+  the answer says no commit was checked, and GitHub is not reached. Then
+  `credentials add` stores one and says that a session on a runtime of its own
+  takes it at its client's next start, so the server starts again, and the
+  same run reads the repository's commits through the GitHub stand-in;
 - **upgraded**: an earlier release (`--from-version`, default 1.0.1) installed
   from npm with `npx`, as a user installs it, automatic upgrades turned on at a
   terminal, then upgraded by that release's own automatic upgrade (the code
   in the home, its path checked), then pack 2 added.
 
 On each home it:
-1. stores a generated token for each server (GitHub, Sentry, Linear), piped on
-   standard input, and answers pack 2's two settings at a terminal;
-2. checks the home's `modules.json`: each module of both packs is active at
+1. stores a generated token for each server (GitHub, Sentry, Linear) not
+   stored above, piped on standard input, and answers pack 2's two settings at
+   a terminal;
+2. checks the home's `modules.json`: each module of its packs is active at
    its pin, each pack records it at its pin, and the modules both packs hold
    (the shared steps) are at one version;
 3. starts the server as a client does, with the three servers' origins sent to
    local stand-ins (`CH_LOCAL_REMOTE_MAP`, `COUNTINGHOUSE_ACCEPTANCE=1`), under
    strace on Linux;
-4. calls `ci_failure_triage` and `sentry_to_linear`, then the usage report;
+4. calls `ci_failure_triage` (not in the alone home) and `sentry_to_linear`,
+   then the usage report;
 5. after the server exits, checks that no connection left the machine, that
    each token is only in the credential store, and that the usage records are
    marked `mapped`; uninstall is refused through a pipe and leaves nothing at

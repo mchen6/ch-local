@@ -25,9 +25,20 @@
 //   the home's own. The stand-ins' fixtures come from each scenario's clone
 //   at its pinned tag, the commit its provenance names (cloneProblem).
 //
-// In two homes, each then checked the same way:
-// - fresh: pack 1 installed, then pack 2 added (the script check: add-pack, at
-//   the development pins; the gate: npx ch-local@<rc> install --pack, twice);
+// In three homes, each then checked the same way:
+// - fresh: pack 1 installed, its GitHub token stored, then pack 2 added (the
+//   script check: add-pack, at the development pins; the gate: npx
+//   ch-local@<rc> install --pack, twice), which asks for credentials for
+//   Sentry and Linear only, none again for GitHub; each module both packs hold is
+//   placed once in the module store;
+// - alone: pack 2 only, into a clean home of its own (the script check:
+//   install --pack at the development pins; the gate: npx ch-local@<rc>
+//   install --pack); GitHub is optional, so it runs first, given a
+//   repository, with no GitHub token (no commit checked, GitHub not reached),
+//   then the home's credentials add
+//   stores one (saying a session on a runtime of its own takes it at its
+//   client's next start), the server starts again, and the same run reads
+//   the repository's commits through the GitHub stand-in;
 // - upgraded: ch-local --from-version (default 1.0.1) installed from npm with
 //   pack 1, as a user installs it (npx), automatic upgrades turned on at a
 //   terminal, then upgraded by that release's own automatic upgrade (its
@@ -42,18 +53,18 @@
 //   map's development override; the run checks that reason, and says what no
 //   run shows (AUTO_LIMIT).
 // The checks, on each:
-//   1. both packs installed, as above;
-//   2. stores a generated token for each server (GitHub, Sentry, Linear),
-//      piped on standard input, and sets pack 2's two settings at a
+//   1. its packs installed, as above;
+//   2. stores a generated token for each server (GitHub, Sentry, Linear) not
+//      stored above, piped on standard input, and sets pack 2's two settings at a
 //      pseudo-terminal, answered y (test/pty-answer.py);
-//   3. checks the home's record (modules.json): each module of both packs
+//   3. checks the home's record (modules.json): each module of its packs
 //      active at its pin, each pack recording it at its pin, and a module both
 //      packs hold (the shared steps) at one version;
 //   4. starts the server as a client does, its servers' origins sent to
 //      local stand-ins (CH_LOCAL_REMOTE_MAP, COUNTINGHOUSE_ACCEPTANCE=1), on
 //      Linux under strace;
-//   5. calls ci_failure_triage (pack 1, against its recorded GitHub answers)
-//      and sentry_to_linear (pack 2: one issue created, the other's comment
+//   5. calls ci_failure_triage (pack 1, against its recorded GitHub answers;
+//      not in the alone home) and sentry_to_linear (pack 2: one issue created, the other's comment
 //      held by the new store's first day), and the usage report;
 //   6. after the server exits: no connection left the machine, each token is
 //      in no file but the credential store, the usage records are mapped;
@@ -97,6 +108,8 @@ const GATE_SPLIT = 'the gate: the release candidate from npm (its next tag) with
 // what no run of this script shows (the upgraded home's start)
 const AUTO_LIMIT = 'not shown: a real start\'s automatic check against npm, since the stand-in map the run needs holds it by design';
 const driverMark = require('./acceptance-home-driver').MARK;
+// what ch-local's credentials add says after an add, for a session on a runtime of its own (as this run's start is)
+const OWN_RUNTIME_TAKES = 'A session on a runtime of its own takes it at its client\'s next start';
 const SCRIPT_CHECK = 'script check, not the gate: development pins, under which only the pack named takes them and a module two packs record at different versions is active at the highest; a released home installs exactly its pins';
 
 // The home's record against the pins: each module of each pack (packs:
@@ -148,6 +161,25 @@ const NPM_REGISTRY = 'https://registry.npmjs.org/';
 const tarballsOf = (doc) => Object.entries(doc != null && doc.versions != null ? doc.versions : {})
   .filter(([, v]) => v != null && v.dist != null && v.dist.tarball !== undefined);
 // -> the packument served; throws when a tarball URL's origin isn't exactly npm's (a surprise stops the gate)
+// The modules an output asks a credential for (each ask is "<module> needs a
+// credential: in your own terminal run ..."), each once, sorted. -> [module]
+function credentialAsks(text) {
+  return [...new Set([...String(text).matchAll(/(?:^|[\s;])(@?[a-z0-9][a-z0-9./-]*) needs a credential: in your own terminal run /g)].map((m) => m[1]))].sort();
+}
+
+// Each module two packs hold (shared: {module: version}) placed in the store
+// once: its one version folder, the version both record. -> [problem text]
+function versionFolders({moduleStore, shared}) {
+  const problems = [];
+  for (const [name, version] of Object.entries(shared)) {
+    const dir = path.join(moduleStore, ...name.split('/'));
+    let folders = [];
+    try { folders = fs.readdirSync(dir, {withFileTypes: true}).filter((d) => d.isDirectory()).map((d) => d.name).sort(); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    if (folders.length !== 1 || folders[0] !== version) problems.push(`${name} is placed in ${folders.length} folders (${folders.join(', ')}), not once at ${version}`);
+  }
+  return problems;
+}
+
 function rewritePackument(doc, {latest, mirror}) {
   const out = JSON.parse(JSON.stringify(doc));
   if (latest != null) out['dist-tags'] = {...out['dist-tags'], latest};
@@ -298,6 +330,14 @@ async function gateSources({doc, args, work, scenarios = SCENARIO_FIXTURES}) {
 
 // The installed ch-local's own code, from the home: never this checkout's.
 const installed = (home, file) => path.join(home, 'app', 'node_modules', '@countinghouse', 'ch-local', file);
+// pack 2's scenario's own texts, as the home placed it (its record's version, in the module store): the build's in the
+// script check, npm's bytes at the gate
+function installedScenario(home) {
+  const name = `@countinghouse/ch-pack-${PACK2}`;
+  const where = require('../lib/home').layout({...process.env, COUNTINGHOUSE_HOME: home}, os.homedir);
+  const record = JSON.parse(fs.readFileSync(where.modulesRecord, 'utf8'));
+  return require(path.join(require('../lib/store-paths').versionDir(where, name, record.modules[name].version), 'lib', 'texts.js'));
+}
 
 // a child, not waited on synchronously: the stand-in registry answers from this process -> {status, stdout, stderr}
 function childRun(cmd, args, {env, cwd, timeout}) {
@@ -417,7 +457,7 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
 
   report.mode = mode;
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-acc-pinned-'));
-  const homes = {fresh: path.join(work, 'home'), upgraded: path.join(work, 'home-upgraded')};
+  const homes = {fresh: path.join(work, 'home'), alone: path.join(work, 'home-alone'), upgraded: path.join(work, 'home-upgraded')};
   const node = process.execPath;
   const standIns = {};
   let registry = null;
@@ -478,11 +518,14 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
       stderr = '';
     }
   };
-  const checkOneHome = async (name, home, env, pins, packs, {autoOn = false, src}) => {
+  const checkOneHome = async (name, home, env, pins, packs, {autoOn = false, src, stored = [], githubLater = false}) => {
+    const both = Object.keys(packs).length === 2;
     const c = (what, ok, detail) => check(`${name}: ${what}`, ok, detail);
     const launcher = path.join(home, 'bin', 'ch-local.js');
     const launch = launcherOf(home, env);
     for (const [s, {origin, module}] of Object.entries(SERVERS)) {
+      // (a token stored before, as a user's own; GitHub's later in a home of pack 2 alone, which runs first without it)
+      if (stored.includes(s) || (githubLater && s === 'github')) continue;
       const r = launch(['credentials', 'add', module, '--to', origin], {input: `${tokens[s]}\n`, timeout: 30000});
       if (!c(`the run's ${s} token stored for ${module}, piped on standard input`, r.status === 0 && !String(r.stdout + r.stderr).includes(tokens[s]), `exit ${r.status}: ${String(r.stderr).slice(-500)}`)) return false;
     }
@@ -499,8 +542,15 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
     const record = JSON.parse(fs.readFileSync(path.join(home, 'modules.json'), 'utf8'));
     const set = pinnedSet({record, pins, packs});
     report.homes[name] = {...(report.homes[name] || {}), shared: set.shared};
-    c('every module of both packs is active at its pin, and each pack records it there', set.problems.length === 0, set.problems.join('; '));
-    c('the modules both packs hold are at one version', Object.keys(set.shared).length > 0 && set.problems.every((p) => !/shared at more than one/.test(p)), JSON.stringify(set.shared));
+    c(both ? 'every module of both packs is active at its pin, and each pack records it there' : `every module of ${PACK2} is active at its pin, and the pack records it there`,
+      set.problems.length === 0, set.problems.join('; '));
+    const oneVersion = both && c('the modules both packs hold are at one version', Object.keys(set.shared).length > 0 && set.problems.every((p) => !/shared at more than one/.test(p)), JSON.stringify(set.shared));
+    // (the fresh home only: an upgraded one keeps its earlier versions for rollback; and only when both packs hold
+    // each shared module at one version, so a difference fails as itself, above)
+    if (oneVersion && name === 'fresh') {
+      const placed = versionFolders({moduleStore: require('../lib/home').layout(env(), os.homedir).moduleStore, shared: set.shared});
+      c('each module both packs hold is placed once in the module store, at its one version', placed.length === 0, placed.join('; '));
+    }
 
     // the server, as a client starts it, every server's origin sent to its stand-in
     const fixtures = src.fixtures;
@@ -516,47 +566,79 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
     const repo = path.join(work, `repo-${name}`);
     fs.mkdirSync(path.join(repo, '.git'), {recursive: true});
     fs.writeFileSync(path.join(repo, '.git', 'config'), `[remote "origin"]\n\turl = https://github.com/${RECORDED_REPO}.git\n`);
-    const traceFile = path.join(work, `connects-${name}.trace`);
-    const traced = acc.traceCommand({platform: process.platform, node, args: [launcher, 'start', '--stdio'], file: traceFile, env: process.env, has: () => acc.canTrace(node)});
-    if (traced.problem != null) { c('on Linux the server runs under strace', false, traced.problem); return false; }
-    if (traced.traced) c('on Linux the server runs under strace', true);
-    if (traced.waived === true) { report.skipped = [...(report.skipped || []), `${name}: ${acc.TRACE_SKIPPED}`]; say(`SKIP ${name}: ${acc.TRACE_SKIPPED}`); }
-    stderr = '';
     const historyFile = path.join(home, 'history.jsonl');
     const historyBefore = fs.existsSync(historyFile) ? fs.readFileSync(historyFile, 'utf8').split('\n').filter(Boolean).length : 0;
-    child = spawn(traced.command, traced.args, {cwd: repo, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32',
-      env: env({CH_LOCAL_DEV: '1', CH_LOCAL_REMOTE_MAP: map, COUNTINGHOUSE_ACCEPTANCE: '1'})});
-    child.stderr.setEncoding('utf8');
-    child.stderr.on('data', (d) => { stderr += d; });
-    const exited = new Promise((resolve) => child.on('exit', (x) => resolve(x)));
-    const mcp = acc.session(child);
-    const init = await mcp.request('initialize', {protocolVersion: '2026-07-28', capabilities: {}, clientInfo: {name: 'ch-local-acceptance-pinned', version: '1'}});
-    if (!c('the server answers initialize', init.result != null, stderr.slice(-2000))) return false;
-    mcp.notify('notifications/initialized', {});
-    c('the sandbox is enforced', await acc.waitForText(() => stderr, /module sandbox: mode enforce/, 10000), stderr.slice(-1000));
-    for (const {origin} of Object.values(SERVERS)) {
-      const re = new RegExp(`remote origin mapped: ${origin.replace(/[.]/g, '\\.')} -> http://127\\.0\\.0\\.1:\\d+ \\(acceptance only\\)`);
-      c(`${origin} goes to its stand-in, logged as acceptance only`, await acc.waitForText(() => stderr, re, 10000), stderr.slice(-1000));
-    }
-    let tools = [];
-    for (const until = Date.now() + 60000; Date.now() < until;) {
-      tools = ((await mcp.request('tools/list', {})).result.tools || []).map((x) => x.name).sort();
-      if (tools.includes('ci_failure_triage') && tools.includes('sentry_to_linear')) break;
-      await new Promise((r) => setTimeout(r, 250));
-    }
-    mark(`${name}: listed`);
-    c('tools/list holds both packs\' tools', tools.includes('ci_failure_triage') && tools.includes('sentry_to_linear'), JSON.stringify(tools));
+    // the server, started as a client starts it (a home of pack 2 alone starts it twice: round '' and '-github')
+    let traceFile; let traced; let exited; let mcp; let tools;
+    const serve = async (round) => {
+      const cr = (what, ok, detail) => c(round === '' ? what : `${what} (${round.slice(1)} round)`, ok, detail);
+      traceFile = path.join(work, `connects-${name}${round}.trace`);
+      traced = acc.traceCommand({platform: process.platform, node, args: [launcher, 'start', '--stdio'], file: traceFile, env: process.env, has: () => acc.canTrace(node)});
+      if (traced.problem != null) { cr('on Linux the server runs under strace', false, traced.problem); return false; }
+      if (traced.traced) cr('on Linux the server runs under strace', true);
+      if (traced.waived === true) { report.skipped = [...(report.skipped || []), `${name}: ${acc.TRACE_SKIPPED}`]; say(`SKIP ${name}: ${acc.TRACE_SKIPPED}`); }
+      // (an earlier round's log is kept, for the scan and the report, before this round's starts)
+      if (round !== '' && stderr !== '') runtimeLogs[`${name} (before the ${round.slice(1)} round)`] = stderr;
+      stderr = '';
+      child = spawn(traced.command, traced.args, {cwd: repo, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32',
+        env: env({CH_LOCAL_DEV: '1', CH_LOCAL_REMOTE_MAP: map, COUNTINGHOUSE_ACCEPTANCE: '1'})});
+      child.stderr.setEncoding('utf8');
+      child.stderr.on('data', (d) => { stderr += d; });
+      exited = new Promise((resolve) => child.on('exit', (x) => resolve(x)));
+      mcp = acc.session(child);
+      const init = await mcp.request('initialize', {protocolVersion: '2026-07-28', capabilities: {}, clientInfo: {name: 'ch-local-acceptance-pinned', version: '1'}});
+      if (!cr('the server answers initialize', init.result != null, stderr.slice(-2000))) return false;
+      mcp.notify('notifications/initialized', {});
+      cr('the sandbox is enforced', await acc.waitForText(() => stderr, /module sandbox: mode enforce/, 10000), stderr.slice(-1000));
+      for (const {origin} of Object.values(SERVERS)) {
+        const re = new RegExp(`remote origin mapped: ${origin.replace(/[.]/g, '\\.')} -> http://127\\.0\\.0\\.1:\\d+ \\(acceptance only\\)`);
+        cr(`${origin} goes to its stand-in, logged as acceptance only`, await acc.waitForText(() => stderr, re, 10000), stderr.slice(-1000));
+      }
+      tools = [];
+      for (const until = Date.now() + 60000; Date.now() < until;) {
+        tools = ((await mcp.request('tools/list', {})).result.tools || []).map((x) => x.name).sort();
+        if (tools.includes('sentry_to_linear') && (!both || tools.includes('ci_failure_triage'))) break;
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      mark(`${name}: listed${round}`);
+      cr(both ? 'tools/list holds both packs\' tools' : `tools/list holds ${PACK2}'s tool and not ${PACK1}'s`, tools.includes('sentry_to_linear') && tools.includes('ci_failure_triage') === both, JSON.stringify(tools));
+      return true;
+    };
+    // the server's end: it exits when the client closes stdin, and its trace (reach: the stand-ins this round called)
+    const endServer = async (round, reach) => {
+      const cr = (what, ok, detail) => c(round === '' ? what : `${what} (${round.slice(1)} round)`, ok, detail);
+      child.stdin.end();
+      const code2 = await Promise.race([exited, new Promise((r) => setTimeout(() => r('timeout'), 30000))]);
+      cr('the server exits when the client closes stdin', code2 !== 'timeout', String(code2));
+      // (one that hangs is stopped here: a later round starts its own server)
+      if (code2 === 'timeout') await acc.stopTree(child);
+      child = null;
+      if (traced.traced && code2 === 'timeout') cr('no connection of the server left the machine (strace, every process)', false, 'the server did not exit, so its trace is not whole');
+      else if (traced.traced) {
+        const seen = acc.outboundOf(fs.existsSync(traceFile) ? fs.readFileSync(traceFile, 'utf8') : '');
+        cr(reach.length === Object.keys(standIns).length ? 'the trace saw the server reach every stand-in' : `the trace saw the server reach the ${reach.join(' and ')} stand-ins`,
+          reach.every((k) => seen.loopback.some((a) => a.endsWith(`:${standIns[k].port}`))), `${seen.loopback.length} loopback connections`);
+        cr('no connection of the server left the machine (strace, every process)', seen.away.length === 0, seen.away.join(', '));
+      }
+      return code2 !== 'timeout';
+    };
+    if (!await serve('')) return false;
 
     // each pack's scenario
     const receiptOf = (called) => (called.result != null && called.result._meta != null ? called.result._meta['countinghouse/receipt'] : null);
-    const triage = await mcp.request('tools/call', {name: 'ci_failure_triage', arguments: {repo: RECORDED_REPO}});
-    mark(`${name}: pack1`);
-    const tr = triage.result || {};
-    c('ci_failure_triage answers with summary and coverage', tr.isError !== true && tr.structuredContent != null && typeof tr.structuredContent.summary === 'string' && tr.structuredContent.coverage != null,
-      `${JSON.stringify(triage).slice(0, 1200)}\n--- runtime stderr ---\n${stderr.split('\n').filter((l) => /ready|composition|loaded|error|refused/i.test(l)).slice(-25).join('\n')}`);
-    c('ci_failure_triage\'s receipt counts its calls to github, marked as the stand-in\'s', acc.standInReceipt(receiptOf(triage)), JSON.stringify(receiptOf(triage)));
+    let triage = null;
+    if (both) {
+      triage = await mcp.request('tools/call', {name: 'ci_failure_triage', arguments: {repo: RECORDED_REPO}});
+      mark(`${name}: pack1`);
+      const tr = triage.result || {};
+      c('ci_failure_triage answers with summary and coverage', tr.isError !== true && tr.structuredContent != null && typeof tr.structuredContent.summary === 'string' && tr.structuredContent.coverage != null,
+        `${JSON.stringify(triage).slice(0, 1200)}\n--- runtime stderr ---\n${stderr.split('\n').filter((l) => /ready|composition|loaded|error|refused/i.test(l)).slice(-25).join('\n')}`);
+      c('ci_failure_triage\'s receipt counts its calls to github, marked as the stand-in\'s', acc.standInReceipt(receiptOf(triage)), JSON.stringify(receiptOf(triage)));
+    }
 
-    const s2l = await mcp.request('tools/call', {name: 'sentry_to_linear', arguments: {projects: ['acme-api']}});
+    // (the alone home gives a repository in both rounds, so the token is all that differs: with none, the pack learns
+    // it from the call it tries)
+    const s2l = await mcp.request('tools/call', {name: 'sentry_to_linear', arguments: {projects: ['acme-api'], ...(githubLater ? {githubRepo: RECORDED_REPO} : {})}});
     mark(`${name}: pack2`);
     const got = s2l.result != null ? s2l.result.structuredContent : null;
     const saves = standIns.linear.state.calls.filter((x) => x === 'save_issue' || x === 'save_comment');
@@ -575,23 +657,54 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
       Object.values(standIns).every((s) => s.state.refused === 0 && s.state.unexpected.length === 0),
       JSON.stringify(Object.fromEntries(Object.entries(standIns).map(([k, s]) => [k, {refused: s.state.refused, unexpected: s.state.unexpected}]))));
 
+    // pack 2 alone: run first with no GitHub token, which says so and calls no GitHub; then the home's own
+    // credentials add stores it, saying a session on a runtime of its own takes it at its client's next start, so the
+    // server starts again and the run, given a repository, reads its commits through the GitHub stand-in
+    let r3 = null;
+    if (githubLater) {
+      const notAllowed = installedScenario(home).NOT_ALLOWED;
+      if (!c(`${PACK2}'s installed scenario says its no-key-allowed line`, typeof notAllowed === 'string' && notAllowed !== '', JSON.stringify(notAllowed))) return false;
+      c('sentry_to_linear given a repository with no GitHub key allowed says no commit was checked, and reaches no GitHub',
+        got != null && typeof got.summary === 'string' && got.summary.includes(notAllowed) && standIns.github.state.calls.length === 0 &&
+        Array.isArray(got.issues) && got.issues.length > 0 && got.issues.every((x) => x.github != null && x.github.state === 'notAllowed'),
+        `${got != null ? got.summary : JSON.stringify(s2l).slice(0, 800)} --- github states: ${JSON.stringify(got != null && Array.isArray(got.issues) ? got.issues.map((x) => x.github) : null)} --- github calls: ${JSON.stringify(standIns.github.state.calls)} --- runtime on github: ${stderr.split('\n').filter((l) => /github|REMOTE_CREDENTIAL/i.test(l)).slice(-8).join(' | ')}`);
+      if (!await endServer('', ['sentry', 'linear'])) return false;
+      const added = launch(['credentials', 'add', SERVERS.github.module, '--to', SERVERS.github.origin], {input: `${tokens.github}\n`, timeout: 30000});
+      const said = String(added.stdout) + String(added.stderr);
+      c(`the run's github token stored for ${SERVERS.github.module}, piped on standard input, the add saying a session on a runtime of its own takes it at its client's next start`,
+        added.status === 0 && !said.includes(tokens.github) && said.includes(OWN_RUNTIME_TAKES), `exit ${added.status}: ${said.slice(-800)}`);
+      if (!await serve('-github')) return false;
+      const before = standIns.github.state.calls.length;
+      const savesBefore = standIns.linear.state.calls.filter((x) => x === 'save_issue' || x === 'save_comment').length;
+      const s3 = await mcp.request('tools/call', {name: 'sentry_to_linear', arguments: {projects: ['acme-api'], githubRepo: RECORDED_REPO}});
+      mark(`${name}: pack2 with github`);
+      const g3 = s3.result != null ? s3.result.structuredContent : null;
+      r3 = receiptOf(s3);
+      const ghCalls = standIns.github.state.calls.slice(before);
+      c('sentry_to_linear with the GitHub token and a repository reads its commits through the GitHub stand-in, with the pack\'s token only, and no longer says no commit was checked',
+        s3.result != null && s3.result.isError !== true && g3 != null && typeof g3.summary === 'string' && !g3.summary.includes(notAllowed) &&
+        ghCalls.length > 0 && ghCalls.every((x) => x === 'list_commits') && standIns.github.state.by.slice(before).every((w) => w === 'pack') &&
+        Array.isArray(g3.issues) && g3.issues.length > 0 && g3.issues.every((x) => x.github != null && !['off', 'notAllowed', 'noRepo'].includes(x.github.state)) &&
+        g3.issues.some((x) => x.github.state === 'ok') &&
+        r3 != null && Array.isArray(r3.servers) && r3.servers.includes('github') && Array.isArray(r3.standIn) && r3.standIn.includes('github'),
+        `github states: ${JSON.stringify(g3 != null && Array.isArray(g3.issues) ? g3.issues.map((x) => x.github) : null)} --- ${JSON.stringify(s3).slice(0, 1500)} --- github calls: ${JSON.stringify(ghCalls)}`);
+      c('every stand-in saw only its own token, and answered every call (github round)',
+        Object.values(standIns).every((x) => x.state.refused === 0 && x.state.unexpected.length === 0),
+        JSON.stringify(Object.fromEntries(Object.entries(standIns).map(([k, x]) => [k, {refused: x.state.refused, unexpected: x.state.unexpected}]))));
+      c('the run with the token writes nothing more',
+        g3 != null && (g3.written || []).length === 0 && standIns.linear.state.calls.filter((x) => x === 'save_issue' || x === 'save_comment').length === savesBefore,
+        JSON.stringify(g3 != null ? {written: g3.written, failed: g3.failed} : s3).slice(0, 800));
+    }
+
     const usage = await mcp.request('tools/call', {name: 'countinghouse_usage_report', arguments: {}});
     const u = usage.result && usage.result.structuredContent ? usage.result.structuredContent : null;
     c('the usage report counts every server call as the stand-ins\', and none as a real one',
       u != null && u.totals.serverCalls === 0 && u.standIn != null && JSON.stringify(Object.keys(u.standIn.servers).sort()) === '["github","linear","sentry"]' &&
-      receiptOf(triage) != null && r2 != null && u.standIn.serverCalls === receiptOf(triage).calls + r2.calls, JSON.stringify(u != null ? {totals: u.totals, standIn: u.standIn} : usage).slice(0, 1500));
+      // (the report counts this server's calls: in the alone home, the second start's, the GitHub round only)
+      (!both || receiptOf(triage) != null) && r2 != null && (!githubLater || r3 != null) &&
+      u.standIn.serverCalls === (githubLater ? r3.calls : (both ? receiptOf(triage).calls : 0) + r2.calls), JSON.stringify(u != null ? {totals: u.totals, standIn: u.standIn} : usage).slice(0, 1500));
 
-    // after the server
-    child.stdin.end();
-    const code2 = await Promise.race([exited, new Promise((r) => setTimeout(() => r('timeout'), 30000))]);
-    c('the server exits when the client closes stdin', code2 !== 'timeout', String(code2));
-    if (code2 !== 'timeout') child = null;
-    if (traced.traced && code2 === 'timeout') c('no connection of the server left the machine (strace, every process)', false, 'the server did not exit, so its trace is not whole');
-    else if (traced.traced) {
-      const seen = acc.outboundOf(fs.existsSync(traceFile) ? fs.readFileSync(traceFile, 'utf8') : '');
-      c('the trace saw the server reach every stand-in', Object.values(standIns).every((s) => seen.loopback.some((a) => a.endsWith(`:${s.port}`))), `${seen.loopback.length} loopback connections`);
-      c('no connection of the server left the machine (strace, every process)', seen.away.length === 0, seen.away.join(', '));
-    }
+    await endServer(githubLater ? '-github' : '', Object.keys(standIns));
     await closeStandIns();
     if (autoOn) {
       // A home with automatic upgrades on, started as this run must start it
@@ -632,12 +745,12 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
   };
 
   // ch-local `version` from npm, as a user installs it (npx), with pack 1, into `home`: no CH_LOCAL_DEV
-  const npxInstall = async (label, home, env, version) => {
+  const npxInstall = async (label, home, env, version, pack = PACK1) => {
     const npx = path.join(path.dirname(node), process.platform === 'win32' ? 'npx.cmd' : 'npx');
-    const got = await childRun(npx, ['--yes', `@countinghouse/ch-local@${version}`, 'install', '--pack', PACK1],
+    const got = await childRun(npx, ['--yes', `@countinghouse/ch-local@${version}`, 'install', '--pack', pack],
       {env: env({npm_config_cache: path.join(work, 'npm-cache')}), cwd: work, timeout: 300000});
     logs.push(got.stdout + got.stderr);
-    return check(`${label}: ch-local ${version} installs ${PACK1} from npm, as a user runs it (npx, no CH_LOCAL_DEV)`, got.status === 0 && versionOf(home) === version,
+    return check(`${label}: ch-local ${version} installs ${pack} from npm, as a user runs it (npx, no CH_LOCAL_DEV)`, got.status === 0 && versionOf(home) === version,
       `exit ${got.status}, installed ${versionOf(home)}: ${String(got.stdout + got.stderr).slice(-1500)}`);
   };
   // the home's own code, in a child, with the registry (and, for the script check, the trust) given: acceptance-home-driver.js
@@ -721,10 +834,26 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
     return {registry: mirror, to: rc, trust: null, after,
       stoodIn: `ch-local ${from} installed from npm, then upgraded by its own automatic upgrade to ${rc}; stood in: the dist-tag, by a local mirror of npm whose packuments differ from npm's in exactly two fields, ${SELF_NAME}'s dist-tags.latest (${rc}) and each tarball URL's origin (its path kept); tarballs and attestations are npm's bytes, and the trust is the home's own`};
   };
-  // (pack 2 from npm, as a user adds it: install --pack, no CH_LOCAL_DEV)
-  const gateAddPack2 = (label) => async (home, env) => {
+  // (pack 2 from npm, as a user adds it: install --pack, no CH_LOCAL_DEV; said: what the add printed, when it passed)
+  const gateAddPack2 = (label, said = null) => async (home, env) => {
     const r = launcherOf(home, env)(['install', '--pack', PACK2], {timeout: 300000, input: ''});
-    return check(`${label}: install --pack ${PACK2} adds it from npm, as a user runs it (no CH_LOCAL_DEV)`, r.status === 0, `exit ${r.status}: ${String(r.stdout + r.stderr).slice(-1500)}`);
+    const ok = check(`${label}: install --pack ${PACK2} adds it from npm, as a user runs it (no CH_LOCAL_DEV)`, r.status === 0, `exit ${r.status}: ${String(r.stdout + r.stderr).slice(-1500)}`);
+    if (ok && said != null) said(String(r.stdout) + String(r.stderr));
+    return ok;
+  };
+
+  // A home with pack 1 whose GitHub token the user stored: adding pack 2 asks
+  // only for what pack 2 brings (Sentry's and Linear's credentials), never
+  // again for GitHub's.
+  const storeGithub = (label, home, env) => {
+    const r = launcherOf(home, env)(['credentials', 'add', SERVERS.github.module, '--to', SERVERS.github.origin], {input: `${tokens.github}\n`, timeout: 30000});
+    return check(`${label}: the run's github token stored for ${SERVERS.github.module} with ${PACK1} installed, piped on standard input`,
+      r.status === 0 && !String(r.stdout + r.stderr).includes(tokens.github), `exit ${r.status}: ${String(r.stderr).slice(-500)}`);
+  };
+  const askedNothingNew = (label, said) => {
+    const want = [SERVERS.sentry.module, SERVERS.linear.module].sort();
+    return check(`${label}: adding ${PACK2} over ${PACK1} asks for credentials for ${want.join(' and ')} only, none again for ${SERVERS.github.module}`,
+      JSON.stringify(credentialAsks(said)) === JSON.stringify(want), `asked for: ${JSON.stringify(credentialAsks(said))}`);
   };
 
   // The gate: the release candidate from npm (its `next` tag), its own release pins; no build.
@@ -739,12 +868,21 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
     const packs = {};
     for (const name of [PACK1, PACK2]) if (doc.packs != null && doc.packs[name] != null) packs[name] = doc.packs[name].modules;
     if (!check(`${rc}'s own release pins list both packs`, Object.keys(packs).length === 2, JSON.stringify(Object.keys(doc.packs || {})))) return 1;
-    if (!await gateAddPack2('fresh')(home, env)) return 1;
+    if (!storeGithub('fresh', home, env)) return 1;
+    let said = '';
+    if (!await gateAddPack2('fresh', (t) => { said = t; })(home, env)) return 1;
+    askedNothingNew('fresh', said);
     mark('fresh: installed');
     const got = await gateSources({doc, args, work});
     if (!check('the stand-ins\' fixtures: each scenario\'s clone at its pinned tag, the commit its provenance names, from the repository its pin names', got.problem == null, got.problem)) return 1;
     report.sources = SCENARIO_FIXTURES.map(([repo]) => ({repo, tag: doc.pins[`@countinghouse/${repo}`].tag}));
-    await checkHome('fresh', home, env, doc.pins, packs, {src: got.src});
+    await checkHome('fresh', home, env, doc.pins, packs, {src: got.src, stored: ['github']});
+    // pack 2 alone, from npm, as a user installs it
+    const envAlone = envOf(homes.alone, {dev: false});
+    if (await npxInstall('alone', homes.alone, envAlone, rc, PACK2)) {
+      mark('alone: installed');
+      await checkHome('alone', homes.alone, envAlone, doc.pins, {[PACK2]: packs[PACK2]}, {src: got.src, githubLater: true});
+    }
     await upgradedHome({pins: doc.pins, packs, src: got.src, stand: gateStand, addPack2: gateAddPack2('upgraded')});
     return report.checks.every((c) => c.ok) ? 0 : 1;
   };
@@ -772,12 +910,20 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
       stdout: {write: () => {}}, stderr: io.stderr, exec: async (cmd, a, {cwd}) => dogfood.run(cmd, a, {cwd}),
       fetch: async () => { throw new Error('acceptance-pinned: install makes no network call of its own'); }};
     const code = await require('../lib/install').install({pack: PACK1, from: built.release, unreleasedPins: built.pinsFile}, installIo);
-    if (check(`fresh: install ${PACK1} into a clean home`, code === 0, `exit ${code}`)) {
+    if (check(`fresh: install ${PACK1} into a clean home`, code === 0, `exit ${code}`) && storeGithub('fresh', home, env)) {
       const added = launcherOf(home, env)(['add-pack', PACK2, '--from', built.release, '--unreleased-pins', built.pinsFile]);
       if (check(`fresh: add-pack ${PACK2}`, added.status === 0, `exit ${added.status}: ${String(added.stdout + added.stderr).slice(-1500)}`)) {
+        askedNothingNew('fresh', String(added.stdout) + String(added.stderr));
         mark('fresh: installed');
-        await checkHome('fresh', home, env, built.pins, packs, {src});
+        await checkHome('fresh', home, env, built.pins, packs, {src, stored: ['github']});
       }
+    }
+    // pack 2 alone, into a clean home of its own
+    const envAlone = envOf(homes.alone, {dev: true});
+    const aloneCode = await require('../lib/install').install({pack: PACK2, from: built.release, unreleasedPins: built.pinsFile}, {...installIo, env: envAlone()});
+    if (check(`alone: install ${PACK2} into a clean home`, aloneCode === 0, `exit ${aloneCode}`)) {
+      mark('alone: installed');
+      await checkHome('alone', homes.alone, envAlone, built.pins, {[PACK2]: packs[PACK2]}, {src, githubLater: true});
     }
     await upgradedHome({pins: built.pins, packs, src, stand: checkStand(built), addPack2: checkAddPack2});
     return report.checks.every((c) => c.ok) ? 0 : 1;
@@ -799,4 +945,4 @@ if (require.main === module) {
   main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (err) => { process.stderr.write(`acceptance-pinned: ${err.message}\n`); process.exitCode = 1; });
 }
 
-module.exports = {main, pinnedSet, rewritePackument, packumentDiff, npmMirror, cloneProblem, gateSources, NPM_REGISTRY, SOURCES, SERVERS, SCRIPT_CHECK, GATE_SPLIT, AUTO_LIMIT, PACK1, PACK2};
+module.exports = {main, pinnedSet, credentialAsks, versionFolders, rewritePackument, packumentDiff, npmMirror, cloneProblem, gateSources, NPM_REGISTRY, SOURCES, SERVERS, SCRIPT_CHECK, GATE_SPLIT, AUTO_LIMIT, PACK1, PACK2};

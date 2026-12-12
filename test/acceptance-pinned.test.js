@@ -213,3 +213,35 @@ test('cloneProblem: a tag at another commit, a missing tag, another origin, a st
     assert.match(at(), /origin is .*, not o\/repo/);
   } finally { fs.rmSync(c.dir, {recursive: true, force: true}); }
 });
+
+test('pinnedSet: a home with one pack only, recorded at exactly its pins, has no problem and shares nothing', () => {
+  const r = record();
+  delete r.packs.one;
+  for (const m of ['@x/scenario-1', '@x/part-1']) delete r.modules[m];
+  assert.deepStrictEqual(pinned.pinnedSet({record: r, pins: PINS, packs: {two: PACKS.two}}), {problems: [], shared: {}});
+});
+
+test('credentialAsks: the modules an output asks for credentials for, each once, in order of name', () => {
+  const out = ['ch-access-sentry needs a credential: in your own terminal run `node "/h/bin/ch-local.js" credentials add ch-access-sentry`',
+    'ch-access-linear needs linearTeam: in your own terminal run `node "/h/bin/ch-local.js" settings set ch-access-linear.linearTeam <key>`',
+    'ch-access-linear needs a credential: in your own terminal run `node "/h/bin/ch-local.js" credentials add ch-access-linear`',
+    'upgraded 1.0.1 -> 1.1.0; rollback undoes it; ch-access-sentry needs a credential: in your own terminal run `x credentials add ch-access-sentry`'].join('\n');
+  assert.deepStrictEqual(pinned.credentialAsks(out), ['ch-access-linear', 'ch-access-sentry']);
+  assert.deepStrictEqual(pinned.credentialAsks('added sentry-to-linear'), []);
+});
+
+test('versionFolders: each module two packs hold has exactly its one version folder in the store; another folder of it is named', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const os = require('node:os');
+  const store = fs.mkdtempSync(path.join(os.tmpdir(), 'pinned-store-'));
+  const place = (name, version) => { fs.mkdirSync(path.join(store, ...name.split('/'), version), {recursive: true}); fs.writeFileSync(path.join(store, ...name.split('/'), `${version}.json`), '{}'); };
+  place('@x/shared', '0.2.0');
+  place('@x/part-1', '0.3.0');
+  place('@x/part-1', '0.2.0');
+  assert.deepStrictEqual(pinned.versionFolders({moduleStore: store, shared: {'@x/shared': '0.2.0'}}), []);
+  place('@x/shared', '0.1.9');
+  assert.deepStrictEqual(pinned.versionFolders({moduleStore: store, shared: {'@x/shared': '0.2.0'}}), ['@x/shared is placed in 2 folders (0.1.9, 0.2.0), not once at 0.2.0']);
+  assert.deepStrictEqual(pinned.versionFolders({moduleStore: store, shared: {'@x/none': '1.0.0'}}), ['@x/none is placed in 0 folders (), not once at 1.0.0']);
+  fs.rmSync(store, {recursive: true, force: true});
+});
