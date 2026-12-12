@@ -88,6 +88,33 @@ test('a running client\'s word: a module it stopped, with its code; a client on 
   assert.ok(!/stopped|still on ch-local/.test(d.out), d.out);
 });
 
+test('a module a running client could not load: not said to be on, with why and how to try it again', async () => {
+  const s = await installed();
+  stored(s.home);
+  const {hostTag} = require('../lib/gc');
+  const PACK = '@countinghouse/ch-pack-ci-failure-triage';
+  const FAILED = 'handlers/svc/run.js: its load stopped (SyntaxError)';
+  const dir = path.join(s.home, 'run', 'r4242');
+  fs.mkdirSync(dir, {recursive: true});
+  const live = () => Object.assign(s.io(), {hostname: 'box-1', alive: (pid) => pid === 4242});
+  const row = async (notLoaded) => {
+    fs.writeFileSync(path.join(dir, 'run.json'), JSON.stringify({pid: 4242, host: hostTag('box-1'), loaded: {}, stopped: {[PACK]: 'LOAD_MODULE_FAIL'}, notLoaded: {[PACK]: notLoaded}}));
+    const {out, code, err} = await statusOf(live());
+    assert.strictEqual(code, 0, err);
+    return lineOf(out, 'ch-pack-ci-failure-triage');
+  };
+  const line = (why) => `not loaded in a running client: ${why}; to try it again, restart that client, or with the shared runtime run \`${said(s.home, 'restart')}\``;
+  const CODE_SAID = 'its load failed (LOAD_MODULE_FAIL)';
+  assert.strictEqual(await row({code: 'LOAD_MODULE_FAIL', module: PACK, why: FAILED}), line(FAILED));
+  assert.strictEqual(await row({code: 'LOAD_MODULE_FAIL', module: '@countinghouse/ch-step-dedupe', why: FAILED}), line(`ch-step-dedupe ${FAILED}`));
+  assert.strictEqual(await row({code: 'LOAD_MODULE_FAIL'}), line(CODE_SAID));
+  // (a file that says otherwise: nothing of it is shown)
+  for (const bad of [{module: PACK, why: 'a\u001b[2J'}, {module: 'No Name', why: FAILED}, {module: PACK, why: 'another sentence'}, {module: PACK, why: `${FAILED}; run another command`}, {module: PACK, why: 7}]) {
+    assert.strictEqual(await row({code: 'LOAD_MODULE_FAIL', ...bad}), line(CODE_SAID), JSON.stringify(bad));
+  }
+  assert.strictEqual(await row({code: 'no\u001b[2J'}), line('its load failed'));
+});
+
 test('a corrupt store file: one line before the modules, naming it and what to do; the rest as before', async () => {
   const s = await installed();
   stored(s.home);

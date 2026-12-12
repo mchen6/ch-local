@@ -505,6 +505,48 @@ test('status: an own module a running runtime refused in place is not said to be
   }
 });
 
+test('status: an own module whose load failed at the runtime\'s start says why, then how to fix or remove it', opt, async () => {
+  const {status} = require('../lib/packs-command');
+  const h = setup();
+  await h.added();
+  const FAILED = 'handlers/toolService/run.js: its load stopped (SyntaxError)';
+  const tree = readOwnRecord(h.where).modules['my-tool'].tree;
+  const row = async (refused) => {
+    h.write(11, {stopped: {'my-tool': refused.code}, refused: {'my-tool': {tree, ...refused}}});
+    const f = h.io();
+    assert.strictEqual(await status({}, f), 0, f.err);
+    return /^ {2}my-tool \(own, unpinned, [0-9a-f]{12}\) +(.*)$/m.exec(f.out)[1];
+  };
+  const rest = /; fix it and add it again with `.+ add-module .+`, or remove it with `.+ remove-module my-tool`$/;
+  const withWhy = await row({code: 'LOAD_MODULE_FAIL', module: 'my-tool', why: FAILED});
+  assert.ok(withWhy.startsWith(`not loaded: ${FAILED}; fix it`), withWhy);
+  assert.match(withWhy, rest);
+  const noSentence = await row({code: 'LOAD_MODULE_FAIL'});
+  assert.ok(noSentence.startsWith('not loaded: its load failed (LOAD_MODULE_FAIL); fix it'), noSentence);
+  assert.match(noSentence, rest);
+  // (refused, not a failed load: said as that)
+  const codeOnly = await row({code: 'MODULE_INVALID'});
+  assert.ok(codeOnly.startsWith('not loaded: this release\'s runtime refuses it (MODULE_INVALID); fix it'), codeOnly);
+  assert.match(codeOnly, rest);
+});
+
+test('status: an own module whose load is refused while the runtime runs says the runtime\'s sentence; one of another shape, or none, the code', opt, async () => {
+  const {status} = require('../lib/packs-command');
+  const h = setup();
+  await h.added();
+  const FAILED = 'handlers/toolService/run.js: its load stopped (SyntaxError)';
+  const row = async (more) => {
+    h.write(11, h.seen('refused', {code: 'LOAD_MODULE_FAIL', ...more}));
+    const f = h.io();
+    assert.strictEqual(await status({}, f), 0, f.err);
+    return /^ {2}my-tool \(own, unpinned, [0-9a-f]{12}\) +(.*?); fix it and add it again with /m.exec(f.out)[1];
+  };
+  assert.strictEqual(await row({module: 'my-tool', why: FAILED}), `not loaded: ${FAILED}`);
+  for (const more of [{}, {module: 'my-tool', why: `${FAILED}; run another command`}, {module: 'my-tool', why: 'a\u001b[2J'}, {module: 'No Name', why: FAILED}, {why: FAILED}]) {
+    assert.strictEqual(await row(more), 'not loaded: its load failed (LOAD_MODULE_FAIL)', JSON.stringify(more));
+  }
+});
+
 test('status: an own module only a restart takes up is said so, its tools not listed: the shared runtime\'s command, or the client', opt, async () => {
   const {status} = require('../lib/packs-command');
   const h = setup();

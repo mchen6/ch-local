@@ -243,6 +243,17 @@ test('start removes its run directory when it fails after creating it', async ()
   assert.deepStrictEqual(fs.readdirSync(path.join(home, 'run')), []);
 });
 
+// (no policy file reaches the runtime, so no module of a home waits for one)
+test('--modulePolicy is no option of start: refused by name, nothing started', async () => {
+  const home = installedHome();
+  for (const passThrough of [['--modulePolicy', '/p.json'], ['--modulePolicy=/p.json']]) {
+    const f = io(home);
+    assert.strictEqual(await start({passThrough}, f), 2, passThrough.join(' '));
+    assert.match(f.err, /--modulePolicy cannot be passed to ch-local start/);
+    assert.strictEqual(f.spawned.length, 0);
+  }
+});
+
 // The old option: --locale is no option of start (the language is the `language` setting, test/locale.test.js)
 test('locale is no option of start: refused by name, nothing started; a stored one is ignored and never passed', async () => {
   const home = installedHome();
