@@ -22,7 +22,7 @@ const pinOf = (version, integrity) => ({version, integrity, repository: 'mchen6/
 // a working copy of the release base (test/release-base.js: the shipped document, no pins yet), countinghouse pinned to its
 // tarball (the step runs after the pins are written)
 // unless `pins` says otherwise, with the two tarballs beside it
-function setup({chLocal = {name: SELF.name, version: SELF.version}, countinghouse = {name: 'countinghouse', version: '8.0.0'}, pins = null, chLocalFiles = {}, countinghouseTgz = null} = {}) {
+function setup({chLocal = {name: SELF.name, version: SELF.version}, countinghouse = {name: 'countinghouse', version: '8.0.1'}, pins = null, chLocalFiles = {}, countinghouseTgz = null} = {}) {
   const dir = tmp('ch-runtime-lock-');
   // (the shipped document as a base, what only a release writes cleared: test/release-base.js)
   const doc = require('./release-base').releaseBase();
@@ -67,7 +67,7 @@ test('it writes runtime.lockfile from the two tarballs, and nothing else of the 
     const lock = after.runtime.lockfile;
     assert.strictEqual(lock.lockfileVersion, 3);
     assert.strictEqual(lock.packages['node_modules/countinghouse'].integrity, integrityOf(fs.readFileSync(s.ch)), "countinghouse's entry carries its tarball's integrity");
-    assert.strictEqual(lock.packages['node_modules/countinghouse'].resolved, 'file:tarballs/countinghouse-8.0.0.tgz');
+    assert.strictEqual(lock.packages['node_modules/countinghouse'].resolved, 'file:tarballs/countinghouse-8.0.1.tgz');
     assert.strictEqual(lock.packages[`node_modules/${SELF.name}`].version, SELF.version);
     delete after.runtime.lockfile; delete before.runtime.lockfile;
     assert.deepStrictEqual(after, before, 'only runtime.lockfile changes');
@@ -105,10 +105,10 @@ test('--print writes nothing and prints the lockfile', async () => {
 
 test('it refuses, and writes nothing, for a tarball of another package, a ch-local not this checkout\'s version, or a countinghouse not its pin', async () => {
   const cases = [
-    [{countinghouse: {name: 'not-countinghouse', version: '8.0.0'}}, /names not-countinghouse, not countinghouse/],
+    [{countinghouse: {name: 'not-countinghouse', version: '8.0.1'}}, /names not-countinghouse, not countinghouse/],
     [{chLocal: {name: SELF.name, version: '9.9.9'}}, new RegExp(`is 9\\.9\\.9, not this checkout's ${SELF.version.replace(/\./g, '\\.')}`)],
-    [{pins: {countinghouse: pinOf('8.0.1', DEP)}}, /countinghouse is 8\.0\.0, not its pinned 8\.0\.1/],
-    [{pins: {countinghouse: pinOf('8.0.0', DEP)}}, /countinghouse's integrity is not its pin's/],
+    [{pins: {countinghouse: pinOf('8.0.2', DEP)}}, /countinghouse is 8\.0\.1, not its pinned 8\.0\.2/],
+    [{pins: {countinghouse: pinOf('8.0.1', DEP)}}, /countinghouse's integrity is not its pin's/],
     [{pins: {countinghouse: null}}, /countinghouse is not pinned in .*: write the pins first, then the lockfile/],
     [{countinghouseTgz: require('./tgz').tgz(require('./tgz').member('package/README.md', {data: 'x'}))}, /holds no package\.json with a name and a version/]
   ];
@@ -141,7 +141,7 @@ test('the file as written is held to lib/release-pins.js: its size limit, and th
     assert.strictEqual(await main(['--countinghouse', s.ch, '--ch-local', s.cl], {stdout: sink(), stderr: err, releasePins: s.releasePins, npmIo: fakeNpm([], 'huge')}), 1);
     assert.match(err.text, /release-pins\.json is over 1048576 bytes/); assert.strictEqual(fs.readFileSync(s.releasePins, 'utf8'), s.before);
   } finally { fs.rmSync(s.dir, {recursive: true, force: true}); }
-  // (a countinghouse pinned and given below its floor, 8.0.0)
+  // (a countinghouse pinned and given below its floor, 8.0.1)
   s = setup({countinghouse: {name: 'countinghouse', version: '7.9.9'}}); err = sink();
   try {
     assert.strictEqual(await main(['--countinghouse', s.ch, '--ch-local', s.cl], {stdout: sink(), stderr: err, releasePins: s.releasePins, npmIo: fakeNpm([])}), 1);
