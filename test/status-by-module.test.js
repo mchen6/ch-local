@@ -164,11 +164,11 @@ test('a module turned off still shows its stored credential', async () => {
 
 // Optional calls (pack 2's design, business's words, 11-30): a pack whose part it calls only optionally has no
 // credential is on, and its line says what it loses and the command that adds one; the part is still a part.
-test('a pack whose optional part has no credential is on, saying so, with the command that adds one', async () => {
-  const s = await installed();
-  const where = layout({COUNTINGHOUSE_HOME: s.home});
+// the installed pack's calls to ch-access-github made optional, losing "no run is read"
+function optionalGithub(home) {
+  const where = layout({COUNTINGHOUSE_HOME: home});
   const scenario = '@countinghouse/ch-pack-ci-failure-triage';
-  const dir = require('../lib/store-paths').versionDir(where, scenario, record(s.home).modules[scenario].version);
+  const dir = require('../lib/store-paths').versionDir(where, scenario, record(home).modules[scenario].version);
   const pj = path.join(dir, 'package.json');
   const mode = fs.statSync(pj).mode;
   fs.chmodSync(dir, 0o755); fs.chmodSync(pj, 0o644);
@@ -176,11 +176,38 @@ test('a pack whose optional part has no credential is on, saying so, with the co
   const toGithub = pkg.countinghouse.calls.filter((c) => c.startsWith('ch-access-github/'));
   fs.writeFileSync(pj, JSON.stringify({...pkg, countinghouse: {...pkg.countinghouse, optionalCalls: toGithub, optionalWithout: {'ch-access-github': 'no run is read'}}}));
   fs.chmodSync(pj, mode);
+}
+
+test('a pack whose optional part has no credential is on, saying so, with the command that adds one on the line below', async () => {
+  const s = await installed();
+  optionalGithub(s.home);
   const {out} = await statusOf(s.io({GITHUB_TOKEN: 'secret'}));
   assert.strictEqual(lineOf(out, 'ch-pack-ci-failure-triage'),
-    `on; tools: ci_failure_triage; no run is read, since its optional part ch-access-github has no credential: \`${said(s.home, 'credentials add ch-access-github')}\` adds one`);
+    'on; tools: ci_failure_triage; no run is read, since its optional part ch-access-github has no credential.');
+  // (under the row, in its column: the command, whole)
+  const rows = out.split('\n');
+  const at = rows.findIndex((l) => /^  ch-pack-ci-failure-triage \S+ +/.test(l));
+  assert.strictEqual(rows[at + 1].trim(), `To add the credential: \`${said(s.home, 'credentials add ch-access-github')}\``);
+  assert.strictEqual(rows[at + 1].indexOf('To add'), rows[at].indexOf('on; tools'), 'in the row\'s column');
   assert.strictEqual(lineOf(out, 'ch-access-github'), 'part');
   assert.ok(!out.includes('secret'));
+});
+
+test('a released home whose launcher is gone: the command under the row is npx at the home\'s own release and home, or none on Windows', async () => {
+  const s = await installed();
+  optionalGithub(s.home);
+  // (the home as a released 0.0.9 wrote it -- plainly not this copy's release -- with its launcher removed)
+  const file = path.join(s.home, 'modules.json');
+  const rec = record(s.home);
+  fs.writeFileSync(file, JSON.stringify({...rec, unreleased: false, runtime: {...rec.runtime, versions: {...rec.runtime.versions, '@countinghouse/ch-local': '0.0.9'}}}, null, 2) + '\n');
+  fs.rmSync(layout({COUNTINGHOUSE_HOME: s.home}).launcher);
+  const {out} = await statusOf(s.io());
+  assert.strictEqual(lineOf(out, 'ch-pack-ci-failure-triage'),
+    'on; tools: ci_failure_triage; no run is read, since its optional part ch-access-github has no credential.');
+  const rows = out.split('\n');
+  const at = rows.findIndex((l) => /^  ch-pack-ci-failure-triage \S+ +/.test(l));
+  if (process.platform === 'win32') assert.ok(!/To add the credential/.test(out), 'never on Windows at another home');
+  else assert.strictEqual(rows[at + 1].trim(), `To add the credential: \`COUNTINGHOUSE_HOME="${s.home}" npx @countinghouse/ch-local@0.0.9 credentials add ch-access-github\``);
 });
 
 // A client's environment that carried TLS variables is in status, from the once-per-home record: the shared route says

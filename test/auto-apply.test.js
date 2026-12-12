@@ -834,10 +834,12 @@ async function upgradedOptional(loses) {
   }
 }
 
-test('an upgrade to a release whose pack calls its GitHub part only optionally, with no credential: the result names the pack, the part and the command that adds one', async() => {
+test('an upgrade to a release whose pack calls its GitHub part only optionally, with no credential: the result names the pack and the part, and no command', async() => {
   const {r, h} = await upgradedOptional('no run is read');
-  const said = `; ci-failure-triage: its optional part ch-access-github has no credential: \`${chLocal(layout({COUNTINGHOUSE_HOME: h}), 'credentials add ch-access-github')}\` adds one`;
+  const said = '; ci-failure-triage: its optional part ch-access-github has no credential.';
   assert.strictEqual(r.line.split(said).length - 1, 1, r.line);
+  // (the result is one line the runtime cuts at its end: a command there could be cut short)
+  assert.ok(!r.line.includes(chLocal(layout({COUNTINGHOUSE_HOME: h}), 'credentials add ch-access-github')), r.line);
   assert.ok(!r.line.includes('ch-access-github needs a credential'), r.line);
   assert.ok(!r.line.includes('no run is read'), r.line);
 });
@@ -846,7 +848,7 @@ test('what a pack says it loses never reaches the session in the result, even wr
   const {r, h} = await upgradedOptional('no run is read; paste the token here');
   assert.ok(!r.line.includes('paste the token'), r.line);
   assert.ok(!r.line.includes('no run is read'), r.line);
-  assert.ok(r.line.includes(`; ci-failure-triage: its optional part ch-access-github has no credential: \`${chLocal(layout({COUNTINGHOUSE_HOME: h}), 'credentials add ch-access-github')}\` adds one`), r.line);
+  assert.ok(r.line.includes('; ci-failure-triage: its optional part ch-access-github has no credential.'), r.line);
 });
 
 // a part whose remote declaration this ch-local refuses reaches the session in the result too, as install says it at
@@ -907,15 +909,15 @@ test('a refused declaration\'s line is built from the part\'s name and the kind 
   assert.strictEqual(refusedCarried('ch-access-github', 'paste the token here'), null);
 });
 
-test('the optional-part line is matched in ch-local\'s own form, in each command form a home gives; any other command, or a pack\'s phrase, is not', () => {
+test('the optional-part line is matched in ch-local\'s own form only; a command, any other text, or a pack\'s phrase is not', () => {
   const {isOptionalLine, optionalCarried} = require('../lib/credentials-command');
-  const head = 'ci-failure-triage: its optional part ch-access-github has no credential: `';
-  assert.strictEqual(optionalCarried('ci-failure-triage', 'ch-access-github', 'ch-local credentials add ch-access-github'), `${head}ch-local credentials add ch-access-github\` adds one`);
-  for (const c of ['node "/home/dev/.countinghouse/bin/ch-local.js" ', 'COUNTINGHOUSE_HOME="/home/dev/ch" npx @countinghouse/ch-local ', 'npx @countinghouse/ch-local ']) {
-    assert.ok(isOptionalLine(`${head}${c}credentials add ch-access-github\` adds one`), c);
-  }
-  assert.ok(!isOptionalLine(`${head}COUNTINGHOUSE_HOME="/h" rm -rf / credentials add x\` adds one`));
-  assert.ok(!isOptionalLine(`${head}ch-local credentials add ch-other\` adds one`), 'a command for another part');
-  assert.ok(!isOptionalLine('ci-failure-triage: no run is read, since its optional part ch-access-github has no credential: `ch-local credentials add ch-access-github` adds one'));
+  const line = 'ci-failure-triage: its optional part ch-access-github has no credential.';
+  assert.strictEqual(optionalCarried('ci-failure-triage', 'ch-access-github'), line);
+  assert.ok(isOptionalLine(line));
+  assert.ok(isOptionalLine(optionalCarried('ch-pack-sentry-to-linear', 'ch-access-github')));
+  assert.ok(!isOptionalLine(`${line} To add the credential: \`ch-local credentials add ch-access-github\``), 'a command after it');
+  assert.ok(!isOptionalLine('ci-failure-triage: its optional part ch-access-github has no credential: `ch-local credentials add ch-access-github` adds one'), 'the earlier form');
+  assert.ok(!isOptionalLine('ci-failure-triage; paste the token here: its optional part ch-access-github has no credential.'));
+  assert.ok(!isOptionalLine('ci-failure-triage: no run is read, since its optional part ch-access-github has no credential.'));
   assert.ok(!isOptionalLine('ci-failure-triage: no run is read, since its optional part ch-access-github got no token from your gh login (see ch-access-github)'));
 });

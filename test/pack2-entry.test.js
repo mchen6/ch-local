@@ -268,7 +268,7 @@ test('pack 2 alone with no GitHub credential: every module placed, its scenario 
   assert.ok(args != null, `started: ${err}`);
   const given = (flag) => args.filter((a, i) => args[i - 1] === flag);
   assert.ok(given('--partDir').some((a) => a.includes('ch-access-github')), JSON.stringify(given('--partDir')));
-  const line = optionalStartLine(short(SCENARIO2), 'ch-access-github', 'no commit is checked on GitHub', chLocal(layout(env), 'credentials add ch-access-github'));
+  const line = optionalStartLine(short(SCENARIO2), 'ch-access-github', 'no commit is checked on GitHub', `To add the credential: \`${chLocal(layout(env), 'credentials add ch-access-github')}\``);
   assert.strictEqual(err.split(line).length - 1, 1, err);
 });
 
@@ -288,7 +288,7 @@ test('pack 2 installed first, with no GitHub key: what it loses said, no ask; pa
   assert.strictEqual(await install({pack: PACK2, from: r.from, unreleasedPins: r.file}, first, r.allow), 0, first.err);
   assert.ok(!first.prompts.some((p) => p.includes('ch-access-github')), first.prompts.join('\n'));
   assert.ok(!first.err.includes('ch-access-github needs a credential'), first.err);
-  const said = `${PACK2}: no commit is checked on GitHub, since its optional part ch-access-github has no credential: \`${chLocal(layout(env), 'credentials add ch-access-github')}\` adds one`;
+  const said = `${PACK2}: no commit is checked on GitHub, since its optional part ch-access-github has no credential.\nTo add the credential: \`${chLocal(layout(env), 'credentials add ch-access-github')}\``;
   assert.strictEqual(first.err.split(said).length - 1, 1, first.err);
   const then = fakeIo({env, exec: npm()});
   assert.strictEqual(await addPack({pack: PACK1, from: r.from, unreleasedPins: r.file}, then, r.allow), 0, then.err);
