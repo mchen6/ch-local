@@ -64,6 +64,8 @@ async function publishRelease({reg, root, code, work, runtimeTgz, io, at, edit =
   const {tarballName} = require(path.join(code, 'lib', 'install'));
   const doc = JSON.parse(fs.readFileSync(path.join(code, 'lib', 'release-pins.json'), 'utf8'));
   delete doc.floors;   // (a test release pins its own versions: the shipped floors are the shipped release's)
+  // (and is no security fix unless a row's edit makes it one: the shipped security line is the shipped release's)
+  doc.release = Object.assign({}, doc.release, {security: null});
   doc.packs = JSON.parse(JSON.stringify(rel.allow.packs));
   doc.modules = JSON.parse(JSON.stringify(built.modules));
   doc.pins = {};
