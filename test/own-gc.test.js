@@ -35,10 +35,10 @@ function setup() {
     ownTree.placeCopy(where, name, c.real, c.entries, tree);
     return {tree, entry: {tree, version: '1.0.0', friendlyName: name.replace(/^@[^/]+\//, ''), addedAt: new Date(0).toISOString(), from: c.real, calls: []}};
   };
-  const run = (loaded, pid = 4242) => {
+  const run = (loaded, pid = 4242, more = {}) => {
     const dir = path.join(where.run, `here-${pid}-0a1b2c3d`);
     fs.mkdirSync(dir, {recursive: true});
-    fs.writeFileSync(path.join(dir, 'run.json'), JSON.stringify({host: 'here', pid, startedAt: Date.now(), loaded}));
+    fs.writeFileSync(path.join(dir, 'run.json'), JSON.stringify({host: 'here', pid, startedAt: Date.now(), loaded, ...more}));
   };
   return {where, place, run};
 }
@@ -61,6 +61,18 @@ test('collectOwn: the recorded copy and one a live start loaded are kept; anothe
   assert.ok(!has(where, 'my-tool', old.tree) && !fs.existsSync(ownTree.markerOf(where, 'my-tool', old.tree)), 'collected with its marker');
   assert.ok(!has(where, '@me/other', scoped.tree) && !fs.existsSync(path.join(where.own, '@me')), 'a scoped one too, its emptied folders with it');
   assert.ok(fs.existsSync(stray), 'no marker: not ch-local\'s to take');
+});
+
+test('collectOwn: every copy of a module a live start may have open at a version not known is kept, and no other module\'s', () => {
+  const {where, place, run} = setup();
+  const copies = [place('my-tool'), place('my-tool'), place('my-tool')];
+  const other = place('@me/other');
+  writeOwnRecord(where, {v: 1, modules: {'my-tool': copies[0].entry}});
+  run({}, 4242, {mayRun: {'my-tool': [copies[1].tree, null]}});
+  const r = collectOwn(where, opts);
+  assert.strictEqual(r.problem, undefined);
+  assert.deepStrictEqual(copies.map((c) => has(where, 'my-tool', c.tree)), [true, true, true]);
+  assert.deepStrictEqual(r.removed, [ownTree.copyDir(where, '@me/other', other.tree)]);
 });
 
 test('collectOwn: an own.json or a run that can\'t be read collects nothing, and says why', () => {

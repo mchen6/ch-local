@@ -81,7 +81,7 @@ test.afterEach(() => {
 });
 
 async function running({answer = () => ({ok: true}), timeoutMs, passThrough = [], duringSpawn = null, beforeStart = null, shared = false, ghToken = null, home: reuse = null, deep = false,
-  env = {}, bound = 'stored', clientAncestry = Promise.resolve({lines: null, policyPresent: false}), selfVersion = '0.2.0', release: running_release = null, heldRetryMs = null, keptRetryMs = null, keptSchedule = null, codes = undefined} = {}) {
+  env = {}, bound = 'stored', clientAncestry = Promise.resolve({lines: null, policyPresent: false}), selfVersion = '0.2.0', release: running_release = null, heldRetryMs = null, keptRetryMs = null, keptSchedule = null, recordSchedule = null, codes = undefined} = {}) {
   // (deep: a home whose launcher path is as long as a user's, or longer:
   // the notices' 200 characters are measured with it -- #147's M3; 'long':
   // one far longer, where a line is cut before its command; 'far': one whose
@@ -103,6 +103,7 @@ async function running({answer = () => ({ok: true}), timeoutMs, passThrough = []
   if (heldRetryMs != null) f.heldRetryMs = heldRetryMs;
   if (keptRetryMs != null) f.keptRetryMs = keptRetryMs;
   if (keptSchedule != null) f.keptSchedule = keptSchedule;
+  if (recordSchedule != null) f.recordSchedule = recordSchedule;
   // release: the running release's allowlist, for a withdrawn pack's tests (else the shipped one)
   // (by default fakeIo's: the packs the home holds are listed)
   if (running_release != null) f.release = running_release;
@@ -312,7 +313,21 @@ const UPGRADED = () => 'ch-local in this home is now 0.2.0 (upgraded); restart y
 // (the codes a #627 runtime's ready names: the shared wire vectors' controlAnswers, copied in test/vectors)
 const NEW_CODES = require('./vectors/control-answers.json').controlAnswers.codes;
 
+// the pack's calls of the GitHub part made optional, so it loads without that part's credential too
+const optionalPart = (home) => {
+  const where = require('../lib/home').layout({COUNTINGHOUSE_HOME: home});
+  const rec = require('../lib/module-record').readModulesRecord(where);
+  const dir = require('../lib/store-paths').versionDir(where, '@countinghouse/ch-pack-ci-failure-triage', rec.modules['@countinghouse/ch-pack-ci-failure-triage'].version);
+  const pj = path.join(dir, 'package.json');
+  const mode = fs.statSync(pj).mode;
+  fs.chmodSync(dir, 0o755); fs.chmodSync(pj, 0o644);
+  const pkg = JSON.parse(fs.readFileSync(pj, 'utf8'));
+  const toGithub = pkg.countinghouse.calls.filter((c) => c.startsWith('ch-access-github/'));
+  fs.writeFileSync(pj, JSON.stringify({...pkg, countinghouse: {...pkg.countinghouse, optionalCalls: toGithub, optionalWithout: {'ch-access-github': 'no run is read'}}}));
+  fs.chmodSync(pj, mode);
+};
+
 module.exports = {said, cmd, named, editRecord, ACCESS, GH_ORIGIN, STORED, bindAccess, TRIAGE_LOADED, until,
   NOTICE_MAX, running, ceilingReader, notices, sentAs, withOtherOff, CI, sharedWithCiOff, setProblem,
   MODULE_V, moduleMessageProblem, holdsToTheVectors, toldAs, loadsPack, SCENARIO, settled, otherRelease,
-  stale, either, eitherIn, UPGRADED, NEW_CODES};
+  stale, either, eitherIn, UPGRADED, NEW_CODES, optionalPart};
