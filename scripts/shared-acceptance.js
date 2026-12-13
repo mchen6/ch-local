@@ -1037,5 +1037,5 @@ function holdersOf(dirs, rows, cwdOf = process.platform === 'linux' ? LINUX_CWD 
   }
   return out;
 }
-module.exports = {main, removeRunFolder, holdersOf, daemonLogMode, DAEMON_LOG_SKIPPED, traceVerdict, TRACE_SAW, TRACE_NONE_LEFT, buildShim, installShim, claudeHarness, clientRepoRoot, strayClaudeDirs, configProblem, daemonPid, stopDaemon, daemonDiagnosis, treeOf, session, latchedChecks,
+module.exports = {main, removeRunFolder, holdersOf, daemonLogMode, DAEMON_LOG_SKIPPED, traceVerdict, TRACE_SAW, TRACE_NONE_LEFT, buildShim, installShim, claudeHarness, clientRepoRoot, strayClaudeDirs, configProblem, daemonPid, stopDaemon, daemonDiagnosis, processes, treeOf, session, latchedChecks,
   progressChecks, cancelChecks, askChecks, ACCEPT, ACCEPT_DIRS, ACCEPT_PACKAGES, acceptRelease};

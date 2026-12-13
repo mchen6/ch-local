@@ -156,11 +156,13 @@ async function autoCheckFromHome(home, env, now) {
 
 // The shared path, as scripts/shared-acceptance.js runs it: the shim built from this checkout and put in the home, run by
 // a client named claude with a client's session variables, in a repository outside the run's folder. -> {mcp, client,
-// stop}: stop ends the client's tree and the daemon (which outlives the shim by design), on every path.
-async function sharedSession(home, env, {shimFile}) {
+// stop}: stop ends the client's tree and the daemon (which outlives the shim by design), on every path. Several on one
+// home: stopSessions.
+// (no shimFile: the shim the home's own install put there)
+async function sharedSession(home, env, {shimFile = null} = {}) {
   const {spawn} = require('node:child_process');
   const sa = require('../scripts/shared-acceptance');
-  const installed = sa.installShim(home, shimFile);
+  const installed = shimFile != null ? sa.installShim(home, shimFile) : path.join(home, 'shim', SHIM_EXE);
   const harness = sa.claudeHarness(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-chain-client-')));
   const repo = fs.mkdtempSync(path.join(sa.clientRepoRoot(), 'ch-chain-repo-'));
   fs.mkdirSync(path.join(repo, '.git'));
@@ -170,13 +172,69 @@ async function sharedSession(home, env, {shimFile}) {
   client.stderr.setEncoding('utf8');
   client.stderr.on('data', (d) => { stderr = (stderr + d).slice(-100000); });
   const exited = new Promise((r) => client.once('exit', (code, signal) => r({code, signal})));
-  const stop = async () => {
+  const end = async () => {
     try { if (process.platform === 'win32') spawnSync('taskkill', ['/T', '/F', '/PID', String(client.pid)]); else process.kill(-client.pid, 'SIGTERM'); } catch (e) { /* gone */ }
     await Promise.race([exited, new Promise((r) => setTimeout(r, 10000))]);
-    await sa.stopDaemon(home);
-    for (const d of [repo, path.dirname(harness.claude)]) fs.rmSync(d, {recursive: true, force: true});
   };
-  return {mcp: sa.session(client), client, stop, stderr: () => stderr, daemonPid: () => sa.daemonPid(home)};
+  // (after what ran in them is gone; a folder still held is said, never thrown over the test's own result)
+  const remove = () => { for (const d of [repo, path.dirname(harness.claude)]) sa.removeRunFolder(d, {say: (line) => process.stderr.write(`${line}\n`)}); };
+  // Whether the shared runtime serves this session, by what shared-acceptance.js goes by: a live daemon running it (its
+  // process; on Windows the pipe daemon.json names), and no runtime of the session's own under the client. A list that
+  // can't be read, or a process without its command line, is asked for again, and in the end is a no. -> null, or what
+  // was seen instead
+  const notShared = async () => {
+    let seen = '';
+    for (let i = 0; i < 5; i++) {
+      if (i > 0) await new Promise((r) => setTimeout(r, 1000));
+      const pid = sa.daemonPid(home);
+      const tree = sa.treeOf(client.pid);
+      const under = pid != null ? sa.treeOf(pid) : null;
+      let pipe = null;
+      if (process.platform === 'win32') { try { pipe = JSON.parse(fs.readFileSync(path.join(home, 'run', 'daemon', 'daemon.json'), 'utf8')).socket; } catch (e) { pipe = null; } }
+      const serves = under != null && under.some((p) => p.pid === pid) && (process.platform === 'win32'
+        ? typeof pipe === 'string' && /^\\\\\.\\pipe\\countinghouse-[0-9a-f]+$/.test(pipe)
+        : under.some((p) => /framework\.js\b.*\s--sessionSocket\s/.test(p.args)));
+      if (serves && tree != null && tree.length > 1 && tree.every((p) => p.args !== '' && !/\s--own-runtime\b/.test(p.args))) return null;
+      const short = (rows) => (rows == null ? 'not read' : rows.map((p) => `${p.pid} ${p.args.slice(0, 160)}`).join('; '));
+      seen = `the client's processes: ${short(tree)}\nthe daemon's (${pid}): ${short(under)}${process.platform === 'win32' ? `\nits pipe: ${pipe}` : ''}`;
+    }
+    return seen;
+  };
+  const s = {mcp: sa.session(client), client, end, remove, stderr: () => stderr, daemonPid: () => sa.daemonPid(home), notShared};
+  s.stop = () => stopSessions(home, [s]);
+  return s;
+}
+// The name of the folder a home stands in, when it is one this file made (world's mkdtemp: its prefix and six characters),
+// or null: what names it on a command line is this run's, and any other name may be anyone's
+const RUN_FOLDER = 'ch-upgrade-chain-';
+function ownRunFolder(home) {
+  const name = path.basename(path.dirname(home));
+  return name.startsWith(RUN_FOLDER) && /^[A-Za-z0-9]{6}$/.test(name.slice(RUN_FOLDER.length)) ? name : null;
+}
+// Every client first: one still open starts a daemon again when the last is stopped. Then the daemon daemon.json names, and
+// whatever else names this run's own folder: a daemon just started is in no record until it listens.
+async function stopSessions(home, sessions) {
+  const sa = require('../scripts/shared-acceptance');
+  for (const s of sessions) await s.end();
+  await sa.stopDaemon(home);
+  const mine = ownRunFolder(home);
+  if (mine == null) process.stderr.write(`${home} stands in no run folder of this file's: only its recorded runtime was stopped\n`);
+  // (a list that can't be read says nothing of what is left: asked for again, each time up to its own 30 s on Windows)
+  let unread = 0;
+  let left = [];
+  for (let i = 0; mine != null && i < 20 && unread < 3; i++) {
+    const rows = sa.processes();
+    if (rows == null) unread += 1;
+    else {
+      left = rows.filter((p) => p.pid !== process.pid && p.args.includes(mine));
+      if (left.length === 0) break;
+      for (const p of left) { try { process.kill(p.pid, i < 10 ? 'SIGTERM' : 'SIGKILL'); } catch (e) { /* gone */ } }
+    }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  if (unread >= 3) process.stderr.write(`the process list could not be read ${unread} times: something may still run on ${home}\n`);
+  else if (left.length > 0) process.stderr.write(`still running on ${home} after it was stopped: ${left.map((p) => `${p.pid} ${p.args.slice(0, 160)}`).join('; ')}\n`);
+  for (const s of sessions) s.remove();
 }
 
 // the shim binary, built once per run from this checkout (cargo build --release --locked), or the problem
@@ -184,6 +242,46 @@ let shimBuilt = null;
 function shim() {
   if (shimBuilt == null) shimBuilt = require('../scripts/shared-acceptance').buildShim();
   return shimBuilt;
+}
+
+// A package as a release pins it: {name, pin, file}. `tree` is that release's own code, so the version and the integrity
+// are the ones it shipped with; npm gives the tarball (while priming from the network, else from the primed cache), and
+// any other bytes, or none, fail the test.
+const SHIM_EXE = process.platform === 'win32' ? 'ch-shim.exe' : 'ch-shim';
+const SHIM_PACKAGE = `@countinghouse/ch-shim-${process.platform}-${process.arch}`;
+function releasedPackage(tree, name, work) {
+  const pin = JSON.parse(fs.readFileSync(path.join(tree, 'lib', 'release-pins.json'), 'utf8')).pins[name];
+  if (pin == null) throw new Error(`that release pins no ${name}`);
+  const dir = fs.mkdtempSync(path.join(work, 'released-'));
+  const what = `${name}@${pin.version}`;
+  const p = spawnSync(process.execPath, [require('../lib/npm').npmCli(), 'pack', what, '--ignore-scripts', '--pack-destination', dir], {cwd: dir, encoding: 'utf8', timeout: 300000});
+  const [tgz] = fs.readdirSync(dir).filter((f) => f.endsWith('.tgz'));
+  if (p.status !== 0 || tgz == null) throw new Error(`npm gave no ${what} (${process.env.CH_CHAIN_PRIME === '1' ? 'from the registry' : 'from the primed cache'}): ${String(p.stderr || p.error).slice(-2000)}`);
+  const file = path.join(dir, tgz);
+  const got = sri(fs.readFileSync(file));
+  if (got !== pin.integrity) throw new Error(`${what} is not the tarball that release pins: ${got}`);
+  return {name, pin, file};
+}
+// The shim built from this checkout as a package of its own at `version`, packed by npm. -> the tarball's path
+function builtShim(file, version, work) {
+  const dir = fs.mkdtempSync(path.join(work, 'shim-built-'));
+  fs.mkdirSync(path.join(dir, 'bin'));
+  fs.copyFileSync(file, path.join(dir, 'bin', SHIM_EXE));
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({name: SHIM_PACKAGE, version, files: ['bin'], os: [process.platform], cpu: [process.arch]}));
+  const p = spawnSync(process.execPath, [require('../lib/npm').npmCli(), 'pack', '--ignore-scripts', '--offline', '--pack-destination', dir], {cwd: dir, encoding: 'utf8'});
+  const [tgz] = fs.readdirSync(dir).filter((f) => f.endsWith('.tgz'));
+  if (p.status !== 0 || tgz == null) throw new Error(`the shim could not be packed: ${p.stderr}`);
+  return path.join(dir, tgz);
+}
+// A shim's tarball on the fake registry, its provenance signed by the test root. -> the pin a release carries for it
+function publishShim({reg, root}, {name, pin, file}, version, at) {
+  const bytes = fs.readFileSync(file);
+  const identity = {repository: pin.repository, repositoryId: pin.repositoryId, ownerId: pin.ownerId, workflow: pin.workflow, tag: `shim-v${version}`};
+  reg.publish(name, version, bytes);
+  reg.attest(name, version, {attestations: [
+    {predicateType: provenance.PROVENANCE, bundle: root.provenance(name, version, hex(bytes), identity, at)},
+    {predicateType: provenance.PUBLISH, bundle: root.publish(name, version, hex(bytes), at)}]});
+  return Object.assign({version, integrity: sri(bytes)}, identity);
 }
 
 const fromNpmOf = (reg, root) => ({registry: reg.url, trust: provenance.trustMaterial(root.trustedRoot, root.npmKeys)});
@@ -201,7 +299,7 @@ function npmEnv() {
 
 // a world: the fake registry and the test root, and a work folder (named by prefix) removed on every path; the chain
 // test's and scripts/capture-home.js --released's
-async function world(fn, prefix = 'ch-upgrade-chain-') {
+async function world(fn, prefix = RUN_FOLDER) {
   const work = tmpWork(prefix);
   const reg = await fakeRegistry();
   const root = testRoot();
@@ -247,4 +345,4 @@ function runtimeAt(runtimeTgz, version, work) {
   return out;
 }
 
-module.exports = {SELF, chainIo, publishRelease, installFromRegistry, upgradeFromHome, autoApplyFromHome, autoCheckFromHome, sharedSession, shim, fromNpmOf, tmpWork, world, homeCode, identityFor, addCredential, runtimeAt};
+module.exports = {SELF, chainIo, publishRelease, installFromRegistry, upgradeFromHome, autoApplyFromHome, autoCheckFromHome, sharedSession, stopSessions, ownRunFolder, shim, SHIM_PACKAGE, releasedPackage, builtShim, publishShim, fromNpmOf, tmpWork, world, homeCode, identityFor, addCredential, runtimeAt};
