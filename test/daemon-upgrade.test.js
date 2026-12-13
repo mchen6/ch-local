@@ -78,6 +78,8 @@ const adopted = async(home) => {
   assert.ok(fs.existsSync(daemonJson(home)), `adopted: daemon.json never appeared in ${runDirOf(home)} within ${ADOPT_MS / 1000} s`);
 };
 // a home with an installed runtime and a ch-local package.json of known versions
+// (a pack in the home's record: with nothing installed, restart starts no shared runtime)
+const installed = (home) => require('./store-helpers').writeHome(home, {'ci-failure-triage': {'@countinghouse/ch-pack-ci-failure-triage': '1.0.0'}});
 function setup() {
   const home = tmpHome();
   const rt = path.join(home, 'app', 'node_modules', 'countinghouse');
@@ -904,6 +906,7 @@ test('restart with no shared runtime starts one, a gave-up record cleared first;
   const move = 'sessions running their own runtime now move to it when they reconnect (in Claude Code, /mcp) or restart';
   for (const gaveUp of [false, true]) {
     const w = setup();
+    installed(w.home);
     const daemons = [];
     try {
       const runDir = path.join(w.home, 'run', 'daemon');
@@ -938,6 +941,7 @@ test('restart with no shared runtime, an older client session refused lately: sa
   const {fakeIo} = require('./fake-io');
   const {restart} = require('../lib/restart-command');
   const w = setup();
+  installed(w.home);
   const daemons = [];
   try {
     const runDir = path.join(w.home, 'run', 'daemon');
@@ -967,6 +971,7 @@ test('restart with no shared runtime: a daemon.json whose socket does not answer
   const {fakeIo} = require('./fake-io');
   const {restart} = require('../lib/restart-command');
   const w = setup();
+  installed(w.home);
   try {
     const runDir = path.join(w.home, 'run', 'daemon');
     // (its pid alive: fakeIo's own alive says no pid is)
@@ -1015,6 +1020,7 @@ test('A5: ch-local restart said only as seen: asked of an earlier ch-local\'s da
   const d = require('../lib/daemon');
   const rq = require('../lib/daemon-requests');
   const {home} = setup();
+  installed(home);
   try {
     const dir = runDirOf(home);
     fs.mkdirSync(dir, {recursive: true, mode: 0o700});
@@ -1263,6 +1269,7 @@ test('A5: ch-local restart with the daemon gone at the bound, or before the requ
   const d = require('../lib/daemon');
   const rq = require('../lib/daemon-requests');
   const {home} = setup();
+  installed(home);
   try {
     const dir = runDirOf(home);
     fs.mkdirSync(dir, {recursive: true, mode: 0o700});
@@ -1287,6 +1294,68 @@ test('A5: ch-local restart with the daemon gone at the bound, or before the requ
     r = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: home}}), {restartWaitMs: 400});
     assert.strictEqual(await restart({}, r), 0, r.out + r.err);
     assert.match(r.out, /^the shared runtime stopped before the restart was asked for; the next session starts it, with what is stored$/m);
+  } finally {
+    t.mock.restoreAll();
+    fs.rmSync(home, {recursive: true, force: true});
+  }
+});
+
+// (no session can start a shared runtime in a home with nothing installed: never said that one does, or that sessions run
+// their own. One it asked to restart has stopped; one gone before that left nothing to restart)
+test('ch-local restart, the last pack removed while it runs and the shared runtime gone: said so, and no more is promised; with a module of the user\'s own there, as any', async(t) => {
+  const {fakeIo} = require('./fake-io');
+  const {restart} = require('../lib/restart-command');
+  const d = require('../lib/daemon');
+  const rq = require('../lib/daemon-requests');
+  const {home} = setup();
+  try {
+    const dir = runDirOf(home);
+    fs.mkdirSync(dir, {recursive: true, mode: 0o700});
+    const file = path.join(dir, 'daemon.json');
+    const SERVES = {serving: true, pid: process.pid, by: 'socket'};
+    const NONE = {serving: false, pid: null, by: 'pid'};
+    const removed = () => require('./store-helpers').editHome(home, (record) => ({...record, packs: {}}));
+    const gaveUp = () => fs.writeFileSync(path.join(dir, 'failed.json'), JSON.stringify({v: 1, at: Date.now(), exit: 1, signal: null, reason: 'restarts-exhausted'}), {mode: 0o600});
+    let serving; let before; let after;
+    t.mock.method(d, 'daemonServing', async() => { const now = serving; if (now.gone) serving = NONE; return now; });
+    t.mock.method(rq, 'requestRestart', async(h, o) => { before(); o.underLock(); after(); return true; });
+    const none = () => {};
+    const NOTHING = /^ch-local restart: nothing to restart: no pack is installed; run `/;
+    const STOPPED = /^ch-local restart: the shared runtime stopped and won't start again until a pack is installed; run `/;
+    const {writeOwnRecord} = require('../lib/own-record');
+    const where = require('../lib/home').layout({COUNTINGHOUSE_HOME: home});
+    const own = () => writeOwnRecord(where, {v: 1, modules: {'my-tool': {tree: 'a'.repeat(64), version: '1.0.0', friendlyName: 'my-tool', addedAt: '2026-01-01T00:00:00.000Z', from: home, calls: []}}});
+    for (const [what, c] of Object.entries({
+      'killed, at the bound': {after: () => { removed(); serving = NONE; }},
+      'stopped before the request': {none: NOTHING, before: () => { removed(); fs.rmSync(file); }},
+      'stopped after the request, none since': {after: () => { removed(); fs.rmSync(file); }},
+      'stopped after the request, and gave up': {after: () => { removed(); fs.rmSync(file); gaveUp(); }},
+      'gone at the first look, and gave up': {none: NOTHING, serving: {serving: true, pid: null, by: 'unreadable', gone: true}, first: () => { removed(); fs.rmSync(file); gaveUp(); }}
+    })) {
+      // (with the pack there, or an own module, the same end promises what it did)
+      for (const left of ['the pack', 'an own module', 'nothing']) {
+        const pack = left === 'the pack';
+        fs.rmSync(where.ownRecord, {force: true});
+        if (left === 'an own module') own();
+        fs.rmSync(path.join(dir, 'failed.json'), {force: true});
+        installed(home);
+        fs.writeFileSync(file, JSON.stringify({pid: process.pid, socket: path.join(dir, 'sessions.sock'), started: 's', runtimeStarted: 'r0'}), {mode: 0o600});
+        serving = c.serving || SERVES; before = c.before || none; after = c.after || none;
+        if (c.first) c.first();
+        if (pack) { const [b, a] = [before, after]; before = () => { b(); installed(home); }; after = () => { a(); installed(home); }; installed(home); }
+        const r = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: home}}), {restartWaitMs: 400, successorWaitMs: 300});
+        const code = await restart({}, r);
+        const said = r.out + r.err;
+        if (left !== 'nothing') {
+          assert.match(said, /the next session starts it|the sessions run their own runtimes for now/, `${what}, ${left}`);
+          assert.doesNotMatch(said, /no pack is installed|until a pack is installed/, `${what}, ${left}`);
+        } else {
+          assert.strictEqual(code, 1, `${what}: ${said}`);
+          assert.match(r.err, c.none || STOPPED, what);
+          assert.doesNotMatch(said, /the next session starts it|run their own runtimes/, what);
+        }
+      }
+    }
   } finally {
     t.mock.restoreAll();
     fs.rmSync(home, {recursive: true, force: true});

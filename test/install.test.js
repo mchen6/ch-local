@@ -607,6 +607,72 @@ function folderShim(r, {key = HOST_KEY, body = hostProgram(), version = '0.5.0',
 const withShim = (allow, ...shims) => ({...allow, shim: {packages: SHIM_PACKAGES}, pins: {...allow.pins, ...Object.fromEntries(shims.map((x) => [x.name, x.pin]))}});
 const EXE_HERE = process.platform === 'win32' ? 'ch-shim.exe' : 'ch-shim';
 
+// A shared runtime that could not start where nothing was installed left failed.json: the install that gives it something to
+// start removes it, so the next session starts it at once. Any other record stays
+test('the first pack installed clears the record of a shared runtime that gave up with nothing to start; no other install does', async (t) => {
+  const d = require('../lib/daemon');
+  const gaveUp = (h) => {
+    const {runDir} = d.ensureRunDir(h);
+    const file = path.join(runDir, 'failed.json');
+    fs.writeFileSync(file, JSON.stringify({v: 1, at: Date.now(), exit: 1, signal: null, reason: 'restarts-exhausted'}), {mode: 0o600});
+    return file;
+  };
+  const there = (file) => fs.existsSync(file);
+  const ioOf = (h, exec = npm()) => fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec});
+  const r = release();
+  {
+    const h = home(); const file = gaveUp(h); const io = ioOf(h);
+    assert.strictEqual(await run(r, io), 0, io.err);
+    assert.ok(!there(file), 'the first pack');
+    // (a pack was there already: what it gave up for is not known to be gone)
+    gaveUp(h);
+    const again = ioOf(h);
+    assert.strictEqual(await run(r, again), 0, again.err);
+    assert.ok(there(file), 'installed again');
+    // (every pack removed, then one installed)
+    assert.strictEqual(await require('../lib/packs-command').removePack({pack: 'ci-failure-triage'}, ioOf(h)), 0);
+    const back = ioOf(h);
+    assert.strictEqual(await run(r, back), 0, back.err);
+    assert.ok(!there(file), 'installed after the last was removed');
+  }
+  {
+    const h = home(); const file = gaveUp(h); const real = npm();
+    const io = ioOf(h, (...a) => { fs.rmSync(file); fs.writeFileSync(file, JSON.stringify({v: 1, at: Date.now(), exit: null, signal: 'SIGTERM', reason: 'never-listened'}), {mode: 0o600}); return real(...a); });
+    assert.strictEqual(await run(r, io), 0, io.err);
+    assert.match(fs.readFileSync(file, 'utf8'), /never-listened/, 'one written while it installed');
+  }
+  {
+    const h = home(); const file = gaveUp(h); const io = ioOf(h);
+    t.mock.method(d, 'daemonServing', async () => ({serving: true, by: 'socket', pid: 4242, daemonVersion: null, runtimeVersion: null}));
+    assert.strictEqual(await run(r, io), 0, io.err);
+    t.mock.restoreAll();
+    assert.ok(there(file), 'a shared runtime runs');
+  }
+  {
+    const h = home(); const file = gaveUp(h); const io = ioOf(h); const rm = fs.rmSync; let tried = 0;
+    t.mock.method(fs, 'rmSync', (f, o) => { if (f === file) { tried++; throw Object.assign(new Error('no'), {code: 'EPERM'}); } return rm(f, o); });
+    assert.strictEqual(await run(r, io), 0, io.err);
+    t.mock.restoreAll();
+    assert.deepStrictEqual([tried, there(file)], [1, true], 'one that can\'t be removed fails no install');
+    assert.doesNotMatch(io.out + io.err, /failed\.json|EPERM/);
+  }
+  {
+    const h = home(); const file = gaveUp(h); const io = ioOf(h, () => ({status: 1, stdout: '', stderr: 'no npm'}));
+    assert.notStrictEqual(await run(r, io), 0, 'premise: this install fails');
+    assert.ok(there(file), 'an install that failed');
+  }
+});
+
+test('the first pack installed leaves alone a record no session reads any more', async () => {
+  const r = release(); const h = home();
+  const {runDir} = require('../lib/daemon').ensureRunDir(h);
+  const file = path.join(runDir, 'failed.json');
+  fs.writeFileSync(file, JSON.stringify({v: 1, at: Date.now() - 3 * 60 * 1000, exit: 1, signal: null, reason: 'restarts-exhausted'}), {mode: 0o600});
+  const io = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm()});
+  assert.strictEqual(await run(r, io), 0, io.err);
+  assert.ok(fs.existsSync(file));
+});
+
 test('--from with this platform\'s shim in the folder: placed by its pinned sha512, recorded, and the one a session runs', async () => {
   const r = release(); const h = home();
   const s = folderShim(r);
