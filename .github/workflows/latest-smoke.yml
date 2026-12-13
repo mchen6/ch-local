@@ -171,6 +171,31 @@ jobs:
           if (require.main === module) main(process.argv.slice(2)).then((code) => process.exit(code));
           EOF
           node "$RUNNER_TEMP/smoke.js" "$COUNTINGHOUSE_HOME" "$GITHUB_REPOSITORY" "$RUN_ID"
+      # The other pack, installed beside the first as a user installs it, no key
+      # given and no call made: every package it needs comes from npm, and
+      # each must be the version this release pins. (1.0.x has one pack.)
+      - name: The second pack from npm, beside the first
+        if: ${{ !startsWith(env.WANT, '1.0.') }}
+        shell: bash
+        run: |
+          npx -y "@countinghouse/ch-local@$VERSION" install --pack sentry-to-linear < /dev/null
+          npx -y "@countinghouse/ch-local@$VERSION" status < /dev/null
+          node - <<'EOF'
+          'use strict';
+          const path = require('node:path');
+          const home = process.env.COUNTINGHOUSE_HOME;
+          const {pins, packs} = require(path.join(home, 'app', 'node_modules', '@countinghouse', 'ch-local', 'lib', 'release-pins.json'));
+          const record = require(path.join(home, 'modules.json'));
+          const fail = (m) => { console.error(`FAIL: ${m}`); process.exit(1); };
+          for (const pack of ['ci-failure-triage', 'sentry-to-linear']) {
+            const has = record.packs[pack];
+            if (has == null) fail(`${pack} is not in the home's record`);
+            for (const m of packs[pack].modules) {
+              if (has.modules[m] !== pins[m].version) fail(`${pack}: ${m} is ${has.modules[m]}, not ${pins[m].version}`);
+            }
+            console.log(`${pack}: ${packs[pack].modules.length} modules, each at its pin`);
+          }
+          EOF
       # Windows only: the Quick start's connect lines as a user runs them,
       # each through npx against the home just installed. `add` writes each
       # client's entry, and every entry must run the home's own launcher
