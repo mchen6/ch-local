@@ -160,7 +160,7 @@ needs the other first). No pack in this release calls outside itself.
 
 **What does the first pack do?** It answers "why did CI fail?" for GitHub Actions. It reads the failed run and its logs with a read-only token, finds the failing job, step and first error, compares the failure with recent runs, and says whether it is new, flaky or recurring.
 
-**Which clients work?** Claude Code, Cursor (now Grok Build), VS Code (Copilot), Copilot CLI and Codex, on Linux, macOS and Windows.
+**Which clients work?** Claude Code, Cursor (now Grok Build), VS Code (Copilot), Copilot CLI and Codex, on Linux and Windows; each has been run on at least one of the two. On macOS, install and uninstall are tested automatically; no client has been run there yet.
 
 **How do I install it?** `npx @countinghouse/ch-local@latest install --pack ci-failure-triage`, then add a read-only GitHub token when it asks. You need Node 24 (22.16 or later works).
 
@@ -168,7 +168,7 @@ needs the other first). No pack in this release calls outside itself.
 
 **Does the model see my logs?** Only the few lines that explain the failure, after redaction. The full logs stay on your machine.
 
-**Where does my GitHub token go?** Only to GitHub's MCP server, attached by the runtime. The module's code never sees it, and it is stored on your machine, readable by your user only.
+**Where does my GitHub token go?** Only to GitHub's MCP server, attached by the runtime. The module's code isn't given it, and it is stored on your machine, readable by your user only.
 
 **What does every answer include?** A receipt: how many calls were made, how many bytes were read, and that only the answer reached the model.
 
