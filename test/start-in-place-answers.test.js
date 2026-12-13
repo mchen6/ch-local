@@ -65,6 +65,13 @@ const KEPT_CODES = [...new Set([...NEW_CODES, 'CONTROL_KEPT_UNKNOWN'])].sort();
 // (each kept retry handed to the test and run on the next turn of the loop: counted, never timed. One write may be
 // seen twice on Windows -- two applies, each sending the load -- so no case counts loads against a fixed number)
 const handedRetries = () => { const retries = []; return {retries, keptSchedule: (fn) => { retries.push(fn); setImmediate(fn); return {}; }}; };
+// (30 s: 10 s can be too short on a slow runner. Past it, what the runtime was asked, the history and what start said
+// are in the failure)
+const untilShown = async (s, cond, ms = 30000) => {
+  try { await until(cond, ms); } catch (err) {
+    throw new Error(`${err.message}\nthe runtime was asked: ${JSON.stringify(s.requests.map((m) => [m.type, named(m)]))}\nthe history: ${JSON.stringify(s.history())}\nstart said: ${s.f.err.slice(-1500)}`);
+  }
+};
 const loadedOther = (s) => JSON.parse(fs.readFileSync(path.join(s.runDir(), 'run.json'), 'utf8')).loaded['@countinghouse/ch-pack-other'] != null;
 test('a runtime that speaks CONTROL_KEPT_UNKNOWN: the load is sent again shortly, nothing said, and loads once it can', async () => {
   let n = 0;
@@ -73,7 +80,7 @@ test('a runtime that speaks CONTROL_KEPT_UNKNOWN: the load is sent again shortly
     answer: (m) => (m.type === 'load' && m.name === '@countinghouse/ch-pack-other' && (n += 1) <= 2 ? {ok: false, code: 'CONTROL_KEPT_UNKNOWN', message: 'x'} : {ok: true})});
   try {
     assert.strictEqual(await addPack({pack: 'other', from: s.r.from}, s.cmd(), s.r.allow), 0);
-    await until(() => loadedOther(s));
+    await untilShown(s, () => loadedOther(s));
     assert.ok(h.retries.length >= 1 && h.retries.length <= 2, `retried by its own retries: ${h.retries.length}`);
     assert.ok(!/ch-pack-other[^\n]*not (applied|loaded) in place/.test(s.f.err), s.f.err.slice(-1500));
     assert.ok(!s.f.err.includes(UNCONFIRMED), 'never the unconfirmed line');
@@ -88,7 +95,7 @@ test('a runtime that speaks CONTROL_KEPT_UNKNOWN, answering it every time: after
   const s = await otherRefusedBy({ok: false, code: 'CONTROL_KEPT_UNKNOWN', message: 'x'}, {codes: KEPT_CODES, keptSchedule: h.keptSchedule});
   try {
     assert.strictEqual(await addPack({pack: 'other', from: s.r.from}, s.cmd(), s.r.allow), 0);
-    await until(() => /ch-pack-other[^\n]*: not applied in place \(CONTROL_KEPT_UNKNOWN\)/.test(s.f.err));
+    await untilShown(s, () => /ch-pack-other[^\n]*: not applied in place \(CONTROL_KEPT_UNKNOWN\)/.test(s.f.err));
     // (at most four of its own retries before the line -- fewer where another apply's load answered so after one came due)
     assert.ok(h.retries.length >= 1 && h.retries.length <= 4, `its own retries: ${h.retries.length}`);
     assert.ok(loadsOf(s, '@countinghouse/ch-pack-other').length >= 5, 'five tries at least');
@@ -150,7 +157,7 @@ test('CONTROL_KEPT_UNKNOWN, then busy on its retry: still quiet, retried, and lo
     answer: (m) => (m.type === 'load' && m.name === '@countinghouse/ch-pack-other' && n < answers.length ? answers[n++] : {ok: true})});
   try {
     assert.strictEqual(await addPack({pack: 'other', from: s.r.from}, s.cmd(), s.r.allow), 0);
-    await until(() => loadedOther(s));
+    await untilShown(s, () => loadedOther(s));
     assert.strictEqual(n, answers.length, 'both answers given before it loaded');
     assert.ok(!/ch-pack-other[^\n]*not (applied|loaded) in place/.test(s.f.err), s.f.err.slice(-1500));
   } finally {
@@ -901,7 +908,7 @@ test('a reload answered CONTROL_KEPT_UNKNOWN: sent again shortly, nothing said, 
   try {
     const r2 = release({versions: {[REDACT]: '0.2.0'}});
     assert.strictEqual(await install({pack: 'ci-failure-triage', from: r2.from}, s.cmd(), r2.allow), 0);
-    await until(() => triageRun(s)[REDACT] === '0.2.0');
+    await untilShown(s, () => triageRun(s)[REDACT] === '0.2.0');
     assert.ok(h.retries.length >= 1, `retried by its own retries: ${h.retries.length}`);
     assert.ok(!/not applied in place/.test(s.f.err), s.f.err.slice(-1500));
   } finally {
@@ -942,7 +949,7 @@ test('a reload answered CONTROL_KEPT_UNKNOWN, then busy every time: each answer 
   try {
     const r2 = release({versions: {[REDACT]: '0.2.0'}});
     assert.strictEqual(await install({pack: 'ci-failure-triage', from: r2.from}, s.cmd(), r2.allow), 0);
-    await until(() => /ch-pack-ci-failure-triage[^\n]*not applied in place \(CONTROL_BUSY\)/.test(s.f.err));
+    await untilShown(s, () => /ch-pack-ci-failure-triage[^\n]*not applied in place \(CONTROL_BUSY\)/.test(s.f.err));
     assert.ok(h.retries.length <= 5, `its own retries, bounded: ${h.retries.length}`);
     const settled = h.retries.length;
     await new Promise((r) => setTimeout(r, 200));
@@ -960,7 +967,7 @@ test('a load answered CONTROL_KEPT_UNKNOWN, then busy every time: each answer a 
     answer: (m) => (m.type === 'load' && m.name === '@countinghouse/ch-pack-other' ? ((n += 1) === 1 ? {ok: false, code: 'CONTROL_KEPT_UNKNOWN', message: 'x'} : {ok: false, code: 'CONTROL_BUSY', message: 'busy'}) : {ok: true})});
   try {
     assert.strictEqual(await addPack({pack: 'other', from: s.r.from}, s.cmd(), s.r.allow), 0);
-    await until(() => /ch-pack-other[^\n]*not applied in place \(CONTROL_BUSY\)/.test(s.f.err));
+    await untilShown(s, () => /ch-pack-other[^\n]*not applied in place \(CONTROL_BUSY\)/.test(s.f.err));
     assert.ok(h.retries.length <= 5, `its own retries, bounded: ${h.retries.length}`);
     const settled = h.retries.length;
     await new Promise((r) => setTimeout(r, 200));
