@@ -28,11 +28,13 @@ const history = (home) => {
   try { return fs.readFileSync(path.join(home, 'history.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch (err) { return []; }
 };
 // interactive: whether stdin is a terminal; answers: what the user types
-const run = async (home, argv, {interactive = true, answers = []} = {}) => {
-  const io = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: home}, answers}), {interactive});
+// more: more of io (the release whose packs can be turned on and off)
+const run = async (home, argv, {interactive = true, answers = [], ...more} = {}) => {
+  const io = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: home}, answers}), {interactive, ...more});
   const code = await main(argv, io);
   return {code, io};
 };
+const OTHER = {packs: {other: {modules: ['@countinghouse/ch-pack-other']}}};
 // The installed runtime's ceiling reader, as a test gives it.
 const reader = (home, ceiling) => {
   ceilingModule.resetForTests();
@@ -95,8 +97,8 @@ test('the operator\'s ceiling, from the installed runtime\'s reader: above it, f
   assert.deepStrictEqual(above.io.asked, []);
   const auto = await run(home, ['upgrade', '--auto', 'on']);
   assert.match(auto.io.err, /autoUpgrade cannot be changed to on on this machine: its operator's ceiling forbids it/);
-  assert.strictEqual((await run(home, ['settings', 'set', 'enabled.@countinghouse/ch-pack-other', 'off'], {interactive: false})).code, 0, 'turning one off is anyone\'s');
-  const pack = await run(home, ['settings', 'set', 'enabled.@countinghouse/ch-pack-other', 'on']);
+  assert.strictEqual((await run(home, ['settings', 'set', 'enabled.@countinghouse/ch-pack-other', 'off'], {interactive: false, release: OTHER})).code, 0, 'turning one off is anyone\'s');
+  const pack = await run(home, ['settings', 'set', 'enabled.@countinghouse/ch-pack-other', 'on'], {release: OTHER});
   assert.match(pack.io.err, /enabled\.@countinghouse\/ch-pack-other cannot be changed to on on this machine/);
   // within it: asked, and made
   const within = await run(home, ['settings', 'set', 'maxOutputBytes', '8MiB'], {answers: ['y']});
@@ -546,7 +548,7 @@ test('the review of #18: settings reset is the loosenings it implies: bound by t
   const home = tmp('ch-home-');
   const where = layout({COUNTINGHOUSE_HOME: home});
   setSetting(where, 'maxOutputBytes', '8MiB', {by: 'cli'});
-  setSetting(where, 'enabled.@countinghouse/ch-pack-other', 'off', {by: 'cli'});
+  setSetting(where, 'enabled.@countinghouse/ch-pack-other', 'off', {by: 'cli', release: OTHER});
   const headless = await run(home, ['settings', 'reset'], {interactive: false});
   assert.strictEqual(headless.code, 2);
   assert.match(headless.io.err, /a reset that loosens a guarding setting is confirmed at a terminal: run `[^`]*settings reset` in one; nothing was changed/);
