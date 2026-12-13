@@ -135,6 +135,109 @@ test('rolling back a security-fix release names it and asks; no keeps it; withou
   assert.strictEqual(await rollback({}, io), 0, io.err);
 });
 
+// The release returned to against the one left: past a security fix only where it isn't higher
+const FIXES = 'ch-step-redact missed tokens inside URLs';
+// a home rolled back once, from 0.3.0 to 0.2.0: a release marked as a security fix, the higher one kept
+async function rolledBack() {
+  const s = await upgraded();
+  assert.strictEqual(await rollback({}, rio(s.home)), 0);
+  const {modulesRecord, previousModulesRecord} = layout({COUNTINGHOUSE_HOME: s.home});
+  // left: the release installed now; to: the kept one, the one returned to, which says it was rolled back to `left`;
+  // now, kept: more fields of either record
+  const numbered = (left, to, {now = {}, kept = {}} = {}) => {
+    for (const [file, version, security, more] of [[modulesRecord, left, {fixes: FIXES}, now], [previousModulesRecord, to, null, {rolledBackTo: left, ...kept}]]) {
+      const r = JSON.parse(fs.readFileSync(file, 'utf8'));
+      fs.writeFileSync(file, JSON.stringify({...r, release: {version, security}, ...more}));
+    }
+  };
+  numbered('0.2.0', '0.3.0');
+  return {...s, numbered};
+}
+
+test('rollback that returns to a higher release asks nothing and speaks of no security fix, at a terminal and without one', async () => {
+  for (const interactive of [true, false]) {
+    for (const [left, to] of [['0.2.0', '0.3.0'], ['1.9.0', '1.10.0'], ['1.1.9', '1.1.10'], ['9.0.0', '10.0.0']]) {
+      const why = `${left} to ${to}, ${interactive ? 'at a terminal' : 'without one'}`;
+      const s = await rolledBack();
+      s.numbered(left, to);
+      const io = rio(s.home, {interactive});
+      assert.strictEqual(await rollback({}, io), 0, `${why}: ${io.err}`);
+      assert.deepStrictEqual([io.asked, io.err], [[], ''], why);
+      assert.strictEqual(versionOf(s.home, REDACT), '0.2.0', `${why}: the higher release's programs`);
+      assert.strictEqual(record(s.home).release.version, to, why);
+      assert.ok(io.out.startsWith(`rolled back from ch-local ${left} to ${to}: the runtime, packs and parts\n`), `${why}: ${io.out}`);
+      assert.doesNotMatch(io.out, /security fix/, why);
+      assert.match(io.out, /^`.*rollback` again returns to the older release$/m, why);
+      assert.ok(!('rolledBackTo' in record(s.home)), `${why}: the field stays with the kept release`);
+    }
+  }
+});
+
+test('rollback from a release marked as a security fix asks wherever the one returned to isn\'t known to be higher', async () => {
+  const s = await rolledBack();
+  for (const [left, to, more, why] of [
+    ['0.3.0', '0.2.0', {}, 'lower'], ['1.10.0', '1.9.0', {}, 'lower, by number'], ['10.0.0', '9.0.0', {}, 'lower, by number'], ['0.3.0', '0.3.0', {}, 'equal'],
+    ['0.3.0-next', '0.4.0', {}, 'a development version left'], ['0.3.0', '0.4.0-next', {}, 'a development version returned to'], ['0.3.0', '0.4.0+build', {}, 'build metadata'],
+    ['0.3.0', '0.4.0', {now: {unreleased: true}}, 'an unreleased home left'], ['0.3.0', '0.4.0', {kept: {unreleased: true}}, 'an unreleased home returned to'],
+    ['0.3.0', '0.04.0', {}, 'not a version'],
+    ['0.2.5', '0.3.0', {kept: {rolledBackTo: '0.2.0'}}, 'kept by a rollback to another release'],
+    ['0.2.0', '0.3.0', {kept: {rolledBackTo: undefined}}, 'not known to be kept by a rollback'], ['0.2.0', '0.3.0', {kept: {rolledBackTo: ['0.2.0']}}, 'no version named'],
+    ['0.3.0', null, {}, 'no version kept'], [null, '0.4.0', {}, 'no version left']
+  ]) {
+    s.numbered(left, to, {now: {unreleased: false, ...more.now}, kept: {unreleased: false, ...more.kept}});
+    const says = `${why}: ${left} to ${to}`;
+    const named = (v) => (v != null ? v : 'an unnamed release');
+    const headless = rio(s.home, {interactive: false});
+    assert.strictEqual(await rollback({}, headless), 2, says + headless.out);
+    assert.ok(headless.err.includes(`ch-local ${named(left)} is a security fix (${FIXES}); rolling back past it is confirmed at a terminal`), says + headless.err);
+    const no = rio(s.home, {answers: ['no']});
+    assert.strictEqual(await rollback({}, no), 1, says + no.err);
+    assert.ok(no.asked.length === 1 && no.asked[0].includes(`ch-local ${named(left)} is a security fix: ${FIXES}. Roll back to ${named(to)} anyway?`), says + no.asked.join('|'));
+    assert.strictEqual(versionOf(s.home, REDACT), '0.1.0', `${says}: nothing changed`);
+  }
+  // (and it is said as undone after a yes, the last line as ever)
+  s.numbered('0.3.0', '0.3.0', {now: {unreleased: false}, kept: {unreleased: false}});
+  const yes = rio(s.home, {answers: ['yes']});
+  assert.strictEqual(await rollback({}, yes), 0, yes.err);
+  assert.match(yes.out, /^undid the security fix in ch-local 0\.3\.0 \(ch-step-redact missed tokens inside URLs\)$/m);
+  assert.match(yes.out, /rollback` again returns to the newer release; if one pack got worse, `.*remove-pack <name>` on the newer release is the way$/m);
+});
+
+// The kept release is known to be the higher one by what the rollback that kept it wrote
+test('a rollback records, with the release it keeps, the one it went back to; an interrupted one that is finished does too', async () => {
+  for (const interrupted of [false, true]) {
+    const s = await upgraded();
+    const {modulesRecord, previousModulesRecord} = layout({COUNTINGHOUSE_HOME: s.home});
+    const read = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
+    // (the release returned to, marked as a security fix: the way up from it is what asks or doesn't)
+    const older = read(previousModulesRecord);
+    fs.writeFileSync(previousModulesRecord, JSON.stringify({...older, release: {version: '0.2.0', security: {fixes: FIXES}}}));
+    if (interrupted) await killedAfterSwap(s.home);
+    assert.strictEqual(await rollback({}, rio(s.home)), 0);
+    assert.deepStrictEqual([read(modulesRecord).release.version, read(modulesRecord).rolledBackTo], ['0.2.0', undefined]);
+    assert.deepStrictEqual([read(previousModulesRecord).release.version, read(previousModulesRecord).rolledBackTo], ['0.3.0', '0.2.0']);
+    const up = rio(s.home, {interactive: false});
+    assert.strictEqual(await rollback({}, up), 0, up.err);
+    assert.deepStrictEqual([read(modulesRecord).release.version, read(modulesRecord).rolledBackTo], ['0.3.0', undefined]);
+    assert.deepStrictEqual([read(previousModulesRecord).release.version, read(previousModulesRecord).rolledBackTo], ['0.2.0', '0.3.0']);
+  }
+});
+
+test('a home whose record could not be read, installed over with a lower release that is a security fix: rollback asks', async () => {
+  const s = await upgraded();
+  assert.strictEqual(await rollback({}, rio(s.home)), 0);
+  const {modulesRecord} = layout({COUNTINGHOUSE_HOME: s.home});
+  fs.writeFileSync(modulesRecord, '{');
+  const fix = release();
+  fix.allow.release = {version: '0.2.5', security: {fixes: FIXES}};
+  const over = rio(s.home, {exec: npm()});
+  assert.strictEqual(await install({pack: 'ci-failure-triage', from: fix.from}, over, fix.allow), 0, over.err);
+  assert.strictEqual(record(s.home).release.version, '0.2.5');
+  const headless = rio(s.home, {interactive: false});
+  assert.strictEqual(await rollback({}, headless), 2, headless.out);
+  assert.ok(headless.err.includes(`ch-local 0.2.5 is a security fix (${FIXES}); rolling back past it`), headless.err);
+});
+
 test('rollback holds the home\'s lock', async () => {
   const s = await upgraded();
   fs.writeFileSync(path.join(s.home, 'packs.lock'), JSON.stringify({pid: process.pid, host: require('../lib/lock').lockHost(), at: 'x'}));
