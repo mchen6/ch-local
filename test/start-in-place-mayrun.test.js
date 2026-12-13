@@ -47,6 +47,8 @@ const refused = (t, code = 'ENOSPC') => {
   });
   return state;
 };
+// a waiting load's tries, each made at once and its delay noted
+const tried = () => { const delays = []; return {delays, recordSchedule: (fn, ms) => { delays.push(ms); return setTimeout(fn, 20); }}; };
 const sent = (s, type, name) => s.requests.filter((m) => m.type === type && named(m) === name).length;
 
 test('a start names what may run: nothing yet, beside what it loads', async () => {
@@ -118,9 +120,83 @@ test('a reload not answered: both what it ran and what it was asked to run, unti
   });
 });
 
+test('two reloads in a row not answered: every version it may run is named, until an answer settles it', async () => {
+  let answer = null;
+  const {s} = await asking({codes: NEW_CODES, timeoutMs: 300, answer: (m) => (m.type === 'reload' ? answer : {ok: true})});
+  await ended(s, async() => {
+    for (const v of ['0.2.0', '0.3.0']) {
+      const next = release({versions: {[REDACT]: v}});
+      assert.strictEqual(await install({pack: 'ci-failure-triage', from: next.from}, s.cmd(), next.allow), 0);
+      // (`loaded` names it only once its reload is over, not answered)
+      await until(() => [].concat(runOf(s).loaded[REDACT]).includes(v));
+    }
+    const run = runOf(s);
+    assert.deepStrictEqual([[].concat(run.mayRun[REDACT]).sort(), [].concat(run.loaded[REDACT]).sort()], [['0.2.0', '0.3.0'], ['0.1.0', '0.2.0', '0.3.0']]);
+    answer = {ok: true};
+    await nudge(s);
+    await until(() => JSON.stringify(runOf(s).mayRun) === '{}');
+    assert.strictEqual(runOf(s).loaded[REDACT], '0.3.0');
+  });
+});
+
+test('a reload done, its kept one this ch-local can\'t read: named, at a version not known too, until an answer settles it', async () => {
+  let answer = {ok: true, kept: [{name: REDACT, dir: path.join(path.parse(process.cwd()).root, 'not-ours', 'ch-step-redact'), heldBy: null}]};
+  const {s} = await asking({codes: NEW_CODES, answer: (m) => (m.type === 'reload' ? answer : {ok: true})});
+  await ended(s, async() => {
+    const r2 = release({versions: {[REDACT]: '0.2.0'}});
+    assert.strictEqual(await install({pack: 'ci-failure-triage', from: r2.from}, s.cmd(), r2.allow), 0);
+    await until(() => JSON.stringify(runOf(s).mayRun[REDACT]) === JSON.stringify(['0.2.0', null]));
+    answer = {ok: true};
+    await nudge(s);
+    await until(() => JSON.stringify(runOf(s).mayRun) === '{}');
+    assert.strictEqual(runOf(s).loaded[REDACT], '0.2.0');
+  });
+});
+
+for (const [how, codes, code, left] of [
+  ['left uncertain', NEW_CODES, 'CONTROL_MODULE_UNCERTAIN', ['0.2.0', null]],
+  ['answered in a way this ch-local doesn\'t know', NEW_CODES, 'CONTROL_SOMETHING_NEWER', ['0.2.0', null]],
+  ['failed, by a runtime that answers everything so', undefined, 'CONTROL_FAILED', ['0.2.0', null]],
+  ['refused as failed', NEW_CODES, 'CONTROL_FAILED', undefined]
+]) {
+  test(`a reload ${how}: ${left === undefined ? 'no longer named' : 'named, at a version not known too, until an answer settles it'}`, async () => {
+    let answer = {ok: false, code, message: 'x'};
+    const {s} = await asking({...(codes === undefined ? {} : {codes}), answer: (m) => (m.type === 'reload' ? answer : {ok: true})});
+    await ended(s, async() => {
+      const r2 = release({versions: {[REDACT]: '0.2.0'}});
+      assert.strictEqual(await install({pack: 'ci-failure-triage', from: r2.from}, s.cmd(), r2.allow), 0);
+      await until(() => s.history().some((h) => h.module === CI && h.problem != null));
+      await until(() => JSON.stringify(runOf(s).mayRun[REDACT]) === JSON.stringify(left));
+      assert.strictEqual(runOf(s).loaded[REDACT], '0.1.0');
+      answer = {ok: true};
+      await nudge(s);
+      await until(() => runOf(s).loaded[REDACT] === '0.2.0');
+      assert.deepStrictEqual(runOf(s).mayRun, {});
+    });
+  });
+}
+
+test('a load not answered, then unloaded as its credential is gone: no longer named, and not unloaded again', async () => {
+  let answer = {ok: true};
+  const {s} = await asking({codes: NEW_CODES, timeoutMs: 300, answer: (m) => (m.type === 'load' && named(m) === CI ? answer : {ok: true})});
+  await ended(s, async() => {
+    assert.strictEqual(await removePack({pack: 'ci-failure-triage'}, s.cmd()), 0);
+    await until(() => sent(s, 'unload', CI) === 1 && runOf(s).loaded[CI] === undefined);
+    answer = null;
+    assert.strictEqual(await addPack({pack: 'ci-failure-triage', from: s.r.from}, s.cmd(), s.r.allow), 0);
+    await until(() => runOf(s).mayRun[CI] != null && s.history().some((h) => h.module === CI && h.change === 'added' && h.problem != null));
+    require('../lib/credential-store').unbind(s.home, ACCESS, {held: require('./store-helpers').FIXTURE_HELD});
+    await until(() => sent(s, 'unload', CI) === 2);
+    await until(() => JSON.stringify(runOf(s).mayRun) === '{}');
+    await nudge(s);
+    assert.strictEqual(sent(s, 'unload', CI), 2);
+  });
+});
+
 test('run.json can\'t be written: a new pack is not sent, said once, tried again by itself, and loaded once it can be', async (t) => {
   for (const shared of [false, true]) {
-    const {s, seen} = await asking({shared});
+    const {delays, recordSchedule} = tried();
+    const {s, seen} = await asking({shared, recordSchedule});
     const disk = refused(t);
     await ended(s, async() => {
       const line = `ch-pack-other: the change is not applied here yet: ${path.join(s.runDir(), 'run.json')} could not be written (ENOSPC); trying again`;
@@ -128,10 +204,13 @@ test('run.json can\'t be written: a new pack is not sent, said once, tried again
       await add(s);
       await until(() => lines().length > 0);
       if (line.length <= NOTICE_MAX) assert.ok(lines()[0].endsWith(line), lines()[0]);
-      const tries = disk.tries;
       // (by itself: nothing changes in the home meanwhile)
-      await until(() => disk.tries > tries + 5, 20000);
+      await until(() => delays.length > 7, 20000);
+      assert.deepStrictEqual(delays.slice(0, 8), [1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000]);
       assert.deepStrictEqual([lines().length, seen.length], [1, 0]);
+      // (never named as held back until a restart: it is tried again by itself)
+      const held = s.args()[s.args().indexOf('--heldBackFile') + 1];
+      assert.ok(!fs.readFileSync(held, 'utf8').includes('ch-pack-other'), fs.readFileSync(held, 'utf8'));
       disk.on = false;
       await until(() => runOf(s).loaded[OTHER] === '0.3.0', 20000);
       assert.strictEqual(seen[0].run.mayRun[OTHER], '0.3.0');
@@ -211,6 +290,55 @@ test('run.json can\'t be written, and every version of a load is named in it: se
     const load = s.requests.find((m) => m.type === 'load' && named(m) === CI);
     assert.ok(load.credentials == null || load.credentials[ACCESS] == null, JSON.stringify(load.credentials));
     assert.deepStrictEqual([sent(s, 'unload', CI), s.f.err.includes('not applied here yet')], [1, false]);
+  });
+});
+
+test('an upgrade waits as run.json can\'t be written, and its optional part\'s credential is removed: it is unloaded at once, and loaded without the part once the file can be', async (t) => {
+  const {delays, recordSchedule} = tried();
+  const {s} = await asking({beforeStart: optionalPart, recordSchedule});
+  await ended(s, async() => {
+    const disk = refused(t);
+    const r2 = release({versions: {[REDACT]: '0.2.0'}});
+    assert.strictEqual(await install({pack: 'ci-failure-triage', from: r2.from}, s.cmd(), r2.allow), 0);
+    optionalPart(s.home);
+    await until(() => s.f.err.includes('ch-pack-ci-failure-triage: the change is not applied here yet'));
+    require('../lib/credential-store').unbind(s.home, ACCESS, {held: require('./store-helpers').FIXTURE_HELD});
+    await until(() => sent(s, 'unload', CI) === 1);
+    const at = delays.length;
+    await until(() => delays.length > at + 1, 20000);
+    assert.strictEqual(sent(s, 'load', CI), 0);
+    disk.on = false;
+    await until(() => runOf(s).loaded[REDACT] === '0.2.0', 20000);
+    const load = s.requests.find((m) => m.type === 'load' && named(m) === CI);
+    assert.match(load.dirs[REDACT], /[\\/]0\.2\.0$/);
+    assert.ok(load.credentials == null || load.credentials[ACCESS] == null, JSON.stringify(load.credentials));
+    assert.strictEqual(s.f.err.split('the change is not applied here yet').length - 1, 1);
+  });
+});
+
+test('a load waits as run.json can\'t be written: each try is of the file alone, and nothing else is sent again', {skip: OWN_SKIP}, async (t) => {
+  const retries = [];
+  const {s} = await asking({codes: NEW_CODES, timeoutMs: 300, answer: (m) => (named(m) === OTHER ? null : {ok: true}), recordSchedule: (fn) => { retries.push(fn); return {}; }});
+  await ended(s, async() => {
+    await add(s);
+    await until(() => s.history().some((h) => h.module === OTHER && h.problem != null));
+    const disk = refused(t);
+    const a = placeOwn(s.home, 'my-tool');
+    writeOwnRecord(a.where, {v: 1, modules: {'my-tool': a.entry}});
+    await until(() => s.f.err.includes('my-tool: the change is not applied here yet'));
+    // (nothing asked for longer than the home is looked at again: no apply is left but a try's own)
+    let last = [0, 0];
+    await until(() => { if (s.requests.length !== last[0]) last = [s.requests.length, Date.now()]; return Date.now() - last[1] > 3000; }, 30000);
+    for (let i = 1; i <= 3; i++) {
+      const at = disk.tries;
+      assert.strictEqual(retries.length, i);
+      await retries[i - 1]();
+      assert.ok(disk.tries > at);
+      assert.strictEqual(s.requests.length, last[0], JSON.stringify(s.requests.slice(last[0])));
+    }
+    disk.on = false;
+    retries[3]();
+    await until(() => runOf(s).loaded['my-tool'] === a.tree, 20000);
   });
 });
 

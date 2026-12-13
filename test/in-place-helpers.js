@@ -81,7 +81,7 @@ test.afterEach(() => {
 });
 
 async function running({answer = () => ({ok: true}), timeoutMs, passThrough = [], duringSpawn = null, beforeStart = null, shared = false, ghToken = null, home: reuse = null, deep = false,
-  env = {}, bound = 'stored', clientAncestry = Promise.resolve({lines: null, policyPresent: false}), selfVersion = '0.2.0', release: running_release = null, heldRetryMs = null, keptRetryMs = null, keptSchedule = null, codes = undefined} = {}) {
+  env = {}, bound = 'stored', clientAncestry = Promise.resolve({lines: null, policyPresent: false}), selfVersion = '0.2.0', release: running_release = null, heldRetryMs = null, keptRetryMs = null, keptSchedule = null, recordSchedule = null, codes = undefined} = {}) {
   // (deep: a home whose launcher path is as long as a user's, or longer:
   // the notices' 200 characters are measured with it -- #147's M3; 'long':
   // one far longer, where a line is cut before its command; 'far': one whose
@@ -103,6 +103,7 @@ async function running({answer = () => ({ok: true}), timeoutMs, passThrough = []
   if (heldRetryMs != null) f.heldRetryMs = heldRetryMs;
   if (keptRetryMs != null) f.keptRetryMs = keptRetryMs;
   if (keptSchedule != null) f.keptSchedule = keptSchedule;
+  if (recordSchedule != null) f.recordSchedule = recordSchedule;
   // release: the running release's allowlist, for a withdrawn pack's tests (else the shipped one)
   // (by default fakeIo's: the packs the home holds are listed)
   if (running_release != null) f.release = running_release;
