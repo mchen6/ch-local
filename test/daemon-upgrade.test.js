@@ -2242,7 +2242,7 @@ test('a handoff after a start beside a running runtime, before that start asked 
 
 // A restore the current runtime refused (CONTROL_RESTORE_DONE: the daemon
 // answered past its wait; CONTROL_BAD_RESTORE: a row it won't take, both
-// mapped to onRestoreRefused by start.js, pinned in test/start.test.js) drops
+// mapped to onRestoreRefused by start.js, pinned in test/start-session.test.js) drops
 // what runtimes before it told, never what it told itself since its start:
 // each runtime started is a generation of the table
 test('a refusal by the current runtime drops what earlier runtimes told; its own rows since its start, and the declines, stay', async() => {
