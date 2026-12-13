@@ -57,11 +57,13 @@ fn id_of(fields: &Fields<'_>) -> Option<Vec<u8>> {
 }
 
 /// Only a line's top level is parsed into fields; each value is skipped as
-/// raw bytes, so a value's depth or content never refuses a line. Member
-/// names are compared after unescaping ("i\u0064" is id). A line this parser
-/// refuses (a lone surrogate escape in a top-level name, bytes that are not
-/// UTF-8) is Plain: it goes with no header, and the runtime, which never
-/// runs an id-carrying line without a seq, answers it with an error.
+/// raw bytes, so a value's depth never refuses a line. Member names are
+/// compared after unescaping ("i\u0064" is id). A line this parser refuses (a
+/// lone surrogate escape in a top-level name, bytes that are not UTF-8, an
+/// object anywhere whose first name is serde_json's own
+/// `$serde_json::private::RawValue`) is Plain: it goes with no header, and
+/// the runtime, which never runs an id-carrying line without a seq, answers
+/// it with an error.
 pub fn classify(line: &[u8]) -> Line {
     let first = line.iter().copied().find(|b| !matches!(b, b' ' | b'\t' | b'\r'));
     match first {
@@ -188,6 +190,15 @@ mod tests {
         assert!(matches!(classify(deep.as_bytes()), Line::Request { .. }), "100 000 levels deep");
         let surrogate = br#"{"jsonrpc":"2.0","id":1,"method":"x","params":{"t":"\ud800","\udc00":1}}"#;
         assert!(matches!(classify(surrogate), Line::Request { .. }), "lone surrogates inside params");
+    }
+
+    #[test]
+    fn a_line_with_serde_jsons_own_marker_as_an_objects_first_name_is_plain() {
+        let marked = br#"{"jsonrpc":"2.0","id":1,"method":"x","params":{"a":{"$serde_json::private::RawValue":"1"}}}"#;
+        assert_eq!(classify(marked), Line::Plain);
+        let second =
+            br#"{"jsonrpc":"2.0","id":1,"method":"x","params":{"a":{"b":1,"$serde_json::private::RawValue":"1"}}}"#;
+        assert!(matches!(classify(second), Line::Request { .. }), "not the first name");
     }
 
     #[test]
