@@ -913,7 +913,7 @@ test('restart with no shared runtime starts one, a gave-up record cleared first;
       }
       const s = scripted(w.home);
       const r = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: w.home, TZ: 'UTC'}}), {restartWaitMs: 20000,
-        spawnDaemon: (args) => { assert.deepStrictEqual(args.slice(0, 3), ['daemon', '--home', w.home]); daemons.push(daemon({home: w.home}, w.io, {run: s.run})); return true; }});
+        spawnDaemon: (args) => { assert.deepStrictEqual(args.slice(0, 3), ['daemon', '--home', w.home]); daemons.push(daemon({home: w.home}, w.io, {run: s.run})); return w.io.pid; }});
       const now = Date.now;
       if (gaveUp) Date.now = () => Date.parse('2026-12-01T10:01:00Z');
       let code;
@@ -949,7 +949,7 @@ test('restart with no shared runtime, an older client session refused lately: sa
     fs.writeFileSync(path.join(runDir, 'protocol-refusals.json'), JSON.stringify({v: 1, count: 2, first: at, last: at}) + '\n', {mode: 0o600});
     const s = scripted(w.home);
     const r = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: w.home, TZ: 'UTC'}}), {restartWaitMs: 20000, clock,
-      spawnDaemon: () => { passed = 40000; daemons.push(daemon({home: w.home}, w.io, {run: s.run})); return true; }});
+      spawnDaemon: () => { passed = 40000; daemons.push(daemon({home: w.home}, w.io, {run: s.run})); return w.io.pid; }});
     assert.strictEqual(await restart({}, r), 0, r.out + r.err);
     const lines = r.out.trim().split('\n');
     assert.match(lines[lines.length - 2], /^the shared runtime started; /);

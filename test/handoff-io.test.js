@@ -25,13 +25,14 @@ test('spawnDaemon hands the bytes over fd 3, never argv or env, from the home, w
     const out = path.join(home, 'out.json');
     // a stand-in launcher: reads its handoff and says what it saw
     fs.writeFileSync(path.join(home, 'bin', 'ch-local.js'), `require(${JSON.stringify(LIB)}).readHandoff().then((b) => {
-      require('fs').writeFileSync(${JSON.stringify(out)}, JSON.stringify({argv: process.argv.slice(2), cwd: process.cwd(), env: Object.keys(process.env).sort(), bytes: b == null ? null : b.toString('hex')}));
+      require('fs').writeFileSync(${JSON.stringify(out)}, JSON.stringify({pid: process.pid, argv: process.argv.slice(2), cwd: process.cwd(), env: Object.keys(process.env).sort(), bytes: b == null ? null : b.toString('hex')}));
     });`);
     const bytes = Buffer.from('00000003abc', 'utf8');
-    assert.strictEqual(spawnDaemon(home, ['daemon', '--home', home, '--handoff'], {handoff: bytes, env: {PATH: process.env.PATH, HOME: home, NODE_OPTIONS: '--require /nonexistent.js', SECRET_THING: 'x'}}), true);
+    const pid = spawnDaemon(home, ['daemon', '--home', home, '--handoff'], {handoff: bytes, env: {PATH: process.env.PATH, HOME: home, NODE_OPTIONS: '--require /nonexistent.js', SECRET_THING: 'x'}});
     await wait(out);
     const seen = JSON.parse(fs.readFileSync(out, 'utf8'));
     assert.deepStrictEqual(seen.argv, ['daemon', '--home', home, '--handoff']);
+    assert.strictEqual(seen.pid, pid, 'the pid it runs under');
     assert.strictEqual(seen.cwd, home);
     assert.strictEqual(seen.bytes, bytes.toString('hex'), 'the bytes, whole, on fd 3');
     assert.ok(!seen.env.includes('NODE_OPTIONS') && !seen.env.includes('SECRET_THING'), `only the allowlist: ${seen.env}`);

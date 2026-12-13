@@ -295,7 +295,7 @@ test('default on: a fresh install of this tree gives the notice at install and a
 // its last line, and a client started after works. (Typed in the manual part, automatic in the rest: each part builds
 // this checkout's shim once)
 const OLD_CLIENT = /^a client session started before the last upgrade is still trying to connect \(last at [^)]+\): restart that client, or reconnect its countinghouse server/;
-async function oldClient(upgrade) {
+async function oldClient(t, upgrade) {
   const built = c.shim();
   assert.ok(built.file != null, `the shim could not be built from this checkout: ${built.problem}`);
   await c.world(async (w) => {
@@ -322,7 +322,12 @@ async function oldClient(upgrade) {
       const seen = await s.notShared();
       assert.ok(seen == null, `${who} is on the shared runtime; ${seen}\n${s.stderr()}`);
     };
-    const restart = () => h.run(process.execPath, [path.join(home, 'bin', 'ch-local.js'), 'restart'], {env, timeout: 300000}).trim().split(/\r?\n/);
+    // (NODE_DEBUG: each look at daemon.json that couldn't read it, and why, in this run's log)
+    const restart = () => {
+      const r = h.ran(process.execPath, [path.join(home, 'bin', 'ch-local.js'), 'restart'], {env: {...env, NODE_DEBUG: 'ch-local'}, timeout: 300000});
+      for (const line of r.stderr.split(/\r?\n/)) if (/daemon\.json, look/.test(line)) t.diagnostic(`restart: ${line}`);
+      return r.stdout.trim().split(/\r?\n/);
+    };
     try {
       await opened('the 1.0.2 client, before the upgrade');
       await publishNext(w, env, at, {version: '1.1.0', runtime: onRuntime(w), edit: (doc) => { doc.pins[shim.name] = next; }});
@@ -365,11 +370,11 @@ test('what still runs on a home is looked for by this file\'s own run folder onl
   assert.deepStrictEqual([asked, listed.mock.callCount()], [1, 1]);
   assert.ok(said.length === 1 && said[0].includes(path.join(made, 'home')) && /only its recorded runtime was stopped/.test(said[0]), said.join(''));
 });
-test('manual, a 1.0.2 client left open: after `ch-local upgrade`, restart says so, and a new client works', {timeout: 2400000, skip}, () => oldClient(async ({w, home, env}) => {
+test('manual, a 1.0.2 client left open: after `ch-local upgrade`, restart says so, and a new client works', {timeout: 2400000, skip}, (t) => oldClient(t, async ({w, home, env}) => {
   const io = c.chainIo(env, ['yes']);
   assert.strictEqual(await c.upgradeFromHome(home, io, w.fromNpm), 0, `stdout:\n${io.out}\nstderr:\n${io.err}`);
 }));
-test('automatic, a 1.0.2 client left open: after its own auto-apply, restart says so, and a new client works', {timeout: 2400000, skip}, () => oldClient(async ({w, home, env}) => {
+test('automatic, a 1.0.2 client left open: after its own auto-apply, restart says so, and a new client works', {timeout: 2400000, skip}, (t) => oldClient(t, async ({w, home, env}) => {
   const on = c.chainIo(env, ['y']);
   assert.strictEqual(await c.upgradeFromHome(home, on, w.fromNpm, {auto: 'on'}), 0, `${on.out}\n${on.err}`);
   const T0 = Date.now();
