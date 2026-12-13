@@ -405,6 +405,30 @@ test('a running daemon is told: a rollback appends an upgrade request, after the
   assert.ok(!fs.existsSync(path.join(dir, 'requests')));
 });
 
+test('a shared runtime serves and the upgrade request can\'t be written: rollback names the restart; written, or none serving, it does not', {skip: process.platform === 'win32'}, async (t) => {
+  let serving = true;
+  t.mock.method(require('../lib/daemon'), 'daemonServing', async () => ({serving, pid: 1, by: 'socket'}));
+  const s = await upgraded();
+  const dir = path.join(s.home, 'run', 'daemon');
+  fs.mkdirSync(dir, {recursive: true, mode: 0o700});
+  fs.chmodSync(path.join(s.home, 'run'), 0o700);
+  fs.chmodSync(dir, 0o700);
+  const line = `The shared runtime was not asked to restart: run \`${chLocal(layout({COUNTINGHOUSE_HOME: s.home}), 'restart')}\` to make it take the change.`;
+  const asked = rio(s.home);
+  assert.strictEqual(await rollback({}, asked), 0, asked.err);
+  assert.ok(!asked.out.includes('was not asked to restart'), asked.out);
+  // (the requests file can't be opened)
+  fs.rmSync(path.join(dir, 'requests'));
+  fs.mkdirSync(path.join(dir, 'requests'));
+  const not = rio(s.home);
+  assert.strictEqual(await rollback({}, not), 0, not.err);
+  assert.ok(not.out.split('\n').includes(line), not.out);
+  serving = false;
+  const none = rio(s.home);
+  assert.strictEqual(await rollback({}, none), 0, none.err);
+  assert.ok(!none.out.includes('was not asked to restart'), none.out);
+});
+
 // the native shim (lib/shim-install.js): rollback brings it in line with the
 // release it restores, by the restored record's shim version and which
 // binary on disk is that version (versions.json, by content)

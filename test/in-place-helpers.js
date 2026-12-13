@@ -81,7 +81,7 @@ test.afterEach(() => {
 });
 
 async function running({answer = () => ({ok: true}), timeoutMs, passThrough = [], duringSpawn = null, beforeStart = null, shared = false, ghToken = null, home: reuse = null, deep = false,
-  env = {}, bound = 'stored', clientAncestry = Promise.resolve({lines: null, policyPresent: false}), release: running_release = null, heldRetryMs = null, keptRetryMs = null, keptSchedule = null, codes = undefined} = {}) {
+  env = {}, bound = 'stored', clientAncestry = Promise.resolve({lines: null, policyPresent: false}), selfVersion = '0.2.0', release: running_release = null, heldRetryMs = null, keptRetryMs = null, keptSchedule = null, codes = undefined} = {}) {
   // (deep: a home whose launcher path is as long as a user's, or longer:
   // the notices' 200 characters are measured with it -- #147's M3; 'long':
   // one far longer, where a line is cut before its command; 'far': one whose
@@ -99,7 +99,7 @@ async function running({answer = () => ({ok: true}), timeoutMs, passThrough = []
   // the running ch-local is the one the home holds (the npm stub's 0.2.0); a
   // test makes this process stale by giving it another (lib/packs.js
   // recordRelease)
-  f.selfVersion = '0.2.0';
+  f.selfVersion = selfVersion;
   if (heldRetryMs != null) f.heldRetryMs = heldRetryMs;
   if (keptRetryMs != null) f.keptRetryMs = keptRetryMs;
   if (keptSchedule != null) f.keptSchedule = keptSchedule;

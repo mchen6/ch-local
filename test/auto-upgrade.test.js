@@ -92,6 +92,45 @@ test('the child\'s open sessions\' line after its upgrade line: both said and re
   assert.deepStrictEqual(stray.said, ['a diagnostic']);
 });
 
+test('the child\'s line for a shared runtime not asked to restart: said after the upgrade line, alone or before the open sessions\' line, never recorded', async () => {
+  const {OPEN_SESSIONS} = require('../lib/shim-install');
+  const {chLocal} = require('../lib/command-line');
+  const {where} = await home();
+  setSetting(where, 'autoUpgrade', 'on', {by: 'cli', mayLoosen: true});
+  const up = 'upgraded ch-local 0.2.0 -> 0.3.0; ch-local rollback undoes it';
+  const not = `The shared runtime was not asked to restart: run \`${chLocal(where, 'restart')}\` to make it take the change.`;
+  const day = 25 * 60 * 60 * 1000;
+  let now = Date.now();
+  for (const [out, said] of [
+    [[not, up], [up, not]], [[not, OPEN_SESSIONS, up], [up, not, OPEN_SESSIONS]],
+    // (a line not of the two ends what is taken; none before another last line)
+    [[not, 'noise', OPEN_SESSIONS, up], [up, OPEN_SESSIONS]], [['noise', not, up], [up, not]], [[not, 'a diagnostic'], ['a diagnostic']]
+  ]) {
+    const r = await run(where, {status: 0, stdout: out.join('\n') + '\n'}, now);
+    assert.deepStrictEqual(r.said, said, JSON.stringify(out));
+    now += day;
+  }
+  const told = fs.readFileSync(path.join(where.home, 'history.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((e) => e.by === 'auto-upgrade').map((e) => e.notice);
+  assert.ok(told.includes(up) && !told.includes(not) && !told.includes(OPEN_SESSIONS), JSON.stringify(told));
+});
+
+// (the child moves <home>/app, this process's own files when it runs from the home: what reads its lines is loaded before)
+test('the modules that know the child\'s lines are loaded before the child runs', async () => {
+  const {where} = await home();
+  setSetting(where, 'autoUpgrade', 'on', {by: 'cli', mayLoosen: true});
+  const files = ['shim-install', 'daemon-requests'].map((n) => require.resolve(`../lib/${n}`));
+  const kept = files.map((f) => [f, require.cache[f]]);
+  let loaded = null;
+  try {
+    for (const f of files) delete require.cache[f];
+    const exec = async () => { loaded = files.map((f) => require.cache[f] != null); return {status: 0, stdout: '', stderr: ''}; };
+    await autoCheck({where, io: Object.assign(fakeIo({env: shell, exec}), {pid: 1, platform: 'linux'}), say: () => {}, host: 'box', now: Date.now()});
+  } finally {
+    for (const [f, m] of kept) { if (m != null) require.cache[f] = m; else delete require.cache[f]; }
+  }
+  assert.deepStrictEqual(loaded, [true, true]);
+});
+
 test('the stamp keeps what the child wrote: lastCheck is merged in, never written over', async () => {
   const {where} = await home();
   setSetting(where, 'autoUpgrade', 'on', {by: 'cli', mayLoosen: true});

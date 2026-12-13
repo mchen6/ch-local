@@ -1124,6 +1124,26 @@ test('a running daemon is told: install appends an upgrade request to run/daemon
   assert.deepStrictEqual(lines.map((l) => l.op), ['upgrade']);
 });
 
+test('a shared runtime serves and the upgrade request can\'t be written: install names the restart; written, or none serving, it does not', {skip: process.platform === 'win32'}, async (t) => {
+  const {chLocal} = require('../lib/command-line');
+  let serving = true;
+  t.mock.method(require('../lib/daemon'), 'daemonServing', async () => ({serving, pid: 1, by: 'socket'}));
+  for (const [blocked, serves, said] of [[true, true, true], [false, true, false], [true, false, false]]) {
+    serving = serves;
+    const r = release(); const h = home();
+    const dir = path.join(h, 'run', 'daemon');
+    fs.mkdirSync(dir, {recursive: true, mode: 0o700});
+    fs.chmodSync(path.join(h, 'run'), 0o700);
+    fs.chmodSync(dir, 0o700);
+    if (blocked) fs.mkdirSync(path.join(dir, 'requests'));
+    const io = fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec: npm()});
+    assert.strictEqual(await run(r, io), 0, io.err);
+    const line = `The shared runtime was not asked to restart: run \`${chLocal(layout({COUNTINGHOUSE_HOME: h}), 'restart')}\` to make it take the change.`;
+    assert.strictEqual(io.out.split('\n').includes(line), said, io.out);
+    assert.strictEqual(io.out.includes('was not asked to restart'), said);
+  }
+});
+
 test('no lock-order deadlock (the review of #35): an install while the daemon holds start.lock and waits on packs.lock, and both finish', {skip: process.platform === 'win32'}, async () => {
   const {withLockFile, withLock} = require('../lib/lock');
   const r = release(); const h = home();

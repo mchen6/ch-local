@@ -315,7 +315,9 @@ A pin without all five is refused.
 Each outcome is one line, and one `history.jsonl` record. An upgrade that moves the shim is said with a second line after
 it, for the client sessions open then: "client sessions already open may not be able to use countinghouse until they
 restart: restart them, or reconnect countinghouse in each (in Claude Code, /mcp)". That second line is never recorded:
-status replays the last record to a session that opened later, which needs the upgrade line's way back. The line is a
+status replays the last record to a session that opened later, which needs the upgrade line's way back. When the install
+can tell that a shared runtime has a release to take up and that it could not be asked to restart, a line right after
+the upgrade's says so and names `ch-local restart`; that one is never recorded either. The line is a
 notice to the client (a session's own runtime, or each session of the
 shared runtime), and is in start's stderr: a session's own runtime's
 reaches the client's log, the shared runtime's the daemon's
