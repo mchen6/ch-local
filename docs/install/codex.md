@@ -84,8 +84,9 @@ only. Another program running as your user can read that file, as it can read
 `ch-local credentials list` shows each module's variable, address and source,
 never a key; `ch-local credentials remove <module>` removes it. The shared
 runtime takes an added or removed key once its calls in flight finish; a
-session on a runtime of its own unloads a removed or changed one at once, and
-takes a new one at its client's next start.
+session on a runtime of its own normally unloads a removed or changed one
+within seconds (to be sure, restart its client), and takes a new one at its
+client's next start.
 
 No client config entry sets or forwards a credential, and a token in the
 environment your client starts from is not used. A key is used only for the
