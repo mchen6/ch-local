@@ -327,7 +327,21 @@ const optionalPart = (home) => {
   fs.chmodSync(pj, mode);
 };
 
-module.exports = {said, cmd, named, editRecord, ACCESS, GH_ORIGIN, STORED, bindAccess, TRIAGE_LOADED, until,
+// a home with two packs, the GitHub part's credential stored
+const twoWithout = async () => {
+  const OTHER = '@countinghouse/ch-pack-other';
+  const home = tmp('ch-home-');
+  const calls = ['ch-step-redact/redactService.redact', 'ch-step-other/otherService.go', 'ch-access-github/githubService.listRuns'];
+  const r = release({extra: {[OTHER]: {countinghouse: {role: 'scenario', calls, optionalCalls: [calls[2]], optionalWithout: {'ch-access-github': 'no run is read'}}}}});
+  const cmd = () => fakeIo({env: {COUNTINGHOUSE_HOME: home}, exec: npm()});
+  assert.strictEqual(await install({pack: 'ci-failure-triage', from: r.from}, cmd(), r.allow), 0);
+  assert.strictEqual(await addPack({pack: 'other', from: r.from}, cmd(), r.allow), 0);
+  bindAccess(home);
+  optionalPart(home);
+  return home;
+};
+
+module.exports = {twoWithout, said, cmd, named, editRecord, ACCESS, GH_ORIGIN, STORED, bindAccess, TRIAGE_LOADED, until,
   NOTICE_MAX, running, ceilingReader, notices, sentAs, withOtherOff, CI, sharedWithCiOff, setProblem,
   MODULE_V, moduleMessageProblem, holdsToTheVectors, toldAs, loadsPack, SCENARIO, settled, otherRelease,
   stale, either, eitherIn, UPGRADED, NEW_CODES, optionalPart};
