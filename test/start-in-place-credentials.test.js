@@ -14,7 +14,7 @@ const {chLocal} = require('../lib/command-line');
 const {layout} = require('../lib/home');
 const {said, named, ACCESS, GH_ORIGIN, STORED, bindAccess, until, NOTICE_MAX, running, ceilingReader,
   notices, sentAs, withOtherOff, moduleMessageProblem, holdsToTheVectors, toldAs, loadsPack, SCENARIO,
-  settled, otherRelease, stale, NEW_CODES} = require('./in-place-helpers');
+  settled, otherRelease, stale, NEW_CODES, optionalPart} = require('./in-place-helpers');
 const ownTree = require('../lib/own-tree');
 const {writeOwnRecord} = require('../lib/own-record');
 const {placeOwn, ownAsks, OWN_SKIP, asksOf} = require('./in-place-own-helpers');
@@ -1250,19 +1250,6 @@ test('ownCodeChanged: a callee whose version is a tree on either side, and diffe
 // Optional calls (the medium review's 1, round 2): a part this start loaded without its credential, reached only
 // optionally, keeps its pack loaded when its credential is added while running: the runtime has no slot for it until a
 // restart, so it still runs without one, and the applier judges it as it was at start -- never an unload
-const optionalPart = (home) => {
-  const where = require('../lib/home').layout({COUNTINGHOUSE_HOME: home});
-  const rec = require('../lib/module-record').readModulesRecord(where);
-  const dir = require('../lib/store-paths').versionDir(where, '@countinghouse/ch-pack-ci-failure-triage', rec.modules['@countinghouse/ch-pack-ci-failure-triage'].version);
-  const pj = path.join(dir, 'package.json');
-  const mode = fs.statSync(pj).mode;
-  fs.chmodSync(dir, 0o755); fs.chmodSync(pj, 0o644);
-  const pkg = JSON.parse(fs.readFileSync(pj, 'utf8'));
-  const toGithub = pkg.countinghouse.calls.filter((c) => c.startsWith('ch-access-github/'));
-  fs.writeFileSync(pj, JSON.stringify({...pkg, countinghouse: {...pkg.countinghouse, optionalCalls: toGithub, optionalWithout: {'ch-access-github': 'no run is read'}}}));
-  fs.chmodSync(pj, mode);
-};
-
 test('an optional part\'s credential added while running keeps its pack loaded (it waits for a restart)', async () => {
   const optional = optionalPart;
   const s = await running({bound: null, beforeStart: optional, deep: true});
