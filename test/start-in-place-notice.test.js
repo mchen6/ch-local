@@ -4,17 +4,22 @@ require('./tmp-dirs');
 // of the client's own
 const test = require('node:test');
 const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const {layout} = require('../lib/home');
+const {chLocal} = require('../lib/command-line');
+const {sharedStaleLine, staleLine, byItselfLine} = require('../lib/packs');
 const {running, notices, editRecord, until, settled, stale, UPGRADED, NOTICE_MAX} = require('./in-place-helpers');
 
-// in shared mode the shared runtime takes the release up by itself, so nothing is asked of the user: unless the shim
-// moved with the release, when this session may not be able to use countinghouse until it restarts
-test('a home upgraded or rolled back under the shared runtime: the notice says it switches by itself, or, the shim moved, that this session may need a restart', async () => {
+// in shared mode the shared runtime usually takes the release up by itself, so the notice says that, and the command for
+// when it doesn't: unless the shim moved with the release, when this session may not be able to use countinghouse until
+// it restarts
+test('a home upgraded or rolled back under the shared runtime: the notice says it usually restarts by itself, and how to restart it, or, the shim moved, that this session may need a restart', async () => {
   const SHIM = (version) => ({package: '@countinghouse/ch-shim-sample', version});
-  const BY_ITSELF = 'the shared runtime switches to it by itself';
-  const MAY = 'this session may not be able to use countinghouse until it restarts: restart it, or reconnect countinghouse in it (in Claude Code, /mcp)';
+  const MAY = '; this session may not be able to use countinghouse until it restarts: restart it, or reconnect countinghouse in it (in Claude Code, /mcp)';
   for (const [self, how, before, after, says] of [
-    ['0.1.9', 'upgraded', SHIM('0.5.0'), SHIM('0.5.0'), BY_ITSELF], ['0.2.1', 'rolled back', SHIM('0.5.0'), SHIM('0.5.0'), BY_ITSELF], ['0.1.9', 'upgraded', null, null, BY_ITSELF],
+    ['0.1.9', 'upgraded', SHIM('0.5.0'), SHIM('0.5.0'), null], ['0.2.1', 'rolled back', SHIM('0.5.0'), SHIM('0.5.0'), null], ['0.1.9', 'upgraded', null, null, null],
     ['0.1.9', 'upgraded', SHIM('0.5.0'), SHIM('0.6.0'), MAY], ['0.2.1', 'rolled back', SHIM('0.6.0'), SHIM('0.5.0'), MAY],
     // (set aside, or placed where none was recorded: the session's own shim is not the record's)
     ['0.1.9', 'upgraded', SHIM('0.5.0'), null, MAY], ['0.1.9', 'upgraded', null, SHIM('0.6.0'), MAY]
@@ -25,16 +30,41 @@ test('a home upgraded or rolled back under the shared runtime: the notice says i
       s.f.selfVersion = self;
       editRecord(s.home, (r) => ({...r, release: {version: '0.0.9', security: null}, ...(after != null ? {shim: after} : {shim: undefined})}));
       await until(() => notices(s).some(([, n]) => n.startsWith('ch-local in this home is now')));
-      const line = `ch-local in this home is now 0.2.0 (${how}); ${says}`;
+      const head = `ch-local in this home is now 0.2.0 (${how})`;
+      // (which of the lines: by the length of this home's path, the next test)
+      const line = says != null ? `${head}${says}` : sharedStaleLine('0.2.0', how, before, after, layout({COUNTINGHOUSE_HOME: s.home}));
       assert.deepStrictEqual(notices(s).map(([, n]) => n).filter((n) => n.startsWith('ch-local in this home is now')), [line], JSON.stringify([before, after]));
       assert.ok(s.history().some((h) => h.change === 'release changed' && h.notice === line));
       // (whole within a notice's cut, the longest version and way counted)
-      assert.ok([...line.replace('0.2.0', '10.10.10').replace('upgraded', 'rolled back')].length <= NOTICE_MAX);
+      if (says != null) assert.ok([...line.replace('0.2.0', '10.10.10').replace('upgraded', 'rolled back')].length <= NOTICE_MAX);
     } finally {
       s.end();
       await s.done;
     }
   }
+});
+
+test('the notice of a release change under the shared runtime: whole in a default home on every system, the command alone where it doesn\'t fit; never cut', () => {
+  const command = (p) => `\`node "${p}" restart\``;
+  for (const [installed, how, file, whole] of [
+    ['10.10.10', 'rolled back', '/home/alexandra/.countinghouse/bin/ch-local.js', true],
+    ['10.10.10', 'rolled back', '/Users/firstname.lastname/.countinghouse/bin/ch-local.js', true],
+    ['10.10.10', 'rolled back', 'C:\\Users\\firstname.lastname\\AppData\\Local\\countinghouse\\bin\\ch-local.js', true],
+    ['1.1.0', 'upgraded', 'C:\\Users\\firstname.longer-lastname\\AppData\\Local\\countinghouse\\bin\\ch-local.js', true],
+    ['1.1.0', 'upgraded', `/${'h'.repeat(100)}/bin/ch-local.js`, false]
+  ]) {
+    const head = `ch-local in this home is now ${installed} (${how})`;
+    const line = byItselfLine(head, command(file));
+    assert.strictEqual(line, whole ? `${head}. The runtime usually restarts by itself; to do it now, run ${command(file)}` : null, file);
+    if (whole) assert.ok([...line].length <= NOTICE_MAX, file);
+  }
+  // (with the home's own launcher, the command is the launcher's, whole)
+  const where = layout({COUNTINGHOUSE_HOME: path.join(fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-long-'))), 'h'.repeat(80))});
+  fs.mkdirSync(path.dirname(where.launcher), {recursive: true});
+  fs.writeFileSync(where.launcher, '');
+  assert.strictEqual(sharedStaleLine('0.2.0', 'upgraded', null, null, where), staleLine('0.2.0', 'upgraded', where, true));
+  assert.ok(chLocal(where, 'restart').startsWith('node '));
+  assert.ok(staleLine('0.2.0', 'upgraded', where, true).includes(`\`${chLocal(where, 'restart')}\``));
 });
 
 // (a shared runtime started again under the release it ran before: its start said the home has another, and names restart.
