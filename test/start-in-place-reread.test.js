@@ -12,6 +12,7 @@ const {setSetting} = require('../lib/settings');
 const {layout} = require('../lib/home');
 const {writeOwnRecord} = require('../lib/own-record');
 const {chLocal} = require('../lib/command-line');
+const {homeStamps} = require('../lib/home-applied');
 const {until, running, notices, sentAs, named, STORED, CI} = require('./in-place-helpers');
 const {placeOwn, ownAsks, OWN_SKIP} = require('./in-place-own-helpers');
 const OTHER = '@countinghouse/ch-pack-other';
@@ -372,3 +373,23 @@ test('a load that waits for run.json while settings.json can\'t be read: sent on
     await until(() => h.asks('load', OTHER) === 1);
   } finally { h.s.end(); await h.s.done; }
 });
+
+for (const file of ['own.json', 'credentials.json']) {
+  test(`homeSeen while ${file} can't be read: the home before it, until it is read`, {skip: OWN_SKIP}, async () => {
+    const s = await running({beforeStart: ownWithKey});
+    const where = layout({COUNTINGHOUSE_HOME: s.home});
+    const seen = () => JSON.parse(realRead(path.join(s.runDir(), 'run.json'), 'utf8')).homeSeen;
+    const now = () => { try { assert.deepStrictEqual(seen(), homeStamps(where)); return true; } catch (err) { return false; } };
+    try {
+      await until(now);
+      const before = seen();
+      refusing = {file, code: 'EBUSY', reads: 0};
+      setSetting(where, 'upgradeCheck', 'weekly', {by: 'cli'});
+      await until(() => refusing.reads > 0);
+      await pollGoneBy();
+      assert.deepStrictEqual(seen(), before);
+      refusing = null;
+      await until(now, 20000);
+    } finally { s.end(); await s.done; }
+  });
+}

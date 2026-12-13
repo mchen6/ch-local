@@ -98,4 +98,7 @@ test('ch-local 1.0.2\'s collection reads a run.json with mayRun as it reads one 
   const without = of({loaded});
   assert.deepStrictEqual([without.problem, without.left], [undefined, ['0.9.0', '1.0.0']]);
   for (const mayRun of [{}, {'@t/ch-step-x': '0.8.0'}, {'@t/ch-step-x': ['0.8.0', null], 'my-tool': 'a'.repeat(64)}]) assert.deepStrictEqual(of({loaded, mayRun}), without, JSON.stringify(mayRun));
+  // (and one with homeSeen, lib/home-applied.js)
+  const at = {at: '1765612345000000000', ino: '4242'};
+  for (const homeSeen of [null, {modules: at, settings: at, own: {at: '0', ino: '0'}, credentials: at}]) assert.deepStrictEqual(of({loaded, mayRun: {}, homeSeen}), without, JSON.stringify(homeSeen));
 });
