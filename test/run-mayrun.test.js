@@ -56,11 +56,29 @@ const AT = {alive: (pid) => pid === 1, hostname: 'here'};
 const left = (w) => fs.readdirSync(path.join(w.moduleStore, '@t', 'ch-step-x')).filter((n) => store.VERSION.test(n)).sort();
 
 test('collection keeps the versions a live start may have open, and an install takes them for used', () => {
-  const w = home({loaded: {'@t/ch-pack-a': '1.0.0'}, mayRun: {'@t/ch-step-x': ['0.9.0', null]}});
+  const w = home({loaded: {'@t/ch-pack-a': '1.0.0'}, mayRun: {'@t/ch-step-x': '0.9.0'}});
   assert.strictEqual(inUseFor(w, AT)('@t/ch-step-x', '0.9.0'), true);
   assert.strictEqual(inUseFor(w, AT)('@t/ch-step-x', '0.8.0'), false);
   assert.strictEqual(gc.collectStore(w, AT).problem, undefined);
   assert.deepStrictEqual(left(w), ['0.9.0', '1.0.0']);
+});
+
+test('collection keeps every version of a module a live start may have open at a version not known, whole or not, and no other module\'s', () => {
+  const w = home({loaded: {'@t/ch-pack-a': '1.0.0'}, mayRun: {'@t/ch-step-x': ['0.9.0', null]}});
+  // (cut short: its marker is gone)
+  fs.rmSync(path.join(w.moduleStore, '@t', 'ch-step-x', '0.8.0.json'));
+  for (const [name, version] of [['@t/ch-pack-a', '0.9.0'], ['@t/ch-step-x', '0.7.0']]) {
+    const bytes = packageTgz({name, version, countinghouse: {role: roleOf(name)}});
+    store.placeModule(w, name, bytes, {version, integrity: require('../lib/integrity').integrityOf(bytes)}, {inUse: () => false});
+  }
+  // (an install goes by the versions named: it replaces an incomplete one that isn't)
+  assert.strictEqual(inUseFor(w, AT)('@t/ch-step-x', '0.8.0'), false);
+  const r = gc.collectStore(w, AT);
+  assert.strictEqual(r.problem, undefined);
+  assert.deepStrictEqual(left(w), ['0.7.0', '0.8.0', '0.9.0', '1.0.0']);
+  // (the word remove-pack goes by: "its files go once no running client uses them")
+  assert.strictEqual(r.kept.find((k) => k.dir === path.join(w.moduleStore, '@t', 'ch-step-x', '0.7.0')).why, 'running');
+  assert.deepStrictEqual(r.removed, [path.join(w.moduleStore, '@t', 'ch-pack-a', '0.9.0')]);
 });
 
 // ch-local 1.0.2's own collection, its code as released (the comment lines left out): a home both versions use
