@@ -28,11 +28,13 @@ const SETTING = {name: 'ch-pack-smoke.defaultRepo', value: 'octo/smoke'};
 
 const integrityOf = (file) => 'sha512-' + crypto.createHash('sha512').update(fs.readFileSync(file)).digest('base64');
 
-function run(cmd, args, opts = {}) {
+// the whole result of a command that worked; run: its stdout
+function ran(cmd, args, opts = {}) {
   const r = spawnSync(cmd, args, {encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, ...opts});
   if (r.status !== 0) throw new Error(`${cmd} ${args.join(' ')} failed (${r.status}): ${String(r.stderr || r.stdout || r.error).slice(-4000)}`);
-  return r.stdout;
+  return r;
 }
+const run = (cmd, args, opts) => ran(cmd, args, opts).stdout;
 
 const realIo = (env) => {
   const io = {
@@ -399,4 +401,4 @@ const launcherVersion = (home) => JSON.parse(fs.readFileSync(path.join(home, 'ap
 const RELEASE_1_0_1 = 'e8cb5d1ebd5454de03eab9edd1b533c8a35020e5';
 const RELEASE_1_0_2 = '3a98f12e48df8666dfb571f7f309722966813a11';
 
-module.exports = {RELEASE_1_0_1, RELEASE_1_0_2, TAR, removeTree, OWN, writeOwnModule, hasOwnModules, ownWith, ownFiles, commitHere, session, startAndCall, launcherVersion, ROOT, SCENARIO, STEP, CREDENTIAL, SETTING, run, realIo, setVersion, treeAt, workingTree, releaseFor, installWith, userDataWith, summaryWith, dataFiles, DATA_FILES};
+module.exports = {RELEASE_1_0_1, RELEASE_1_0_2, TAR, removeTree, OWN, writeOwnModule, hasOwnModules, ownWith, ownFiles, commitHere, session, startAndCall, launcherVersion, ROOT, SCENARIO, STEP, CREDENTIAL, SETTING, run, ran, realIo, setVersion, treeAt, workingTree, releaseFor, installWith, userDataWith, summaryWith, dataFiles, DATA_FILES};
