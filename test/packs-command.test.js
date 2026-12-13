@@ -518,3 +518,50 @@ test('status says a key narrowed to the tools its module declares, with when, wh
   bindWith(null);
   assert.doesNotMatch(await said(), /is now used only for the tools/);
 });
+
+// (as install does: install.test.js has the rest of it)
+test('add-pack, the first pack of a home, clears the record of a shared runtime that gave up with nothing to start; a second one does not', async () => {
+  const s = await installed();
+  const {runDir} = require('../lib/daemon').ensureRunDir(s.home);
+  const file = path.join(runDir, 'failed.json');
+  const gaveUp = () => fs.writeFileSync(file, JSON.stringify({v: 1, at: Date.now(), exit: 1, signal: null, reason: 'restarts-exhausted'}), {mode: 0o600});
+  gaveUp();
+  const second = s.io();
+  assert.strictEqual(await addPack({pack: 'other', from: s.r.from}, second, s.r.allow), 0, second.err);
+  assert.ok(fs.existsSync(file), 'a pack was there already');
+  for (const pack of ['other', 'ci-failure-triage']) assert.strictEqual(await removePack({pack}, s.io()), 0, pack);
+  const failed = s.io();
+  assert.notStrictEqual(await addPack({pack: 'other', from: tmp('ch-empty-')}, failed, s.r.allow), 0, 'premise: this one fails');
+  assert.ok(fs.existsSync(file), 'an add that failed');
+  const first = s.io();
+  assert.strictEqual(await addPack({pack: 'other', from: s.r.from}, first, s.r.allow), 0, first.err);
+  assert.ok(!fs.existsSync(file), 'the first pack');
+});
+
+// (a shared runtime's whole first start holds that lock: the pack is added, and what comes after never waits for one to end)
+test('add-pack, the first pack of a home, while another holds the shared runtime\'s start: it ends all the same, whether the record is fresh or old', async () => {
+  const {withLockFile} = require('../lib/lock');
+  for (const [ago, why] of [[0, 'a record just written'], [3 * 60 * 1000, 'one past its 2 minutes']]) {
+    const s = await installed();
+    assert.strictEqual(await removePack({pack: 'ci-failure-triage'}, s.io()), 0);
+    const {runDir} = require('../lib/daemon').ensureRunDir(s.home);
+    const file = path.join(runDir, 'failed.json');
+    fs.writeFileSync(file, JSON.stringify({v: 1, at: Date.now() - ago, exit: 1, signal: null, reason: 'restarts-exhausted'}), {mode: 0o600});
+    let free; let held;
+    const taken = new Promise((resolve) => { held = resolve; });
+    const other = withLockFile(path.join(runDir, 'start.lock'), runDir, s.io(), () => { held(); return new Promise((resolve) => { free = resolve; }); });
+    await taken;
+    const io = s.io();
+    let timer;
+    const bound = new Promise((resolve) => { timer = setTimeout(() => resolve('still waiting'), 20 * 1000); });
+    const adding = addPack({pack: 'other', from: s.r.from}, io, s.r.allow);
+    const ended = await Promise.race([adding, bound]);
+    clearTimeout(timer);
+    const stayed = fs.existsSync(file);
+    free(0);
+    await other; await adding;
+    assert.strictEqual(ended, 0, `${why}: ${ended} ${io.err}`);
+    assert.ok(stayed, why);
+    assert.doesNotMatch(io.out + io.err, /waiting for another/, why);
+  }
+});

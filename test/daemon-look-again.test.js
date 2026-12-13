@@ -16,6 +16,8 @@ const {writeHome} = require('./store-helpers');
 
 const LIVE = {pid: process.pid, socket: null, runtimeVersion: '1.0.0', daemonVersion: '1.0.3'};
 const SERVES = {serving: true, pid: process.pid, by: 'pid', runtimeVersion: '1.0.0', daemonVersion: '1.0.3'};
+// (something installed, so restart has something to start)
+const PACK = {'ci-failure-triage': {'@countinghouse/ch-pack-ci-failure-triage': '1.0.0'}};
 function setup() {
   const home = fs.realpathSync.native(tmp('ch-look-again-'));
   fs.chmodSync(home, 0o700);
@@ -120,6 +122,7 @@ test('no look is begun past the bound, which starts when the first look has ende
 const SERVING = {...LIVE, socket: 'the-socket'};
 async function during(t, cmd, after, extra = {}) {
   const {home, runDir} = setup();
+  writeHome(home, PACK);
   fs.writeFileSync(path.join(runDir, 'secret'), `${crypto.randomBytes(32).toString('hex')}\n`, {mode: 0o600});
   put(runDir, JSON.stringify({...SERVING, runtimeStarted: 'r0'}));
   const real = JSON.parse;
@@ -165,6 +168,7 @@ test('restart, the successor gave up: said, and no daemon is started', async (t)
 const OURS = 4242;
 async function starting(t, ours, then, {answers = [{...SERVING, runtimeStarted: 'r2'}], goes = false} = {}) {
   const {home, runDir} = setup();
+  writeHome(home, PACK);
   fs.writeFileSync(path.join(runDir, 'secret'), `${crypto.randomBytes(32).toString('hex')}\n`, {mode: 0o600});
   const asked = [];
   t.mock.method(requests, 'requestRestart', async (h, o) => { if (goes) put(runDir, null); o.underLock(); if (!goes) put(runDir, JSON.stringify(answers[asked.length])); asked.push(h); return true; });
