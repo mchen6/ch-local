@@ -172,7 +172,7 @@ test('a pack\'s credential changed, its unload not answered, then the same crede
 test('a module turned off, its unload not answered, then on again: not confirmed, at a later change too, until a request for it is answered yes', async () => {
   let no = true;
   const h = await applying({timeoutMs: 300, answer: (m) => (no && m.type === 'unload' ? null : {ok: true})});
-  const on = () => turned(h.s.home, {});
+  const on = (values = {}) => turned(h.s.home, values);
   try {
     off(h);
     await until(() => asks(h, 'unload', CI).length > 0);
@@ -185,7 +185,7 @@ test('a module turned off, its unload not answered, then on again: not confirmed
     no = false;
     off(h);
     await until(h.seenNow);
-    on();
+    on({upgradeCheck: 'weekly'});
     await until(() => asks(h, 'load', CI).length === 1 && h.seenNow());
     assert.strictEqual(says(h), 0);
   } finally { h.s.end(); await h.s.done; }
