@@ -183,3 +183,32 @@ test('readRequests: a line with an invalid byte shifts no offset', {skip: proces
     fs.rmSync(h, {recursive: true, force: true});
   }
 });
+
+test('askUpgrade names the restart only where a shared runtime serves, has something to take up, and could not be asked', async (t) => {
+  const rq = require('../lib/daemon-requests');
+  const {layout} = require('../lib/home');
+  const h = home();
+  try {
+    const where = layout({COUNTINGHOUSE_HOME: h});
+    fs.writeFileSync(where.modulesRecord, JSON.stringify({runtime: {versions: {'@countinghouse/ch-local': '0.2.0', countinghouse: '2.0.0'}}}));
+    const line = rq.notAskedLine(where);
+    let asked; let served;
+    t.mock.method(rq, 'requestUpgrade', async () => { if (asked instanceof Error) throw asked; return asked; });
+    t.mock.method(require('../lib/daemon'), 'daemonServing', async () => { if (served instanceof Error) throw served; return served; });
+    const full = Object.assign(new Error('ENOSPC: no space left on device'), {code: 'ENOSPC'});
+    const old = {serving: true, pid: 1, by: 'socket', daemonVersion: '0.1.9', runtimeVersion: '1.9.0'};
+    const same = {...old, daemonVersion: '0.2.0', runtimeVersion: '2.0.0'};
+    for (const [what, a, s, said] of [
+      ['asked', true, old, null], ['not written', false, old, line], ['not written, by its pid', false, {...old, by: 'pid'}, line],
+      ['only countinghouse changed', false, {...same, runtimeVersion: '1.9.0'}, line], ['only ch-local changed', false, {...same, daemonVersion: '0.1.9'}, line],
+      // (a request that throws is one not made: the install it follows is done)
+      ['the lock can\'t be taken', full, old, line],
+      // (the same release: the running runtime takes a pack's change in place)
+      ['nothing to take up', false, same, null], ['a version not known', false, {...same, daemonVersion: null}, line],
+      ['none serving', false, {serving: false, pid: null}, null], ['can\'t be told', false, {serving: true, pid: null, by: 'unreadable'}, null], ['the check fails', false, full, null]
+    ]) {
+      asked = a; served = s;
+      assert.strictEqual(await rq.askUpgrade(where, {platform: process.platform}), said, what);
+    }
+  } finally { fs.rmSync(h, {recursive: true, force: true}); }
+});

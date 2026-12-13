@@ -84,11 +84,13 @@ test('the shared runtime serving an older countinghouse than the installed one: 
   }
 });
 
-test('daemonServing names the runtime version daemon.json records', async () => {
+test('daemonServing names the countinghouse and ch-local versions daemon.json records', async () => {
   const {home, runDir} = setup();
-  fs.writeFileSync(path.join(runDir, 'daemon.json'), JSON.stringify({pid: process.pid, socket: path.join(runDir, 'none.sock'), runtimeVersion: '1.0.0'}), {mode: 0o600});
-  const s = await require('../lib/daemon').daemonServing(home, {alive: () => true});
-  assert.strictEqual(s.serving, true);
-  assert.strictEqual(s.by, 'pid');
-  assert.strictEqual(s.runtimeVersion, '1.0.0');
+  fs.writeFileSync(path.join(runDir, 'daemon.json'), JSON.stringify({pid: process.pid, socket: path.join(runDir, 'none.sock'), runtimeVersion: '1.0.0', daemonVersion: '1.0.3'}), {mode: 0o600});
+  fs.writeFileSync(path.join(runDir, 'secret'), require('node:crypto').randomBytes(32).toString('hex') + '\n', {mode: 0o600});
+  // (its socket proves the secret, or only its pid lives; the proof injected, as Windows' is)
+  for (const [by, proves] of [['socket', true], ['pid', false]]) {
+    const s = await require('../lib/daemon').daemonServing(home, {alive: () => true, platform: 'win32', probePipe: async () => proves});
+    assert.deepStrictEqual(s, {serving: true, pid: process.pid, by, runtimeVersion: '1.0.0', daemonVersion: '1.0.3'});
+  }
 });

@@ -781,6 +781,121 @@ test('A5: ch-local restart restarts the shared runtime over its requests, and sa
   }
 });
 
+// a client session opened before an upgrade of the protocol is refused, and is seen only once it tries again: restart
+// says it as its last line, in status's words, from a refusal a live session could have made, and waits a few seconds
+// for one only where the last upgrade or rollback moved the shim minutes ago (an injected clock: nothing here waits)
+test('ch-local restart names an older client session the shared runtime refuses, after its own result: one refused lately at once, one that tries within 5 s of a restart after the shim moved, else none and no wait', async(t) => {
+  const {fakeIo} = require('./fake-io');
+  const {restart} = require('../lib/restart-command');
+  const d = require('../lib/daemon');
+  const rq = require('../lib/daemon-requests');
+  const {home} = setup();
+  const RESTARTED = 'the shared runtime restarted; its sessions are asked to resume';
+  const MIN = 60 * 1000;
+  try {
+    const dir = runDirOf(home);
+    fs.mkdirSync(dir, {recursive: true, mode: 0o700});
+    const file = path.join(dir, 'protocol-refusals.json');
+    const before = path.join(home, 'previous', 'modules.json');
+    fs.mkdirSync(path.dirname(before), {recursive: true});
+    const refused = (at) => {
+      fs.writeFileSync(`${file}.new`, JSON.stringify({v: 1, count: 3, first: new Date(at - 1000).toISOString(), last: new Date(at).toISOString()}) + '\n', {mode: 0o600});
+      fs.renameSync(`${file}.new`, file);
+    };
+    // (a private read is a blocking PowerShell run on Windows: made only where the file is there, and once per change)
+    const priv = require('../lib/private-file');
+    const {readPrivateIn} = priv;
+    let reads = 0;
+    let failing = 0;
+    let failure = null;
+    let pass = null;
+    let asking = null;
+    t.mock.method(priv, 'readPrivateIn', (...a) => {
+      if (a[1] !== path.basename(file)) return readPrivateIn(...a);
+      reads += 1;
+      if (failing > 0) { failing -= 1; pass(); throw Object.assign(new Error('not read'), {code: failure}); }
+      return readPrivateIn(...a);
+    });
+    const plant = (runtimeStarted) => fs.writeFileSync(path.join(dir, 'daemon.json'), JSON.stringify({pid: process.pid, socket: path.join(dir, 'sessions.sock'), started: 's', runtimeStarted}), {mode: 0o600});
+    t.mock.method(d, 'daemonServing', async() => ({serving: true, pid: process.pid, by: 'socket'}));
+    t.mock.method(rq, 'requestRestart', async(h, o) => { o.underLock(); plant('r1'); asking(); return true; });
+    const line = (at) => `a client session started before the last upgrade is still trying to connect (last at ${new Date(Math.floor(at / 1000) * 1000).toISOString().replace(/\.000Z$/, '+00:00')}): restart that client, or reconnect its countinghouse server (in Claude Code, /mcp)`;
+    const SHIM = (version) => ({package: '@countinghouse/ch-shim-sample', version});
+    const T = Date.parse('2026-12-01T10:00:00.000Z');
+    // ago: the refusal on file, ms before the restart, or none; moved: the last upgrade or rollback, ms before it, or
+    // none; from, to: its shims; comes: a refusal ms after the restart; fails: how many reads fail
+    // first, code: their error's, and takes: how long each is; other: a file there of another shape; read: how often it is
+    // read, where that is not once a change; asks: how long the request takes -> what is printed, and how long it waited
+    const run = async({asks = 0, ago = null, moved = null, from = SHIM('0.5.0'), to = SHIM('0.6.0'), comes = null, fails = 0, code = null, takes = 0, other = false, read = null}) => {
+      fs.rmSync(file, {force: true});
+      fs.rmSync(before, {force: true});
+      if (ago != null) refused(T - ago);
+      const put = (f, shim) => fs.writeFileSync(f, JSON.stringify(shim != null ? {shim} : {}), {mode: 0o600});
+      put(path.join(home, 'modules.json'), to);
+      // (the kept record's own time is the older record's: a copy keeps it on macOS and Windows. The folder's is the move's)
+      if (moved != null) { put(before, from); const old = new Date(T - 90 * 24 * 60 * MIN); fs.utimesSync(before, old, old); }
+      const when = new Date(T - (moved != null ? moved : 0));
+      fs.utimesSync(path.dirname(before), when, when);
+      plant('r0');
+      let at = T;
+      if (other) fs.writeFileSync(file, '{"v": 2}\n', {mode: 0o600});
+      reads = 0;
+      failing = fails;
+      failure = code;
+      pass = () => { at += takes; };
+      asking = () => { at += asks; };
+      const clock = {now: () => at, pause: async(ms) => { at += ms; if (comes != null && at >= T + comes && at - ms < T + comes) refused(T + comes); }};
+      const r = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: home, TZ: 'UTC'}}), {restartWaitMs: 5000, clock});
+      assert.strictEqual(await restart({}, r), 0, r.err);
+      const lines = r.out.trim().split('\n');
+      const i = lines.indexOf(RESTARTED);
+      assert.ok(i >= 0, r.out);
+      assert.strictEqual(reads, read != null ? read : (ago != null ? 1 : 0) + (comes != null && at >= T + comes ? 1 : 0), JSON.stringify({ago, moved, comes, fails, code, takes, other}));
+      return {after: lines.slice(i + 1), waited: at - T};
+    };
+    const is = async(how, after, waited) => {
+      const x = await run(how);
+      assert.deepStrictEqual(x.after, after, JSON.stringify(how));
+      assert.ok(typeof waited === 'function' ? waited(x.waited) : x.waited === waited, `${JSON.stringify(how)} waited ${x.waited}`);
+    };
+    // 1. refused less than 60 s before: at once
+    await is({ago: 59999}, [line(T - 59999)], 0);
+    await is({ago: 1000, moved: MIN}, [line(T - 1000)], 0);
+    // (before the command, however long its request takes)
+    await is({ago: 30000, asks: 40000}, [line(T - 30000)], 40000);
+    // 2. longer ago: a live session would have tried since, so it is not named; a new one within the wait is
+    await is({ago: 60000}, [], 0);
+    await is({ago: 60000, moved: MIN}, [], 5000);
+    await is({ago: 60000, moved: MIN, comes: 1400}, [line(T + 1400)], (w) => w >= 1400 && w < 2000);
+    // 3. none on file, the shim moved minutes ago: up to 5 s, ended by the first
+    await is({moved: 1000, comes: 1400}, [line(T + 1400)], (w) => w >= 1400 && w < 2000);
+    await is({moved: 10 * MIN, comes: 4900}, [line(T + 4900)], (w) => w >= 4900 && w <= 5000);
+    await is({moved: 1000}, [], 5000);
+    await is({moved: 1000, comes: 5400}, [], 5000);
+    // (set aside: the sessions open then still hold it)
+    await is({moved: 1000, to: null, comes: 1400}, [line(T + 1400)], (w) => w < 2000);
+    // (a read that failed is made again, the file unchanged, a second apart and within the wait; one that worked is not,
+    // whatever it found: an old refusal above, nothing of the runtime's here)
+    await is({ago: 1000, moved: MIN, fails: 1, read: 2}, [line(T - 1000)], 1000);
+    await is({ago: 1000, moved: MIN, fails: 99, read: 6}, [], 5000);
+    await is({moved: MIN, other: true, read: 1}, [], 5000);
+    // (nor is one made again that would end after the wait, which starts once the first is done)
+    await is({ago: 1000, moved: MIN, fails: 99, takes: 3000, read: 2}, [], 8000);
+    // (the file written anew after a failed read is read at once; and one read past its bound on Windows is never read
+    // again, only what is written after it)
+    await is({ago: 1000, moved: MIN, fails: 1, comes: 400}, [line(T + 400)], 400);
+    await is({ago: 1000, moved: MIN, fails: 1, code: 'ETIMEDOUT', comes: 1400}, [line(T + 1400)], 1400);
+    // 4. anything else: no wait. The same shim, longer ago, a time more than 60 s ahead, no shim before, no release before
+    await is({moved: 1000, to: SHIM('0.5.0')}, [], 0);
+    await is({moved: 10 * MIN + 1000}, [], 0);
+    await is({moved: -MIN - 1000}, [], 0);
+    await is({moved: 1000, from: null}, [], 0);
+    await is({}, [], 0);
+  } finally {
+    fs.rmSync(home, {recursive: true, force: true});
+  }
+});
+
 // Matt (12-01): with no shared runtime running, `ch-local restart` starts one, a gave-up record (failed.json) cleared
 // first; the sessions on their own runtimes move to it when they reconnect (business's words)
 test('restart with no shared runtime starts one, a gave-up record cleared first; said, and how sessions move to it', async() => {
@@ -809,11 +924,40 @@ test('restart with no shared runtime starts one, a gave-up record cleared first;
       assert.match(r.out, gaveUp
         ? new RegExp(`^the shared runtime had given up \\(it never listened, 2026-12-01T10:00:00\\+00:00\\); that record is cleared, and the shared runtime started; ${move.replace(/[()/]/g, '\\$&')}$`, 'm')
         : new RegExp(`^the shared runtime started; ${move.replace(/[()/]/g, '\\$&')}$`, 'm'));
+      assert.doesNotMatch(r.out, /still trying to connect/);
       w.io.signal('SIGTERM');
       await Promise.all(daemons);
     } finally {
       fs.rmSync(w.home, {recursive: true, force: true});
     }
+  }
+});
+
+// (a shared runtime stops when its last session ends, an older client session it refused still trying)
+test('restart with no shared runtime, an older client session refused lately: said after "started", as the last line', async() => {
+  const {fakeIo} = require('./fake-io');
+  const {restart} = require('../lib/restart-command');
+  const w = setup();
+  const daemons = [];
+  try {
+    const runDir = path.join(w.home, 'run', 'daemon');
+    fs.mkdirSync(runDir, {recursive: true, mode: 0o700});
+    // (30 s before the command, and the start takes 40 s on restart's clock)
+    let passed = 0;
+    const clock = {now: () => Date.now() + passed, pause: async() => { throw new Error('nothing is waited for'); }};
+    const at = new Date(Date.now() - 30000).toISOString();
+    fs.writeFileSync(path.join(runDir, 'protocol-refusals.json'), JSON.stringify({v: 1, count: 2, first: at, last: at}) + '\n', {mode: 0o600});
+    const s = scripted(w.home);
+    const r = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: w.home, TZ: 'UTC'}}), {restartWaitMs: 20000, clock,
+      spawnDaemon: () => { passed = 40000; daemons.push(daemon({home: w.home}, w.io, {run: s.run})); return true; }});
+    assert.strictEqual(await restart({}, r), 0, r.out + r.err);
+    const lines = r.out.trim().split('\n');
+    assert.match(lines[lines.length - 2], /^the shared runtime started; /);
+    assert.match(lines[lines.length - 1], /^a client session started before the last upgrade is still trying to connect \(last at /);
+    w.io.signal('SIGTERM');
+    await Promise.all(daemons);
+  } finally {
+    fs.rmSync(w.home, {recursive: true, force: true});
   }
 });
 

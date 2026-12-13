@@ -693,6 +693,33 @@ test('an automatic upgrade that moves the shim adds the open sessions\' line aft
   }
 });
 
+test('an automatic upgrade that could not ask the shared runtime to restart says so in a line before its own, the open sessions\' line after that', {skip: process.platform === 'win32'}, async(t) => {
+  const si = require('../lib/shim-install');
+  const now = Date.now();
+  t.mock.method(require('../lib/daemon'), 'daemonServing', async () => ({serving: true, pid: 1, by: 'socket'}));
+  t.mock.method(si, 'prepareShim', async () => ({status: 'ready', name: '@countinghouse/ch-shim-sample', version: '0.6.0', binary: Buffer.from('x')}));
+  t.mock.method(si, 'placeShim', (h_, ready) => ({version: ready.version, path: '/x/ch-shim'}));
+  for (const [from, moved] of [['0.5.0', true], ['0.6.0', false]]) {
+    const w = await world({at: new Date(now - 100 * H)});
+    try {
+      const h = home();
+      require('./store-helpers').editHome(h, (r) => ({...r, shim: {package: '@countinghouse/ch-shim-sample', version: from}}));
+      const dir = path.join(h, 'run', 'daemon');
+      fs.mkdirSync(path.join(dir, 'requests'), {recursive: true, mode: 0o700});
+      fs.chmodSync(path.join(h, 'run'), 0o700);
+      fs.chmodSync(dir, 0o700);
+      await run(h, w, {now});
+      const done = await run(h, w, {now: now + 73 * H});
+      assert.strictEqual(done.outcome, 'installed', done.line);
+      const line = `The shared runtime was not asked to restart: run \`${chLocal(layout({COUNTINGHOUSE_HOME: h}), 'restart')}\` to make it take the change.`;
+      assert.ok(!done.line.includes('not asked to restart'), 'the upgrade line itself unchanged');
+      assert.deepStrictEqual(done.after || [], moved ? [line, si.OPEN_SESSIONS] : [line]);
+    } finally {
+      await w.close();
+    }
+  }
+});
+
 test('an automatic upgrade says when the shim from before could not be set aside, in its fixed words (the medium on #120)', async() => {
   const now = Date.now();
   const w = await world({at: new Date(now - 100 * H)});
