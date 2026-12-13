@@ -29,7 +29,7 @@ pub fn tightenings_lost(id: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(400 + id.len());
     out.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":");
     out.extend_from_slice(id);
-    out.extend_from_slice(b",\"error\":{\"code\":-32603,\"message\":\"this session's own limits (a lower output cap or timeout it set) can no longer be kept, so its requests are refused rather than run with looser limits; start a new session (restart your client, or open a new conversation)\",\"data\":{\"countinghouse/code\":\"SESSION_TIGHTENINGS_LOST\",\"countinghouse/kind\":\"runtime\"}}}");
+    out.extend_from_slice(b",\"error\":{\"code\":-32603,\"message\":\"this session's own limits or refusals can no longer be kept, so its requests are refused rather than run without them; start a new session (restart your client, or open a new conversation)\",\"data\":{\"countinghouse/code\":\"SESSION_TIGHTENINGS_LOST\",\"countinghouse/kind\":\"runtime\"}}}");
     out
 }
 
@@ -39,7 +39,7 @@ pub fn cant_fall_back(id: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(320);
     out.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":");
     out.extend_from_slice(id);
-    out.extend_from_slice(b",\"error\":{\"code\":-32603,\"message\":\"countinghouse's shared runtime failed, and this session's tightened settings can't move to a runtime of its own: restart the session\",\"data\":{\"countinghouse/code\":\"SESSION_CANT_FALL_BACK\",\"retryable\":false}}}");
+    out.extend_from_slice(b",\"error\":{\"code\":-32603,\"message\":\"countinghouse's shared runtime failed, and this session can't move to a runtime of its own without losing a limit or a refusal it holds: restart the session\",\"data\":{\"countinghouse/code\":\"SESSION_CANT_FALL_BACK\",\"retryable\":false}}}");
     out
 }
 
@@ -200,7 +200,7 @@ mod tests {
         assert_eq!(String::from_utf8(tightenings_lost(b"7")).unwrap(), want);
         assert_eq!(
             want,
-            r#"{"jsonrpc":"2.0","id":7,"error":{"code":-32603,"message":"this session's own limits (a lower output cap or timeout it set) can no longer be kept, so its requests are refused rather than run with looser limits; start a new session (restart your client, or open a new conversation)","data":{"countinghouse/code":"SESSION_TIGHTENINGS_LOST","countinghouse/kind":"runtime"}}}"#
+            r#"{"jsonrpc":"2.0","id":7,"error":{"code":-32603,"message":"this session's own limits or refusals can no longer be kept, so its requests are refused rather than run without them; start a new session (restart your client, or open a new conversation)","data":{"countinghouse/code":"SESSION_TIGHTENINGS_LOST","countinghouse/kind":"runtime"}}}"#
         );
     }
 

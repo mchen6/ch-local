@@ -52,7 +52,7 @@ pub fn startup_line(reason: Reason) -> String {
 /// The mid-session refusal's line on stderr (sessionCantFallBackAnswer.stderr).
 pub fn refusal_line(reason: Reason) -> String {
     format!(
-        "the shared runtime failed ({reason}), and this session's tightened settings can't move to a runtime of its own: restart the session"
+        "the shared runtime failed ({reason}), and this session can't move to a runtime of its own without losing a limit or a refusal it holds: restart the session"
     )
 }
 

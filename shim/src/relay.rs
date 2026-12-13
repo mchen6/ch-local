@@ -37,16 +37,15 @@ const TIGHTENINGS_WAIT: Duration = Duration::from_secs(10);
 /// A session the runtime says it couldn't keep the tightenings of (after a
 /// replay, or after a runtime restart's restore) is refused with this, as a
 /// record it lost is.
-const TIGHTENINGS_NOT_KEPT: &str = "ch-shim: after a restart, the runtime could not keep the settings this session tightened, so the session stops: restart it";
+const TIGHTENINGS_NOT_KEPT: &str = "ch-shim: after a restart, the runtime could not keep a limit or a refusal this session holds, so the session stops: restart it";
 /// The same, when no answer to its replay came within TIGHTENINGS_WAIT.
-const TIGHTENINGS_UNANSWERED: &str = "ch-shim: after a restart, the runtime did not say whether it kept the settings this session tightened, so the session stops: restart it";
+const TIGHTENINGS_UNANSWERED: &str = "ch-shim: after a restart, the runtime did not say whether it kept the limits and refusals this session holds, so the session stops: restart it";
 /// What a session that lost a record is refused with when the runtime can't
 /// resume it (a daemon death, or a resume refused): a new session can't be
 /// given back a tightening that wasn't kept.
 // (what happened, then the next step, as the runtime's answer for the same
 // cause says it: the vectors' sessionTighteningsLostAnswer.stderr)
-const RECORD_LOST: &str =
-    "ch-shim: a setting this session tightened can no longer be kept, so its requests are refused: start a new session";
+const RECORD_LOST: &str = "ch-shim: a limit or a refusal this session holds can no longer be kept, so its requests are refused: start a new session";
 /// The words a `tightenings` answer of not kept refuses the session with.
 /// A replay's, sent while a record of the shim's own was lost: that loss is
 /// the cause, said in RECORD_LOST's words; otherwise (a restore's, or a
@@ -59,7 +58,7 @@ fn not_kept_why(replay: bool, lost: bool) -> &'static str {
 /// starts at the file's values, so never looser, it stops.
 fn cant_share_with_tightenings(reason: &str) -> String {
     format!(
-        "ch-shim: this session can't share the runtime ({reason}), and a runtime of its own wouldn't have the settings this session tightened, so the session stops: restart it"
+        "ch-shim: this session can't share the runtime ({reason}), and a runtime of its own wouldn't keep a limit or a refusal this session holds, so the session stops: restart it"
     )
 }
 /// Sent after a replayed initialize.
@@ -2691,11 +2690,11 @@ mod tests {
     fn the_answers_refusals_are_in_these_words() {
         assert_eq!(
             TIGHTENINGS_NOT_KEPT,
-            "ch-shim: after a restart, the runtime could not keep the settings this session tightened, so the session stops: restart it"
+            "ch-shim: after a restart, the runtime could not keep a limit or a refusal this session holds, so the session stops: restart it"
         );
         assert_eq!(
             TIGHTENINGS_UNANSWERED,
-            "ch-shim: after a restart, the runtime did not say whether it kept the settings this session tightened, so the session stops: restart it"
+            "ch-shim: after a restart, the runtime did not say whether it kept the limits and refusals this session holds, so the session stops: restart it"
         );
     }
 
@@ -3025,14 +3024,14 @@ mod tests {
     fn a_session_holding_tightenings_is_refused_in_these_words() {
         assert_eq!(
             RECORD_LOST,
-            "ch-shim: a setting this session tightened can no longer be kept, so its requests are refused: start a new session"
+            "ch-shim: a limit or a refusal this session holds can no longer be kept, so its requests are refused: start a new session"
         );
         // (and the wire vector's stderr for it, as the vectors are the contract)
         let v: Value = serde_json::from_str(include_str!("../tests/vectors/contract-2.json")).unwrap();
         assert_eq!(RECORD_LOST, v["sessionTighteningsLostAnswer"]["stderr"].as_str().unwrap());
         assert_eq!(
             cant_share_with_tightenings("token"),
-            "ch-shim: this session can't share the runtime (token), and a runtime of its own wouldn't have the settings this session tightened, so the session stops: restart it"
+            "ch-shim: this session can't share the runtime (token), and a runtime of its own wouldn't keep a limit or a refusal this session holds, so the session stops: restart it"
         );
     }
 
