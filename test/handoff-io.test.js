@@ -40,6 +40,38 @@ test('spawnDaemon hands the bytes over fd 3, never argv or env, from the home, w
   }
 });
 
+// a daemon started with nothing to hand it reads no fd 3: a pipe there would keep the command that started it from
+// ending as long as the daemon runs
+test('spawnDaemon with no handoff: the process that started the daemon ends while the daemon runs', async () => {
+  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-ho-')));
+  const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return false; } };
+  let pid = null;
+  let starter = null;
+  try {
+    fs.mkdirSync(path.join(home, 'bin'));
+    const out = path.join(home, 'pid');
+    // a stand-in daemon: says its pid, and ends by itself after 10 s
+    fs.writeFileSync(path.join(home, 'bin', 'ch-local.js'), `const fs = require('fs');
+      fs.writeFileSync(${JSON.stringify(`${out}.new`)}, String(process.pid));
+      fs.renameSync(${JSON.stringify(`${out}.new`)}, ${JSON.stringify(out)});
+      setTimeout(() => {}, 10000);`);
+    starter = require('node:child_process').spawn(process.execPath, ['-e',
+      `process.exitCode = require(${JSON.stringify(LIB)}).spawnDaemon(${JSON.stringify(home)}, ['daemon', '--home', ${JSON.stringify(home)}], {handoff: ''}) ? 7 : 1;`], {stdio: 'ignore'});
+    const ended = new Promise((r) => starter.on('exit', r));
+    await wait(out);
+    pid = Number(fs.readFileSync(out, 'utf8'));
+    assert.strictEqual(await ended, 7, 'it started the daemon');
+    assert.ok(alive(pid), 'the daemon still runs when the process that started it has ended');
+  } finally {
+    if (starter != null && starter.exitCode == null) starter.kill('SIGKILL');
+    if (pid != null && alive(pid)) {
+      process.kill(pid, 'SIGKILL');
+      for (let i = 0; i < 100 && alive(pid); i++) await new Promise((r) => setTimeout(r, 50));
+    }
+    fs.rmSync(home, {recursive: true, force: true, maxRetries: 10, retryDelay: 100});
+  }
+});
+
 test('readHandoff: nothing on fd 3 (no pipe) is null; more than the bound is null', {skip: process.platform === 'win32'}, async () => {
   assert.strictEqual(await readHandoff(987, {ms: 300}), null, 'a closed descriptor');
   const big = require('node:child_process').spawn(process.execPath, ['-e', `require(${JSON.stringify(LIB)}).readHandoff(3, {max: 10, ms: 2000}).then((b) => process.stdout.write(b === null ? 'null' : 'bytes'))`], {stdio: ['ignore', 'pipe', 'inherit', 'pipe']});
