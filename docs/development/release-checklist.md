@@ -402,6 +402,9 @@ with the pins and floors moved to match.
       - the runtime lockfile's dependencies are the ones the release
         candidate ran, and any that moved is a stop until it is ruled on;
       - `describe-release --check` and the floors check pass;
+      - ch-local's own version is a new one, even if only a pin moved: a
+        shared runtime's daemon hands over to a new daemon only when that
+        version changes;
       - ch-local's whole `npm test` passes, not only the files that read the
         pins most (a test that read the shipped pins and assumed them empty
         failed only there);
