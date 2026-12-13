@@ -32,7 +32,17 @@ choose; countinghouse 8.0.0 ignores it.
 - **`enabled.<package>`** turns a top-level module on or off, for every
   session: `ch-local settings set enabled.@acme/weather-tool off`. Off is
   made at once, and the modules that call it go with it. On is a loosening,
-  so it's asked at a terminal and bound by the ceiling's `modules`. A part
+  so it's asked at a terminal and bound by the ceiling's `modules`.
+  The name is the full or short name of an installed module, or of the main
+  module of a pack this ch-local can install or the home holds back after a
+  rollback; the full name is stored. Any other name, and a short name more
+  than one of them has, is refused. Where what is installed can't be read,
+  give the full name: an off is stored, with a note that the name wasn't
+  checked, and an on is refused. With only the record of your own modules
+  unreadable, an installed pack's module is still switched by its full name.
+  An entry
+  in the file that names no installed module is kept and has no effect:
+  `settings get` and `status` say so. A part
   has no switch: `set enabled.<part>` is refused, naming the modules that
   call it, and an `enabled.<part>` written into the file is ignored with a
   warning.
