@@ -200,7 +200,7 @@ test('the release step refuses a runtime tarball below the shipped floor, before
   const err = {text: '', write(t) { this.text += t; }};
   const code = main([dir, '--check'], {stdout: out, stderr: err});
   assert.notStrictEqual(code, 0);
-  assert.match(out.text + err.text, /countinghouse-7\.1\.2\.tgz: countinghouse 7\.1\.2 is below its floor 8\.0\.0/);
+  assert.match(out.text + err.text, /countinghouse-7\.1\.2\.tgz: countinghouse 7\.1\.2 is below its floor 8\.0\.1/);
 });
 
 // K3 (the feature audit): the release's change notes, from the maintainer's
