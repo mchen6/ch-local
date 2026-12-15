@@ -89,7 +89,10 @@ async function running({answer = () => ({ok: true}), timeoutMs, passThrough = []
   const home = reuse != null ? reuse : deep ? (() => { const d = path.join(tmp('ch-home-'), deep === 'long' ? 'alexandra'.repeat(7) : deep === 'far' ? 'alexandra'.repeat(22) : 'alexandra'); fs.mkdirSync(d, {mode: 0o700}); return path.join(d, '.countinghouse'); })() : tmp('ch-home-');
   const r = reuse != null ? null : release();
   const cmd = () => fakeIo({env: {COUNTINGHOUSE_HOME: home}, exec: npm()});
-  if (reuse == null) assert.strictEqual(await install({pack: 'ci-failure-triage', from: r.from}, cmd(), r.allow), 0);
+  if (reuse == null) {
+    const io = cmd();
+    assert.strictEqual(await install({pack: 'ci-failure-triage', from: r.from}, io, r.allow), 0, io.err);
+  }
   // (told, as a 1.1 `install --pack` leaves a home: bin/ch-local.js's offerAuto, which install() itself doesn't run)
   require('../lib/auto-default').markTold(home);
   if (reuse == null && bound != null) bindAccess(home, bound);
@@ -334,7 +337,8 @@ const twoWithout = async () => {
   const calls = ['ch-step-redact/redactService.redact', 'ch-step-other/otherService.go', 'ch-access-github/githubService.listRuns'];
   const r = release({extra: {[OTHER]: {countinghouse: {role: 'scenario', calls, optionalCalls: [calls[2]], optionalWithout: {'ch-access-github': 'no run is read'}}}}});
   const cmd = () => fakeIo({env: {COUNTINGHOUSE_HOME: home}, exec: npm()});
-  assert.strictEqual(await install({pack: 'ci-failure-triage', from: r.from}, cmd(), r.allow), 0);
+  const io = cmd();
+  assert.strictEqual(await install({pack: 'ci-failure-triage', from: r.from}, io, r.allow), 0, io.err);
   assert.strictEqual(await addPack({pack: 'other', from: r.from}, cmd(), r.allow), 0);
   bindAccess(home);
   optionalPart(home);
