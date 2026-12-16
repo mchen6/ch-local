@@ -12,6 +12,31 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {spawnSync} = require('node:child_process');
 
+const lines = (s) => String(s).split(/\r?\n/).filter((l) => l.trim() !== '');
+// `restart`, typed right after the upgrade as a user types it, in every case at once. For a few seconds the shared runtime
+// may just be handing over by itself, and a 1.0.x's `restart` then answers with one of two sentences and exit 1 (1.1.0's
+// waits for it). Those two, whole and alone, and only from a 1.0.x, are typed again, for 60 s in all at most; each time is
+// said. Any other answer is the answer, as is each of them from 1.1.0 on. -> the last answer {status, stdout, stderr}
+const HANDING_OVER = [/^ch-local restart: whether the shared runtime runs can't be told \(.+ can't be read\); nothing changed$/,
+  /^no shared runtime runs here: restart your client, whose own runtime takes the change at its start$/];
+const HANDOVER_MS = 60000;
+async function typedRestart({to, run, log, now = Date.now, pause = (ms) => new Promise((r) => setTimeout(r, ms))}) {
+  const since = now();
+  const took = () => `${((now() - since) / 1000).toFixed(1)} s`;
+  for (let tries = 1; ; tries++) {
+    const r = run();
+    const said = lines(`${r.stdout}\n${r.stderr}`);
+    if (!(/^1\.0\.\d+$/.test(to) && r.status === 1 && said.length === 1 && HANDING_OVER.some((x) => x.test(said[0])))) {
+      if (tries > 1 && r.status === 0) log(`   ${to}'s restart worked after ${took()}, at try ${tries}`);
+      return r;
+    }
+    const again = now() - since + 3000 < HANDOVER_MS;
+    log(`   ${to}'s restart, while the shared runtime hands over by itself, answered after ${took()}: "${said[0]}"${again ? '; typed again' : ': too long'}`);
+    if (!again) return r;
+    await pause(2000);
+  }
+}
+
 // smoke(opt) -> the names of the checks that failed. opt: the flags above without their dashes, and what a run against a
 // registry of its own gives in place of npm's (the release's last steps can't be seen on npm before the release):
 // env; latest(), what the older release is told is the newest; change(command, question) -> {status, stdout, stderr};
@@ -51,7 +76,6 @@ async function smoke(opt) {
   const shimBytes = () => fs.readFileSync(path.join(home, 'shim', process.platform === 'win32' ? 'ch-shim.exe' : 'ch-shim'));
   // (the version of this system's shim that a release pins)
   const shimVersion = (r) => (r.pins[r.shim.packages[`${process.platform}-${process.arch}`]] || {}).version;
-  const lines = (s) => String(s).split(/\r?\n/).filter((l) => l.trim() !== '');
   const show = (r) => { for (const l of lines(`${r.stdout}\n${r.stderr}`)) log('    |', l.slice(0, 600)); return r; };
   const until = async (f, ms, every = 500) => { for (const end = Date.now() + ms; Date.now() < end;) { still(); const v = await f(); if (v) return v; await new Promise((r) => setTimeout(r, every)); } return null; };
   // a script run by the home's own ch-local as it is now, `b` being its bin -> what it printed as JSON
@@ -73,7 +97,7 @@ async function smoke(opt) {
   }
   async function triage(s, who) {
     const once = async () => {
-      const r = (await ask(s, 'tools/call', {name: 'ci_failure_triage', arguments: {repo: opt.repo, run_id: opt.run}}, 300000)).result || {};
+      const r = (await ask(s, 'tools/call', {name: 'ci_failure_triage', arguments: {repo: opt.repo, run_id: opt.run, window: 100}}, 300000)).result || {};
       const receipt = (r._meta || {})['countinghouse/receipt'] || {};
       return {r, ok: r.isError !== true && typeof (r.structuredContent || {}).summary === 'string' && r.structuredContent.summary !== '' &&
         receipt.calls > 0 && JSON.stringify(receipt.servers) === '["github"]' && !((receipt.standIn || []).length > 0)};
@@ -111,10 +135,10 @@ async function smoke(opt) {
   delete bare.COUNTINGHOUSE_HOME;
   const usual = require(path.join(ROOT, 'lib', 'home.js')).layout(bare, require('node:os').homedir).home;
   const asTyped = fs.existsSync(usual) ? env : bare;
+  const type = (line) => { still(); return show(spawnSync(line, {shell: true, env: asTyped, encoding: 'utf8', timeout: 300000})); };
   function typed(line) {
-    still();
     const b = Date.now();
-    const r = show(spawnSync(line, {shell: true, env: asTyped, encoding: 'utf8', timeout: 300000}));
+    const r = type(line);
     check(`\`${line}\` ends with exit 0 (${((Date.now() - b) / 1000).toFixed(1)} s)`, r.status === 0, `exit ${r.status} ${r.error || ''}`);
     return lines(r.stdout);
   }
@@ -150,10 +174,12 @@ async function smoke(opt) {
   // a try of the open client refused after now is waited for, then the command is run and must name that client. Twice at
   // most: on Windows the command's read of the refusals can run past its time, and then says nothing of them
   let restartLine = null;
-  // a command's output must hold `words`; run once more without them, for the same reason
-  function says(run, what, words) {
+  // a command's output must hold `words`; run once more without them, for the same reason, when it ended with exit 0 (run:
+  // its lines, or null)
+  async function says(run, what, words) {
     let said = [];
-    for (let i = 0; i < 2 && !said.some((l) => l.includes(words)); i++) said = see(`${what}-words`, run());
+    for (let i = 0; i < 2 && said != null && !said.some((l) => l.includes(words)); i++) said = see(`${what}-words`, await run());
+    if (said == null) return;
     check(`${what} says "${words}"`, said.some((l) => l.includes(words)), said);
   }
   async function namesOldClient(line, what, find) {
@@ -202,7 +228,10 @@ async function smoke(opt) {
 
     const got = await overview(old);
     log('the open client, right after the upgrade:', got.by != null ? `answered by countinghouse ${got.by}` : got.said);
-    says(() => typed(restart), 'restart', 'the shared runtime restarted');
+    await says(async () => {
+      const r = await typedRestart({to: opt.to, run: () => type(restart), log});
+      return check(`\`${restart}\` ends with exit 0`, r.status === 0, `exit ${r.status} ${r.error || ''}`) ? lines(r.stdout) : null;
+    }, 'restart', 'the shared runtime restarted');
     if (newShim) {
       if (!check('the older shim is 1.0.0, whose words to an open client are known here', shimVersion(oldRelease) === '1.0.0', String(shimVersion(oldRelease)))) return;
       // (the open client's older shim is refused until that client restarts: it is told how to see why, and both
@@ -218,7 +247,7 @@ async function smoke(opt) {
       check('the open client goes on, on the new runtime', now != null, JSON.stringify(await overview(old)) + old.stderr());
     }
     const newer = await open('a client started after the upgrade', next.pins.countinghouse.version);
-    says(() => {
+    await says(() => {
       const st = show(spawnSync(process.execPath, [launcher, 'status'], {env, encoding: 'utf8', timeout: 120000}));
       check('status ends with exit 0', st.status === 0, `exit ${st.status}`);
       return lines(st.stdout);
@@ -259,7 +288,7 @@ async function smoke(opt) {
   return failed;
 }
 
-module.exports = {smoke};
+module.exports = {smoke, typedRestart};
 if (require.main === module) {
   const opt = {};
   for (let i = 2; i < process.argv.length; i += 2) opt[process.argv[i].replace(/^--/, '')] = process.argv[i + 1];
