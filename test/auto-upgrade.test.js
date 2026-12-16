@@ -142,6 +142,28 @@ test('the stamp keeps what the child wrote: lastCheck is merged in, never writte
   assert.deepStrictEqual(stamp, {firstSeen: {'0.3.0': 5}, refused: [{version: '0.2.9', root: 'r'}], declined: ['0.2.8'], announced: [{version: '0.3.1', key: '0123456789abcdef'}], lastSuccess: 7, lastCheck: now});
 });
 
+// (a process of its own, with its own clock, that saves what lib/auto-apply.js saves)
+const CHILD = `const s = require(process.argv[1]); const now = Date.now(); const {stamp} = s.readStamp(process.argv[2], {now});
+  stamp.firstSeen['0.3.0'] = now; stamp.lastSuccess = now; s.writeStamp(process.argv[2], stamp); console.log(now); process.exit(Number(process.argv[3]));`;
+test('what a child process saves at its own later time stands after the check, also after one that failed', async () => {
+  for (const code of [0, 1]) {
+    const {where} = await home();
+    setSetting(where, 'autoUpgrade', 'on', {by: 'cli', mayLoosen: true});
+    let at = null;
+    const exec = async () => {
+      const r = require('node:child_process').spawnSync(process.execPath, ['-e', CHILD, require.resolve('../lib/upgrade-stamp'), where.home, String(code)], {encoding: 'utf8', timeout: 60000});
+      at = Number(r.stdout);
+      return {status: r.status, stdout: '', stderr: r.stderr};
+    };
+    const now = Date.now();
+    const r = await autoCheck({where, io: Object.assign(fakeIo({env: shell, exec}), {pid: 1}), say: () => {}, host: 'box', now});
+    assert.ok(r.checked === true && (r.failed != null) === (code !== 0), JSON.stringify(r));
+    const {firstSeen, lastSuccess, lastCheck} = JSON.parse(fs.readFileSync(path.join(where.home, 'upgrade-check.json'), 'utf8'));
+    assert.ok(at >= now, `${at}, ${now}`);
+    assert.deepStrictEqual({firstSeen, lastSuccess, lastCheck}, {firstSeen: {'0.3.0': at}, lastSuccess: at, lastCheck: code === 0 ? now : now - 23 * 60 * 60 * 1000});
+  }
+});
+
 test('weekly waits a week; never never checks; a child that fails is said, and tried again an hour later; one start checks at a time', async () => {
   const {where} = await home();
   setSetting(where, 'autoUpgrade', 'on', {by: 'cli', mayLoosen: true});
