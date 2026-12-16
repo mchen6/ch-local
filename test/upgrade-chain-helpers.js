@@ -172,9 +172,16 @@ async function sharedSession(home, env, {shimFile = null} = {}) {
   client.stderr.setEncoding('utf8');
   client.stderr.on('data', (d) => { stderr = (stderr + d).slice(-100000); });
   const exited = new Promise((r) => client.once('exit', (code, signal) => r({code, signal})));
-  const end = async () => {
-    try { if (process.platform === 'win32') spawnSync('taskkill', ['/T', '/F', '/PID', String(client.pid)]); else process.kill(-client.pid, 'SIGTERM'); } catch (e) { /* gone */ }
-    await Promise.race([exited, new Promise((r) => setTimeout(r, 10000))]);
+  // (once: a client a test ended itself is ended again by stopSessions, minutes later, when its pid may be another's)
+  let ended = null;
+  const end = () => {
+    if (ended == null) {
+      ended = (async () => {
+        try { if (process.platform === 'win32') spawnSync('taskkill', ['/T', '/F', '/PID', String(client.pid)]); else process.kill(-client.pid, 'SIGTERM'); } catch (e) { /* gone */ }
+        await Promise.race([exited, new Promise((r) => setTimeout(r, 10000))]);
+      })();
+    }
+    return ended;
   };
   // (after what ran in them is gone; a folder still held is said, never thrown over the test's own result)
   const remove = () => { for (const d of [repo, path.dirname(harness.claude)]) sa.removeRunFolder(d, {say: (line) => process.stderr.write(`${line}\n`)}); };
@@ -345,4 +352,4 @@ function runtimeAt(runtimeTgz, version, work) {
   return out;
 }
 
-module.exports = {SELF, chainIo, publishRelease, installFromRegistry, upgradeFromHome, autoApplyFromHome, autoCheckFromHome, sharedSession, stopSessions, ownRunFolder, shim, SHIM_PACKAGE, releasedPackage, builtShim, publishShim, fromNpmOf, tmpWork, world, homeCode, identityFor, addCredential, runtimeAt};
+module.exports = {SELF, chainIo, publishRelease, installFromRegistry, upgradeFromHome, autoApplyFromHome, autoCheckFromHome, sharedSession, stopSessions, ownRunFolder, shim, SHIM_PACKAGE, SHIM_EXE, releasedPackage, builtShim, publishShim, fromNpmOf, tmpWork, world, homeCode, identityFor, addCredential, runtimeAt};
