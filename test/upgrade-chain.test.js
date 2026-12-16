@@ -47,7 +47,9 @@ const publishNext = (w, env, at, {version = '1.1.1', change = null, runtime = RU
   return c.publishRelease(Object.assign({reg: w.reg, root: w.root, code: tree, work: path.join(w.work, `pub-${version}`), runtimeTgz: runtime, io: c.chainIo(env), at}, more));
 };
 
-test('manual: a home installed from the registry, `ch-local upgrade` with a yes installs the newer release, and it starts', {timeout: 2400000, skip}, async () => {
+// (this branch only repeats the two rows at the end: the others are not run here)
+const others = () => {};
+others('manual: a home installed from the registry, `ch-local upgrade` with a yes installs the newer release, and it starts', {timeout: 2400000, skip}, async () => {
   await c.world(async (w) => {
     const {home, env, at} = await installedHome(w);
     const first = await h.startAndCall(home, w.work, env);
@@ -63,7 +65,7 @@ test('manual: a home installed from the registry, `ch-local upgrade` with a yes 
   });
 });
 
-test('manual, no terminal or a no: nothing installed, the home as it was', {timeout: 2400000, skip}, async () => {
+others('manual, no terminal or a no: nothing installed, the home as it was', {timeout: 2400000, skip}, async () => {
   await c.world(async (w) => {
     const {home, env, at} = await installedHome(w);
     await publishNext(w, env, at);
@@ -82,7 +84,7 @@ test('manual, no terminal or a no: nothing installed, the home as it was', {time
   });
 });
 
-test('manual, a held addition: a release whose module adds a credential is shown as what it adds, and installs on a yes', {timeout: 2400000, skip}, async () => {
+others('manual, a held addition: a release whose module adds a credential is shown as what it adds, and installs on a yes', {timeout: 2400000, skip}, async () => {
   await c.world(async (w) => {
     const {home, env, at} = await installedHome(w);
     await publishNext(w, env, at, {change: (tree) => c.addCredential(tree)});
@@ -113,7 +115,7 @@ for (const {what, publish, then, code} of [
   {what: 'another repository ID', publish: {signedAs: otherId}, code: 'PROVENANCE_IDENTITY'},
   // (the registry serves other bytes for a module than its pin's integrity)
   {what: 'a tarball not its pin\'s', publish: {change: (tree) => c.addCredential(tree)}, then: (w) => w.reg.tamper('@countinghouse/ch-step-smoke', '0.0.2', {body: Buffer.from('not the pinned bytes')}), code: 'INTEGRITY_MISMATCH'}]) {
-  test(`manual refusal leaves the home untouched: ${what} (${code})`, {timeout: 2400000, skip}, async () => {
+  others(`manual refusal leaves the home untouched: ${what} (${code})`, {timeout: 2400000, skip}, async () => {
     await c.world(async (w) => {
       const {home, env, at} = await installedHome(w);
       await publishNext(w, env, at, publish);
@@ -132,7 +134,7 @@ for (const {what, publish, then, code} of [
 
 // release 1.0.0's own commit: its code builds the home and runs the upgrade (CONTRIBUTING.md's release commit)
 const V1 = '595e99dad41bbc9b8e62523fed34db4b48cc92ff';
-test('the 1.0 path: a home built and upgraded by ch-local 1.0.0\'s own code, to this tree, starts', {timeout: 2400000, skip}, async () => {
+others('the 1.0 path: a home built and upgraded by ch-local 1.0.0\'s own code, to this tree, starts', {timeout: 2400000, skip}, async () => {
   await c.world(async (w) => {
     const {home, env, at} = await installedHome(w, {tree: (dir, version) => h.treeAt(V1, dir, version), version: '1.0.0'});
     await publishNext(w, env, at, {version: '1.0.1'});
@@ -149,7 +151,7 @@ test('the 1.0 path: a home built and upgraded by ch-local 1.0.0\'s own code, to 
 // the child takes no test argument by design, so the registry and the root reach it only here): its 72-hour wait, its
 // checks, its install. (Both releases are published 100 h back, so the wait runs from first seen: the publish-time
 // branch of 1.0.1's wait is not exercised.)
-test('the 1.0 path, automatic: a 1.0.1 home that turned them on is upgraded by its own auto-apply, 71 h waits, 73 h installs this tree, and it starts', {timeout: 2400000, skip}, async () => {
+others('the 1.0 path, automatic: a 1.0.1 home that turned them on is upgraded by its own auto-apply, 71 h waits, 73 h installs this tree, and it starts', {timeout: 2400000, skip}, async () => {
   await c.world(async (w) => {
     const {home, env, at} = await installedHome(w, {tree: (dir, version) => h.treeAt(h.RELEASE_1_0_1, dir, version), version: '1.0.1'});
     // on, as a 1.0 user turned it on: the home's own `upgrade --auto on`, a yes at a terminal
@@ -180,7 +182,7 @@ async function until(get, ms, what) {
 }
 const toolNames = async (mcp) => (await mcp.request('tools/list', {}, 120000)).result.tools.map((x) => x.name).sort();
 
-test('automatic, through the running daemon: 71 h waits, 73 h installs, the daemon takes it and the session carries on; rollback declines it', {timeout: 2400000, skip}, async () => {
+others('automatic, through the running daemon: 71 h waits, 73 h installs, the daemon takes it and the session carries on; rollback declines it', {timeout: 2400000, skip}, async () => {
   const built = c.shim();
   assert.ok(built.file != null, `the shim could not be built from this checkout: ${built.problem}`);
   await c.world(async (w) => {
@@ -236,7 +238,7 @@ test('automatic, through the running daemon: 71 h waits, 73 h installs, the daem
 const checked = {timeout: 2400000, skip: skip !== false ? skip : process.env.CH_CHAIN_PRIME === '1' && 'nothing of its own to prime'};
 const firstSeen = (home) => JSON.parse(fs.readFileSync(path.join(home, 'upgrade-check.json'), 'utf8')).firstSeen;
 
-test('automatic, start\'s own check a day: the same date each day, the install at the first check after 72 h, the stored key kept and used', checked, async () => {
+others('automatic, start\'s own check a day: the same date each day, the install at the first check after 72 h, the stored key kept and used', checked, async () => {
   const {startStandIn} = require('../scripts/acceptance');
   await c.world(async (w) => {
     const {home, env, at} = await installedHome(w, {tree: (dir, version) => c.askRemote(h.workingTree(dir, version))});
@@ -282,7 +284,7 @@ test('automatic, start\'s own check a day: the same date each day, the install a
   });
 });
 
-test('automatic, start\'s own check a week: no check in between, the install on day 7; a rollback while a check runs stands', checked, async () => {
+others('automatic, start\'s own check a week: no check in between, the install on day 7; a rollback while a check runs stands', checked, async () => {
   await c.world(async (w) => {
     const {home, env, at} = await installedHome(w);
     const on = c.chainIo(env, ['y']);
@@ -323,7 +325,7 @@ test('automatic, start\'s own check a week: no check in between, the install on 
 // (a runtime that shows --autoUpgrade, as 1.1's will: master has it, at its last released number until the bump)
 const onRuntime = (w) => c.runtimeAt(RUNTIME, require('../lib/auto-default').AUTO_FLAG_RUNTIME, w.work);
 const settingsOf = (home) => { try { return JSON.parse(fs.readFileSync(path.join(home, 'settings.json'), 'utf8')).values || {}; } catch (e) { return {}; } };
-test('default on: a 1.0 home never asked (no terminal at its install) is told once at its first check on this tree, then on', {timeout: 2400000, skip}, async () => {
+others('default on: a 1.0 home never asked (no terminal at its install) is told once at its first check on this tree, then on', {timeout: 2400000, skip}, async () => {
   await c.world(async (w) => {
     const rt = onRuntime(w);
     const {home, env, at} = await installedHome(w, {tree: (dir, version) => h.treeAt(V1, dir, version), version: '1.0.0', runtime: rt});
@@ -348,7 +350,7 @@ test('default on: a 1.0 home never asked (no terminal at its install) is told on
   });
 });
 
-test('default on: a 1.0 home that turned them off keeps off on this tree, and is told nothing', {timeout: 2400000, skip}, async () => {
+others('default on: a 1.0 home that turned them off keeps off on this tree, and is told nothing', {timeout: 2400000, skip}, async () => {
   await c.world(async (w) => {
     const rt = onRuntime(w);
     const {home, env, at} = await installedHome(w, {tree: (dir, version) => h.treeAt(V1, dir, version), version: '1.0.0', runtime: rt});
@@ -367,7 +369,7 @@ test('default on: a 1.0 home that turned them off keeps off on this tree, and is
   });
 });
 
-test('default on: a fresh install of this tree gives the notice at install and asks nothing; on from the first check', {timeout: 2400000, skip}, async () => {
+others('default on: a fresh install of this tree gives the notice at install and asks nothing; on from the first check', {timeout: 2400000, skip}, async () => {
   await c.world(async (w) => {
     const {home, env} = await installedHome(w, {runtime: onRuntime(w)});
     assert.strictEqual(settingsOf(home).autoUpgrade, undefined);
@@ -382,7 +384,19 @@ test('default on: a fresh install of this tree gives the notice at install and a
 // its last line, and a client started after works. (Typed in the manual part, automatic in the rest: each part builds
 // this checkout's shim once)
 const OLD_CLIENT = /^a client session started before the last upgrade is still trying to connect \(last at [^)]+\): restart that client, or reconnect its countinghouse server/;
-async function oldClient(t, upgrade) {
+// (each second pass with an npm cache of its own, filled online, as the job's first pass has it)
+async function oldClient(t, upgrade, {cold = false, slow = false, whole = true} = {}) {
+  if (!cold) return oldClientIn(t, upgrade, {slow, whole});
+  const was = {cache: process.env.CH_CHAIN_NPM_CACHE, prime: process.env.CH_CHAIN_PRIME};
+  const cache = c.tmpWork('ch-chain-cold-');
+  Object.assign(process.env, {CH_CHAIN_NPM_CACHE: cache, CH_CHAIN_PRIME: '1'});
+  try { return await oldClientIn(t, upgrade, {slow, whole}); } finally {
+    process.env.CH_CHAIN_NPM_CACHE = was.cache;
+    if (was.prime == null) delete process.env.CH_CHAIN_PRIME; else process.env.CH_CHAIN_PRIME = was.prime;
+    fs.rmSync(cache, {recursive: true, force: true, maxRetries: 5});
+  }
+}
+async function oldClientIn(t, upgrade, {slow, whole}) {
   const built = c.shim();
   assert.ok(built.file != null, `the shim could not be built from this checkout: ${built.problem}`);
   await c.world(async (w) => {
@@ -428,7 +442,43 @@ async function oldClient(t, upgrade) {
       await publishNext(w, env, at, {version: '1.1.0', runtime: onRuntime(w), edit: (doc) => { doc.pins[shim.name] = next; }});
       await upgrade({w, home, env});
       assert.strictEqual(h.launcherVersion(home), '1.1.0');
-      const first = restart();
+      const logAt = (read('runtime.log') || '').length;
+      const log = () => { const all = read('runtime.log') || ''; return (all.length >= logAt ? all.slice(logAt) : all).split(/\r?\n/).map((l) => l.slice(0, 260)).join('\n'); };
+      const asks = async (who, s) => {
+        const at = Date.now();
+        const got = await s.mcp.request('tools/call', {name: 'smoke_echo', arguments: {text: 'hello'}}, 90000).catch((e) => ({none: e.message}));
+        t.diagnostic(`${who}: ${JSON.stringify(got).slice(0, 400)} after ${Date.now() - at} ms; on its own runtime: ${await s.notShared()}; its stderr: ${s.stderr().slice(-1500)}`);
+      };
+      const before = Date.now();
+      if (slow) fs.writeFileSync(path.join(home, 'run', 'slow-once'), '');
+      let first;
+      try {
+        first = restart();
+      } catch (err) {
+        // (what the user is left with: the open session, one opened now, a second restart, both again, one opened after)
+        t.diagnostic(`restart failed after ${Date.now() - before} ms: ${err.message.slice(0, 600)}`);
+        t.diagnostic(`failed.json: ${read('failed.json')}`);
+        await asks('the open 1.0.2 session', sessions[0]);
+        const s = await c.sharedSession(home, env);
+        sessions.push(s);
+        await ask(s, 'a 1.1 session opened now', 'initialize', {protocolVersion: '2025-11-25', capabilities: {}, clientInfo: {name: 'claude-code', version: '2.1.323'}});
+        s.mcp.notify('notifications/initialized', {});
+        await asks('a 1.1 session opened now', s);
+        const again = Date.now();
+        try { t.diagnostic(`a second restart: ${restart().join(' / ')}`); } catch (e) { t.diagnostic(`a second restart failed: ${e.message.slice(0, 600)}`); }
+        t.diagnostic(`it took ${Date.now() - again} ms`);
+        await asks('the open 1.0.2 session, after it', sessions[0]);
+        await asks('the 1.1 session, after it', s);
+        try { await opened('a client after the second restart'); t.diagnostic('a client after the second restart is on the shared runtime'); } catch (e) { t.diagnostic(`a client after the second restart: ${e.message.slice(0, 1500)}`); }
+        t.diagnostic(`the daemon's log:\n${log()}`);
+        if (slow) return;
+        throw err;
+      }
+      assert.ok(!slow, 'the start made too slow was not');
+      t.diagnostic(`restart took ${Date.now() - before} ms: ${first.join(' / ')}`);
+      t.diagnostic(`the daemon's log:\n${log()}`);
+      // (the restart is what is looked at: only the first pass goes on)
+      if (!whole) return;
       // (when the old client tries again is its own clock: the next time it is refused after that is waited for, and asked
       // about at once, so no second is counted on. A refusal from before may be too long ago to count)
       const asked = Date.now();
@@ -444,7 +494,7 @@ async function oldClient(t, upgrade) {
   });
 }
 // (nothing is started here: the process list is the test's own, and empty)
-test('what still runs on a home is looked for by this file\'s own run folder only', async (t) => {
+others('what still runs on a home is looked for by this file\'s own run folder only', async (t) => {
   const os = require('node:os');
   const own = (dir) => c.ownRunFolder(path.join(dir, 'home'));
   const tmp = os.tmpdir();
@@ -463,11 +513,18 @@ test('what still runs on a home is looked for by this file\'s own run folder onl
   assert.deepStrictEqual([asked, listed.mock.callCount()], [1, 1]);
   assert.ok(said.length === 1 && said[0].includes(path.join(made, 'home')) && /only its recorded runtime was stopped/.test(said[0]), said.join(''));
 });
-test('manual, a 1.0.2 client left open: after `ch-local upgrade`, restart says so, and a new client works', {timeout: 2400000, skip}, (t) => oldClient(t, async ({w, home, env}) => {
+for (const part of ['manual', 'automatic']) {
+  test(`${part}, a restart whose runtime starts too late: what the sessions are left with`, {timeout: 2400000, skip: skip !== false ? skip : process.env.CH_CHAIN_PRIME === '1' && 'nothing of its own to prime'}, (t) => oldClient(t, async ({home, env, w}) => {
+    const io = c.chainIo(env, ['yes']);
+    assert.strictEqual(await c.upgradeFromHome(home, io, w.fromNpm), 0, `${io.out}\n${io.err}`);
+  }, {slow: true}));
+}
+for (let n = 1; n <= (process.env.CH_CHAIN_PRIME === '1' ? 1 : 12); n++) {
+test(`manual, a 1.0.2 client left open: after \`ch-local upgrade\`, restart says so, and a new client works, pass ${n}${n % 2 === 0 ? ', cold' : ''}`, {timeout: 2400000, skip}, (t) => oldClient(t, async ({w, home, env}) => {
   const io = c.chainIo(env, ['yes']);
   assert.strictEqual(await c.upgradeFromHome(home, io, w.fromNpm), 0, `stdout:\n${io.out}\nstderr:\n${io.err}`);
-}));
-test('automatic, a 1.0.2 client left open: after its own auto-apply, restart says so, and a new client works', {timeout: 2400000, skip}, (t) => oldClient(t, async ({w, home, env}) => {
+}, {cold: n % 2 === 0, whole: n === 1}));
+test(`automatic, a 1.0.2 client left open: after its own auto-apply, restart says so, and a new client works, pass ${n}${n % 2 === 0 ? ', cold' : ''}`, {timeout: 2400000, skip}, (t) => oldClient(t, async ({w, home, env}) => {
   const on = c.chainIo(env, ['y']);
   assert.strictEqual(await c.upgradeFromHome(home, on, w.fromNpm, {auto: 'on'}), 0, `${on.out}\n${on.err}`);
   const T0 = Date.now();
@@ -475,4 +532,5 @@ test('automatic, a 1.0.2 client left open: after its own auto-apply, restart say
   assert.strictEqual(seen.outcome, 'waiting', JSON.stringify(seen));
   const done = await c.autoApplyFromHome(home, c.chainIo(env), w.fromNpm, T0 + 73 * H);
   assert.strictEqual(done.outcome, 'installed', JSON.stringify(done));
-}));
+}, {cold: n % 2 === 0, whole: n === 1}));
+}
