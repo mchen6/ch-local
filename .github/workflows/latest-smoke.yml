@@ -14,6 +14,12 @@ name: latest-smoke
 # cursor|vscode|codex` through npx, and Claude Code's entry from the line
 # `snippet claude-code` prints, run in cmd.exe; each entry must run the
 # home's own launcher.
+#
+# With `from` (an older version, as 1.0.3), the job installs that version
+# instead, gives it the credential, and upgrades the home with the older
+# release's own `ch-local upgrade`, which follows npm's `latest`, while a
+# client is open (scripts/upgrade-smoke.js; with no terminal here, the script
+# answers the upgrade's question). Every later step runs on the upgraded home.
 
 on:
   workflow_dispatch:
@@ -22,6 +28,10 @@ on:
         description: 'the ch-local version to install: latest, next, or x.y.z'
         required: true
         default: latest
+      from:
+        description: 'an older version x.y.z to install first and upgrade from; empty: a fresh install'
+        required: false
+        default: ''
 
 concurrency:
   group: latest-smoke
@@ -41,6 +51,7 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     env:
       VERSION: ${{ inputs.version }}
+      FROM: ${{ inputs.from }}
     steps:
       # (the runner context is not available in a job's env: the home is set here, for every later step)
       - name: The home
@@ -56,6 +67,12 @@ jobs:
           want=$(npm view "@countinghouse/ch-local@$VERSION" version)
           [ -n "$want" ] || { echo "npm has no @countinghouse/ch-local@$VERSION"; exit 1; }
           echo "WANT=$want" >> "$GITHUB_ENV"
+          [[ "$FROM" =~ ^([0-9]+\.[0-9]+\.[0-9]+)?$ ]] || { echo "from must be x.y.z or empty: $FROM"; exit 2; }
+          if [ -n "$FROM" ]; then
+            latest=$(npm view @countinghouse/ch-local dist-tags.latest)
+            [ "$latest" = "$want" ] && [ "$FROM" != "$want" ] || { echo "an upgrade from $FROM goes to npm's latest, $latest, not $want"; exit 1; }
+          fi
+          echo "FIRST=${FROM:-$VERSION}" >> "$GITHUB_ENV"
           echo "@countinghouse/ch-local@$VERSION is $want"
       # a failed run to triage: the latest of this repository's (public), read
       # with the job's own token; none in the retention window fails the job
@@ -72,17 +89,31 @@ jobs:
         shell: bash
         run: |
           [ ! -e "$COUNTINGHOUSE_HOME" ] || { echo "the home is not empty: $COUNTINGHOUSE_HOME"; exit 1; }
-          npx -y "@countinghouse/ch-local@$VERSION" install --pack ci-failure-triage < /dev/null
+          npx -y "@countinghouse/ch-local@$FIRST" install --pack ci-failure-triage < /dev/null
           got=$(node -p "require(process.env.COUNTINGHOUSE_HOME + '/app/node_modules/@countinghouse/ch-local/package.json').version")
-          [ "$got" = "$WANT" ] || { echo "installed $got, not $WANT"; exit 1; }
+          [ "$got" = "${FROM:-$WANT}" ] || { echo "installed $got, not ${FROM:-$WANT}"; exit 1; }
           echo "installed ch-local $got"
       - name: The GitHub credential, on standard input
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          printf '%s\n' "$GH_TOKEN" | npx -y "@countinghouse/ch-local@$VERSION" credentials add ch-access-github --to https://api.githubcopilot.com
-          npx -y "@countinghouse/ch-local@$VERSION" credentials list
+          printf '%s\n' "$GH_TOKEN" | npx -y "@countinghouse/ch-local@$FIRST" credentials add ch-access-github --to https://api.githubcopilot.com
+          npx -y "@countinghouse/ch-local@$FIRST" credentials list
+      # (in a folder of its own: npx run inside a checkout of ch-local would
+      # take that package for npm's)
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: inputs.from != ''
+        with:
+          path: ch-local-src
+          persist-credentials: false
+      - name: The upgrade, with a client open
+        if: inputs.from != ''
+        shell: bash
+        timeout-minutes: 15
+        run: |
+          (cd ch-local-src && npm ci --ignore-scripts --no-audit --no-fund)
+          node ch-local-src/scripts/upgrade-smoke.js --home "$COUNTINGHOUSE_HOME" --to "$WANT" --repo "$GITHUB_REPOSITORY" --run "$RUN_ID"
       - name: One ci_failure_triage call
         shell: bash
         timeout-minutes: 15
