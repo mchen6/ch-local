@@ -41,7 +41,7 @@ const TMP_DIRS = path.join(root, 'test', 'tmp-dirs.js');
 const {PREFIX, MANIFEST_PREFIX, sweepStale} = require('../test/tmp-dirs');
 const FILE_TIMEOUT_MS = Number(process.env.CH_TEST_FILE_TIMEOUT_MS) > 0 ? Number(process.env.CH_TEST_FILE_TIMEOUT_MS) : 15 * 60 * 1000;
 // the files that run a whole release or a client end to end
-const LONG_FILES = new Set(['acceptance.test.js', 'dogfood.test.js']);
+const LONG_FILES = new Set(['acceptance.test.js', 'dogfood.test.js', 'pack2-first-setup.test.js']);
 const LONG_TIMEOUT_MS = Math.max(FILE_TIMEOUT_MS, 60 * 60 * 1000);
 const GRACE_MS = Number(process.env.CH_TEST_GRACE_MS) > 0 ? Number(process.env.CH_TEST_GRACE_MS) : 10 * 1000;
 const DEFAULT_CONCURRENCY = Number(process.env.CH_TEST_CONCURRENCY) > 0 ? Number(process.env.CH_TEST_CONCURRENCY)
