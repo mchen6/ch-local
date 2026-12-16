@@ -322,9 +322,17 @@ async function oldClient(t, upgrade) {
       const seen = await s.notShared();
       assert.ok(seen == null, `${who} is on the shared runtime; ${seen}\n${s.stderr()}`);
     };
+    const run = path.join(home, 'run', 'daemon');
+    const read = (name) => { try { return fs.readFileSync(path.join(run, name), 'utf8'); } catch (e) { return null; } };
     // (NODE_DEBUG: each look at daemon.json that couldn't read it, and why, in this run's log)
     const restart = () => {
-      const r = h.ran(process.execPath, [path.join(home, 'bin', 'ch-local.js'), 'restart'], {env: {...env, NODE_DEBUG: 'ch-local'}, timeout: 300000});
+      let r;
+      try {
+        r = h.ran(process.execPath, [path.join(home, 'bin', 'ch-local.js'), 'restart'], {env: {...env, NODE_DEBUG: 'ch-local'}, timeout: 300000});
+      } catch (e) {
+        // (restart says only that the runtime gave up: why is in these two, which go with the home)
+        throw new Error(`${e.message}\nfailed.json: ${read('failed.json')}\nthe daemon's log:\n${String(read('runtime.log')).slice(-12000)}`);
+      }
       for (const line of r.stderr.split(/\r?\n/)) if (/daemon\.json, look/.test(line)) t.diagnostic(`restart: ${line}`);
       return r.stdout.trim().split(/\r?\n/);
     };
@@ -337,8 +345,6 @@ async function oldClient(t, upgrade) {
       // (when the old client tries again is its own clock: the next time it is refused after that is waited for, and asked
       // about at once, so no second is counted on. A refusal from before may be too long ago to count)
       const asked = Date.now();
-      const run = path.join(home, 'run', 'daemon');
-      const read = (name) => { try { return fs.readFileSync(path.join(run, name), 'utf8'); } catch (e) { return null; } };
       const refusedAt = () => { try { return Date.parse(JSON.parse(read('protocol-refusals.json')).last); } catch (e) { return NaN; } };
       await until(() => refusedAt() > asked, 180000, 'the 1.0.2 client refused again')
         .catch((e) => { throw new Error(`${e.message}\nrestart said:\n${first.join('\n')}\nthe refusals: ${read('protocol-refusals.json')}\nthe daemon's log:\n${String(read('runtime.log')).slice(-4000)}`); });
