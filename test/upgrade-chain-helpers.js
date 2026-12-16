@@ -168,7 +168,10 @@ async function checkFromHome(home, env, {reg, root}, ahead, during = null) {
   const dir = fs.mkdtempSync(path.join(path.dirname(home), 'check-'));
   const file = path.join(dir, 'given.json');
   const held = during == null ? {} : {reached: path.join(dir, 'reached'), go: path.join(dir, 'go')};
-  fs.writeFileSync(file, JSON.stringify({lib: path.join(homeCode(home), 'lib'), ahead, registry: reg.url, trustedRoot: root.trustedRoot, npmKeys: root.npmKeys, ...held}));
+  // (by the kernel's real path, as the installed launcher names its code: on Windows a temporary folder may be given by a
+  // short name, and another name is another module to Node)
+  const lib = path.join(fs.realpathSync.native(homeCode(home)), 'lib');
+  fs.writeFileSync(file, JSON.stringify({lib, ahead, registry: reg.url, trustedRoot: root.trustedRoot, npmKeys: root.npmKeys, ...held}));
   const said = [];
   const children = [];
   // (never spawnSync: the fake registry answers from this process)
