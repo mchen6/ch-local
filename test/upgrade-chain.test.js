@@ -230,6 +230,93 @@ test('automatic, through the running daemon: 71 h waits, 73 h installs, the daem
   });
 });
 
+// start's own check and the child it runs, in turn, as they run on a user's machine: the child is a process of the home's
+// own ch-local, by the command the check gives, and both write the record of when a version was first seen. (The rows above
+// call the child's work alone.) They install nothing the rows above don't, so a priming run has nothing to fetch for them.
+const checked = {timeout: 2400000, skip: skip !== false ? skip : process.env.CH_CHAIN_PRIME === '1' && 'nothing of its own to prime'};
+const firstSeen = (home) => JSON.parse(fs.readFileSync(path.join(home, 'upgrade-check.json'), 'utf8')).firstSeen;
+
+test('automatic, start\'s own check a day: the same date each day, the install at the first check after 72 h, the stored key kept and used', checked, async () => {
+  const {startStandIn} = require('../scripts/acceptance');
+  await c.world(async (w) => {
+    const {home, env, at} = await installedHome(w, {tree: (dir, version) => c.askRemote(h.workingTree(dir, version))});
+    const on = c.chainIo(env, ['y']);
+    assert.strictEqual(await c.upgradeFromHome(home, on, w.fromNpm, {auto: 'on'}), 0, `${on.out}\n${on.err}`);
+    // (made here; an acceptance run's kind, the only one a mapped origin is given)
+    const key = `chacc_${require('node:crypto').randomBytes(24).toString('hex')}`;
+    const added = c.command(home, env, ['credentials', 'add', c.KEYED.module, '--to', c.KEYED.origin], `${key}\n`);
+    assert.strictEqual(added.status, 0, added.out.split(key).join('<key>'));
+    const store = path.join(home, 'credentials', 'credentials.json');
+    const stored = fs.readFileSync(store, 'utf8');
+    assert.ok(stored.includes(key), 'the key is stored');
+    // a start on the home, and a call that the remote answers only with the key
+    const used = async () => {
+      const remote = await startStandIn({token: key, tools: [{name: 'search', inputSchema: {type: 'object'}}], answer: (_name, args) => ({content: [{type: 'text', text: `found ${args.text}`}]})});
+      try {
+        const s = await h.startAndCall(home, w.work, {...env, CH_LOCAL_DEV: '1', CH_LOCAL_REMOTE_MAP: `${c.KEYED.origin}=http://127.0.0.1:${remote.port}`, COUNTINGHOUSE_ACCEPTANCE: '1'});
+        return [s.output.shout, remote.state.by, remote.state.refused];
+      } finally {
+        await remote.close();
+      }
+    };
+    assert.deepStrictEqual(await used(), ['found hello', ['pack'], 0], 'used on release N');
+    await publishNext(w, env, at, {change: c.askRemote});
+    // (from a day on: that start's own check was today's)
+    const check = (hours) => c.checkFromHome(home, env, w, hours * H);
+    const first = await check(25);
+    const why = JSON.stringify(first);
+    assert.deepStrictEqual([first.r.checked, first.r.failed, first.children.map((x) => [x.args.slice(-2), x.status])], [true, undefined, [[['upgrade', '--apply-auto'], 0]]], why);
+    assert.match(first.said.join('\n'), /^ch-local 1\.1\.1 is available; it installs automatically after [^\n]*$/, why);
+    const seen = firstSeen(home);
+    assert.deepStrictEqual(Object.keys(seen), ['1.1.1'], why);
+    for (const day of [2, 3]) {
+      const next = await check(25 + 24 * (day - 1));
+      assert.deepStrictEqual([next.said, firstSeen(home), next.children.length], [first.said, seen, 1], `day ${day}: ${JSON.stringify(next)}`);
+      assert.strictEqual(h.launcherVersion(home), '1.1.0', `day ${day}`);
+    }
+    const done = await check(25 + 72.1);
+    assert.match(done.said[0] || '', /^upgraded ch-local 1\.1\.0 -> 1\.1\.1; .*rollback undoes it/, JSON.stringify(done));
+    assert.strictEqual(h.launcherVersion(home), '1.1.1');
+    assert.ok(fs.readFileSync(store, 'utf8') === stored, 'the stored key\'s file is as it was');
+    assert.deepStrictEqual(await used(), ['found hello', ['pack'], 0], 'used on release N+1');
+  });
+});
+
+test('automatic, start\'s own check a week: no check in between, the install on day 7; a rollback while a check runs stands', checked, async () => {
+  await c.world(async (w) => {
+    const {home, env, at} = await installedHome(w);
+    const on = c.chainIo(env, ['y']);
+    assert.strictEqual(await c.upgradeFromHome(home, on, w.fromNpm, {auto: 'on'}), 0, `${on.out}\n${on.err}`);
+    const weekly = c.command(home, env, ['settings', 'set', 'upgradeCheck', 'weekly']);
+    assert.strictEqual(weekly.status, 0, weekly.out);
+    await publishNext(w, env, at);
+    const check = (days, during) => c.checkFromHome(home, env, w, days * 24 * H, during);
+    const first = await check(0);
+    assert.match(first.said.join('\n'), /^ch-local 1\.1\.1 is available; it installs automatically after [^\n]*$/, JSON.stringify(first));
+    const seen = firstSeen(home);
+    for (const day of [1, 4, 6.9]) {
+      const {r, children} = await check(day);
+      assert.deepStrictEqual([r.why, children.length, firstSeen(home)], ['not due', 0, seen], `day ${day}`);
+    }
+    const done = await check(7.1);
+    assert.match(done.said[0] || '', /^upgraded ch-local 1\.1\.0 -> 1\.1\.1; /, JSON.stringify(done));
+    assert.strictEqual(h.launcherVersion(home), '1.1.1');
+    // a week on, a check has read its record and waits for the registry while the user rolls back
+    const held = await check(14.2, () => {
+      const back = c.command(home, env, ['rollback']);
+      assert.strictEqual(back.status, 0, back.out);
+      assert.strictEqual(h.launcherVersion(home), '1.1.0', back.out);
+    });
+    // (nothing said: a registry not reached would be)
+    assert.deepStrictEqual([held.r.failed, held.children.map((x) => x.status), held.said], [undefined, [0], []], JSON.stringify(held));
+    const declined = () => JSON.parse(fs.readFileSync(path.join(home, 'upgrade-check.json'), 'utf8')).declined;
+    assert.deepStrictEqual([h.launcherVersion(home), declined()], ['1.1.0', ['1.1.1']], JSON.stringify(held));
+    const later = await check(21.3);
+    assert.deepStrictEqual([later.r.checked, later.r.failed, later.children.map((x) => x.status), later.said], [true, undefined, [0], []], JSON.stringify(later));
+    assert.deepStrictEqual([h.launcherVersion(home), declined()], ['1.1.0', ['1.1.1']], `not installed again: ${JSON.stringify(later)}`);
+  });
+});
+
 // on by default (docs/development/auto-upgrade.md, "On by default"; the maintainer's (c), 11-29: a home never asked gets
 // one notice at its first check on this tree, then they are on; a home that chose off keeps off): what a 1.0 home does
 // once this tree is installed over it

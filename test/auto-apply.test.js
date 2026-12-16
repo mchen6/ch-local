@@ -90,6 +90,141 @@ test('the wait: from the later of the publish log time and first seen; 71 h is t
   }
 });
 
+// start's check and the child it runs, in turn, as they run on a home: the child starts after its parent, takes time, and the
+// parent writes last (lib/auto-upgrade.js). `clock` goes on by itself and can be put forward, so no two of their times are
+// the same. The child is autoApply itself, in this process (its registry reaches it here only).
+const PAUSE = 25;
+const checks = (h, w) => {
+  let ahead = 0;
+  const clock = () => Date.now() + ahead;
+  const pause = () => new Promise((r) => setTimeout(r, PAUSE));
+  const check = async ({fail = false, registry = w} = {}) => {
+    const outcomes = [];
+    const exec = async () => {
+      await pause();
+      const r = await run(h, registry.world, Object.assign({now: clock()}, registry.down === true ? {onFetch: () => { throw Object.assign(new TypeError('fetch failed'), {code: 'ECONNREFUSED'}); }} : {}));
+      outcomes.push(r.outcome);
+      await pause();
+      return fail ? {status: 1, stdout: '', stderr: 'stopped'} : {status: 0, stdout: r.line != null ? `${r.line}\n` : '', stderr: ''};
+    };
+    const said = [];
+    const io = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: h}, exec}), {pid: 1});
+    const r = await require('../lib/auto-upgrade').autoCheck({where: layout({COUNTINGHOUSE_HOME: h}), io, say: (x) => said.push(x), host: 'box', now: clock()});
+    return {r, said, outcome: outcomes[0]};
+  };
+  return {clock, check, later: (ms) => { ahead += ms; }};
+};
+
+test('the whole wait, a check a day, each child later than its parent: the same date every day, and the install at the first check after 72 hours', async () => {
+  const w = await world({at: new Date(Date.now() - 100 * H)});
+  try {
+    const h = home();
+    const {clock, check, later} = checks(h, {world: w});
+    const from = clock();
+    // (the version seen before, with its date: a newer one found after that takes nothing from it)
+    const before = from - 100 * H;
+    writeStampFile(h, {firstSeen: {[SELF]: before}});
+    const first = await check();
+    assert.strictEqual(first.outcome, 'waiting');
+    const seen = stamp(h).firstSeen[TO];
+    assert.ok(seen >= from + PAUSE - 5 && seen <= clock(), `first seen by the child, kept by its parent: ${seen}`);
+    for (const day of [2, 3]) {
+      later(24 * H);
+      const next = await check();
+      assert.strictEqual(next.outcome, 'waiting', `day ${day}`);
+      assert.deepStrictEqual(next.said, first.said, `day ${day}: the same date`);
+      assert.strictEqual(stamp(h).firstSeen[TO], seen, `day ${day}`);
+    }
+    later(24 * H + 1000);
+    assert.deepStrictEqual(stamp(h).firstSeen, {[SELF]: before, [TO]: seen});
+    const done = await check();
+    assert.strictEqual(done.outcome, 'installed', done.said.join('\n'));
+    assert.match(done.said[0], new RegExp(`^upgraded ch-local ${dots(SELF)} -> ${dots(TO)}; `));
+  } finally {
+    await w.close();
+  }
+});
+
+test('a check that fails after its child saved: when the version was first seen stands, and the wait goes on from there', async () => {
+  const w = await world({at: new Date(Date.now() - 100 * H)});
+  try {
+    const h = home();
+    const {check, later} = checks(h, {world: w});
+    const failed = await check({fail: true});
+    assert.strictEqual(failed.r.failed, 'exit 1: stopped');
+    const {firstSeen, lastSuccess} = stamp(h);
+    assert.ok(Number.isFinite(firstSeen[TO]) && Number.isFinite(lastSuccess), JSON.stringify(stamp(h)));
+    later(73 * H);
+    assert.strictEqual((await check()).outcome, 'installed');
+  } finally {
+    await w.close();
+  }
+});
+
+test('seven days without the registry, a check a day: the last check that reached it is kept, so the eighth day says it', async () => {
+  const w = await world({version: SELF});
+  try {
+    const h = home();
+    const {check, later} = checks(h, {world: w});
+    assert.strictEqual((await check()).outcome, 'none');
+    const {lastSuccess} = stamp(h);
+    assert.ok(Number.isFinite(lastSuccess), JSON.stringify(stamp(h)));
+    for (let day = 1; day <= 8; day++) {
+      later(24 * H);
+      const {outcome, said} = await check({registry: {world: w, down: true}});
+      assert.strictEqual(outcome, 'unreachable', `day ${day}`);
+      assert.strictEqual(/no upgrade check has succeeded for 7 days/.test(said[0]), day >= 7, `day ${day}: ${said[0]}`);
+      assert.strictEqual(stamp(h).lastSuccess, lastSuccess, `day ${day}`);
+    }
+  } finally {
+    await w.close();
+  }
+});
+
+test('a rollback while a check waits for the registry: the version it left stays declined, in this check and the next ones', async () => {
+  const w = await world({at: new Date(Date.now() - 200 * H)});
+  try {
+    const {updateStamp} = require('../lib/upgrade-stamp');
+    const now = Date.now();
+    // (what lib/rollback.js saves at its end; the version's wait was over long ago)
+    const rollBack = (h) => updateStamp(h, (s) => { if (!s.declined.includes(TO)) s.declined.push(TO); });
+    const h = home();
+    writeStampFile(h, {firstSeen: {[TO]: now - 100 * H}, lastCheck: now - 25 * H});
+    const during = await run(h, w, {now, onFetch: () => rollBack(h)});
+    assert.strictEqual(during.outcome, 'declined', during.line);
+    assert.deepStrictEqual([stamp(h).declined, stamp(h).lastCheck], [[TO], now - 25 * H]);
+    assert.strictEqual((await run(h, w, {now: now + 24 * H})).outcome, 'declined');
+    // (the registry down meanwhile: the record is saved on that path too)
+    const down = home();
+    writeStampFile(down, {firstSeen: {[TO]: now - 100 * H}});
+    const unreachable = await run(down, w, {now, onFetch: () => { rollBack(down); throw Object.assign(new TypeError('fetch failed'), {code: 'ECONNREFUSED'}); }});
+    assert.strictEqual(unreachable.outcome, 'unreachable');
+    assert.deepStrictEqual(stamp(down).declined, [TO]);
+  } finally {
+    await w.close();
+  }
+});
+
+test('a record that can\'t be read when a check saves: what the check read before stands, and a declined version is not installed', async () => {
+  const w = await world({at: new Date(Date.now() - 200 * H)});
+  try {
+    const h = home();
+    const now = Date.now();
+    const before = {firstSeen: {[TO]: now - 100 * H}, refused: [], declined: [TO], announced: [], lastCheck: now - 25 * H, defaultOnTold: now - 200 * H};
+    writeStampFile(h, before);
+    const r = await run(h, w, {now, onFetch: () => fs.writeFileSync(path.join(h, 'upgrade-check.json'), '{"firstSeen":')});
+    assert.strictEqual(r.outcome, 'declined', r.line);
+    assert.deepStrictEqual(stamp(h), {...before, lastSuccess: now});
+    // (and one gone meanwhile)
+    writeStampFile(h, before);
+    const gone = await run(h, w, {now, onFetch: () => fs.rmSync(path.join(h, 'upgrade-check.json'), {force: true})});
+    assert.strictEqual(gone.outcome, 'declined', gone.line);
+    assert.deepStrictEqual(stamp(h).declined, [TO]);
+  } finally {
+    await w.close();
+  }
+});
+
 test('a version published 1 h ago waits 72 h from its publish time even if seen long before', async() => {
   const now = Date.now();
   const w = await world({at: new Date(now - 1 * H)});

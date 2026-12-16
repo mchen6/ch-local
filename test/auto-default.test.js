@@ -13,6 +13,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {autoCheck} = require('../lib/auto-upgrade');
 const {autoApply} = require('../lib/auto-apply');
+const {markTold} = require('../lib/auto-default');
 const {setSetting, readSettings, listSettings} = require('../lib/settings');
 const {install} = require('../lib/install');
 const {layout} = require('../lib/home');
@@ -211,6 +212,14 @@ test('two starts at once tell once: a check holding the lock leaves the tell to 
   const told = await check(where, now + 1000);
   assert.strictEqual(told.r.why, 'told');
   assert.ok(!fs.existsSync(path.join(h, 'upgrade-check.lock')), 'the lock is released');
+});
+
+test('a start that noted its time before another one told: the first tell stands, and it isn\'t said again', () => {
+  const h = tmp('ch-told-');
+  const before = Date.now() - 50;
+  assert.strictEqual(markTold(h, {now: before + 20}), true);
+  assert.strictEqual(markTold(h, {now: before}), false);
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(h, 'upgrade-check.json'), 'utf8')).defaultOnTold, before + 20);
 });
 
 test('under a development override a home never set is told nothing, at install or at start, and nothing runs', async () => {
