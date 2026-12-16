@@ -323,7 +323,7 @@ async function wrongKey(w, open, s, n, {restart}) {
   } finally { await se.end(); }
 }
 
-const RUN = process.env.CH_PACK2_SETUP === '1';
+const RUN = process.env.CH_PACK2_SETUP === '1' || process.env.CI === 'true';
 test('pack 2\'s first setup, as a user makes it', {skip: RUN ? false : 'it builds and installs the whole release from GitHub: CH_PACK2_SETUP=1 runs it', timeout: 40 * 60000}, async (t) => {
   const w = await setUp();
   try {
@@ -340,6 +340,22 @@ test('pack 2\'s first setup, as a user makes it', {skip: RUN ? false : 'it build
     await t.test('the shared runtime: the first call makes one issue, and the answer names it', () => firstCall(w, sharedSession, 4));
     await t.test('the shared runtime: a wrong Linear key is said and nothing is written; the right one works with the client left open', () => wrongKey(w, sharedSession, 'linear', 5, {restart: false}));
     await t.test('the shared runtime: a wrong Sentry key is refused and nothing is written; the right one works with the client left open', () => wrongKey(w, sharedSession, 'sentry', 6, {restart: false}));
+    await t.test('draft only: a session the shim hands over to a runtime of its own', async () => {
+      const line = (out) => out.split('\n').filter((l) => /client/.test(l));
+      const shown = line(w.addKey('linear', w.right.linear));
+      await chain.stopSessions(w.home, []);
+      const runDir = path.join(w.home, 'run', 'daemon');
+      require('../lib/private-write').writePrivate(runDir, 'failed.json', JSON.stringify({v: 1, at: Date.now(), exit: 1, signal: null, reason: 'restarts-exhausted'}));
+      const s = await chain.sharedSession(w.home, w.env());
+      w.sessions.push(s);
+      await opened(s.mcp, 'claude-code');
+      const why = await s.notShared();
+      say(`handed over: ${why}`);
+      assert.match(String(why), /--own-runtime/);
+      const said = w.addKey('linear', w.right.linear);
+      say(`credentials add says: ${said}`);
+      assert.deepStrictEqual(line(said), shown);
+    });
     for (const [s, x] of Object.entries(w.standIns)) assert.deepStrictEqual(x.state.unexpected, [], `${s}'s stand-in answered every call`);
   } finally {
     if (w.sessions.length > 0) await chain.stopSessions(w.home, w.sessions);

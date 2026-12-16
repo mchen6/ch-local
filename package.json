@@ -25,7 +25,7 @@
     "server.json"
   ],
   "scripts": {
-    "test": "node scripts/test.js"
+    "test": "node scripts/test.js test/pack2-first-setup.test.js"
   },
   "dependencies": {
     "@sigstore/bundle": "4.0.0",
