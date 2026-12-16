@@ -349,9 +349,13 @@ test('pack 2\'s first setup, as a user makes it', {skip: RUN ? false : 'it build
       const s = await chain.sharedSession(w.home, w.env());
       w.sessions.push(s);
       await opened(s.mcp, 'claude-code');
-      const why = await s.notShared();
-      say(`handed over: ${why}`);
-      assert.match(String(why), /--own-runtime/);
+      let args = [];
+      for (let i = 0; i < 10 && !args.some((x) => /\s--own-runtime\b/.test(x)); i++) {
+        if (i > 0) await sleep(1000);
+        args = (shared.treeOf(s.client.pid) || []).map((x) => x.args);
+      }
+      say(`the client's processes:\n${args.join('\n')}`);
+      assert.ok(args.some((x) => /\s--own-runtime\b/.test(x)), 'a runtime of its own');
       const said = w.addKey('linear', w.right.linear);
       say(`credentials add says: ${said}`);
       assert.deepStrictEqual(line(said), shown);
