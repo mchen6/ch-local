@@ -177,6 +177,50 @@ test('seven days without the registry, a check a day: the last check that reache
   }
 });
 
+test('a rollback while a check waits for the registry: the version it left stays declined, in this check and the next ones', async () => {
+  const w = await world({at: new Date(Date.now() - 200 * H)});
+  try {
+    const {updateStamp} = require('../lib/upgrade-stamp');
+    const now = Date.now();
+    // (what lib/rollback.js saves at its end; the version's wait was over long ago)
+    const rollBack = (h) => updateStamp(h, (s) => { if (!s.declined.includes(TO)) s.declined.push(TO); });
+    const h = home();
+    writeStampFile(h, {firstSeen: {[TO]: now - 100 * H}, lastCheck: now - 25 * H});
+    const during = await run(h, w, {now, onFetch: () => rollBack(h)});
+    assert.strictEqual(during.outcome, 'declined', during.line);
+    assert.deepStrictEqual([stamp(h).declined, stamp(h).lastCheck], [[TO], now - 25 * H]);
+    assert.strictEqual((await run(h, w, {now: now + 24 * H})).outcome, 'declined');
+    // (the registry down meanwhile: the record is saved on that path too)
+    const down = home();
+    writeStampFile(down, {firstSeen: {[TO]: now - 100 * H}});
+    const unreachable = await run(down, w, {now, onFetch: () => { rollBack(down); throw Object.assign(new TypeError('fetch failed'), {code: 'ECONNREFUSED'}); }});
+    assert.strictEqual(unreachable.outcome, 'unreachable');
+    assert.deepStrictEqual(stamp(down).declined, [TO]);
+  } finally {
+    await w.close();
+  }
+});
+
+test('a record that can\'t be read when a check saves: what the check read before stands, and a declined version is not installed', async () => {
+  const w = await world({at: new Date(Date.now() - 200 * H)});
+  try {
+    const h = home();
+    const now = Date.now();
+    const before = {firstSeen: {[TO]: now - 100 * H}, refused: [], declined: [TO], announced: [], lastCheck: now - 25 * H, defaultOnTold: now - 200 * H};
+    writeStampFile(h, before);
+    const r = await run(h, w, {now, onFetch: () => fs.writeFileSync(path.join(h, 'upgrade-check.json'), '{"firstSeen":')});
+    assert.strictEqual(r.outcome, 'declined', r.line);
+    assert.deepStrictEqual(stamp(h), {...before, lastSuccess: now});
+    // (and one gone meanwhile)
+    writeStampFile(h, before);
+    const gone = await run(h, w, {now, onFetch: () => fs.rmSync(path.join(h, 'upgrade-check.json'), {force: true})});
+    assert.strictEqual(gone.outcome, 'declined', gone.line);
+    assert.deepStrictEqual(stamp(h).declined, [TO]);
+  } finally {
+    await w.close();
+  }
+});
+
 test('a version published 1 h ago waits 72 h from its publish time even if seen long before', async() => {
   const now = Date.now();
   const w = await world({at: new Date(now - 1 * H)});
