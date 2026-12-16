@@ -396,9 +396,10 @@ async function startAndCall(home, work, env = process.env, {alsoCall = null} = {
 // The ch-local a home runs (its launcher's version)
 const launcherVersion = (home) => JSON.parse(fs.readFileSync(path.join(home, 'app', 'node_modules', '@countinghouse', 'ch-local', 'package.json'), 'utf8')).version;
 
-// Releases 1.0.1's and 1.0.2's published commits (npm's gitHead for each @countinghouse/ch-local
+// Releases 1.0.1's, 1.0.2's and 1.0.3's published commits (npm's gitHead for each @countinghouse/ch-local
 // version), one copy for every test that builds a home with that release's own code.
 const RELEASE_1_0_1 = 'e8cb5d1ebd5454de03eab9edd1b533c8a35020e5';
 const RELEASE_1_0_2 = '3a98f12e48df8666dfb571f7f309722966813a11';
+const RELEASE_1_0_3 = '8ceea6b21b037fea0a19b5b81e5c4b2578d8bb40';
 
-module.exports = {RELEASE_1_0_1, RELEASE_1_0_2, TAR, removeTree, OWN, writeOwnModule, hasOwnModules, ownWith, ownFiles, commitHere, session, startAndCall, launcherVersion, ROOT, SCENARIO, STEP, CREDENTIAL, SETTING, run, ran, realIo, setVersion, treeAt, workingTree, releaseFor, installWith, userDataWith, summaryWith, dataFiles, DATA_FILES};
+module.exports = {RELEASE_1_0_1, RELEASE_1_0_2, RELEASE_1_0_3, TAR, removeTree, OWN, writeOwnModule, hasOwnModules, ownWith, ownFiles, commitHere, session, startAndCall, launcherVersion, ROOT, SCENARIO, STEP, CREDENTIAL, SETTING, run, ran, realIo, setVersion, treeAt, workingTree, releaseFor, installWith, userDataWith, summaryWith, dataFiles, DATA_FILES};

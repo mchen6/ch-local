@@ -14,6 +14,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
+const {spawnSync} = require('node:child_process');
 const h = require('./upgrade-helpers');
 const c = require('./upgrade-chain-helpers');
 const {warmPowershell} = require('../scripts/warm-powershell');
@@ -290,17 +291,49 @@ test('default on: a fresh install of this tree gives the notice at install and a
   });
 });
 
-// A client left open on release 1.0.2, with the shim and the runtime 1.0.2 shipped with, while its home is upgraded to
+// A client left open on release 1.0.3, with the shim and the runtime 1.0.3 shipped with, while its home is upgraded to
 // this tree: the new shared runtime refuses that session until the client restarts or reconnects, `restart` says so in
-// its last line, and a client started after works. (Typed in the manual part, automatic in the rest: each part builds
-// this checkout's shim once)
+// its last line, and a client started after works. `restart` is run as a user runs it: the command 1.0.3's own notice
+// prints to that client, typed into the system's shells. (Typed in the manual part, automatic in the rest: each part
+// builds this checkout's shim once)
+// The shells a user types it in, each as {name, run(line, opts)}: Windows PowerShell and cmd.exe on Windows, zsh on
+// macOS (its default shell), bash on Linux. (/d, -NoProfile, -f, --norc: the machine's own start-up files are not read)
+const SHELLS = {
+  win32: () => [
+    {name: 'PowerShell', run: (line, opts) => spawnSync(require('../lib/win-acl').powershellPath(), ['-NoProfile', '-NonInteractive', '-Command', line], opts)},
+    {name: 'cmd.exe', run: (line, opts) => spawnSync('cmd.exe', ['/d', '/s', '/c', `"${line}"`], {...opts, windowsVerbatimArguments: true})}],
+  darwin: () => [{name: 'zsh', run: (line, opts) => spawnSync('/bin/zsh', ['-f', '-c', line], opts)}],
+  linux: () => [{name: 'bash', run: (line, opts) => spawnSync('bash', ['--norc', '-c', line], opts)}]
+};
 const OLD_CLIENT = /^a client session started before the last upgrade is still trying to connect \(last at [^)]+\): restart that client, or reconnect its countinghouse server/;
-async function oldClient(t, upgrade) {
+// The way back and forth again, after the upgrade and with the old client still open: this tree's own `rollback`, a client
+// on 1.0.3, 1.0.3's own upgrade once more, a client on this tree. `newer`, the client opened after the first upgrade, is
+// closed first, as a person is told to: a session runs the shim it started with until it restarts. The old client stays
+// open throughout
+async function roundTrip({w, home, env, upgrade, opened, newer, shims}) {
+  const shim = path.join(home, 'shim', c.SHIM_EXE);
+  const daemonIs = (version) => until(() => { try { return JSON.parse(fs.readFileSync(path.join(home, 'run', 'daemon', 'daemon.json'), 'utf8')).daemonVersion === version; } catch (e) { return false; } },
+    180000, `a shared runtime of ch-local ${version}`);
+  const on = async (version, who) => {
+    assert.strictEqual(h.launcherVersion(home), version, who);
+    assert.ok(fs.readFileSync(shim).equals(shims[version]), `${who}: the shim is ${version}'s, byte for byte`);
+    await daemonIs(version);
+    return opened(who);
+  };
+  await newer.end();
+  h.run(process.execPath, [path.join(home, 'bin', 'ch-local.js'), 'rollback'], {env, timeout: 300000});
+  await on('1.0.3', 'a client started after the rollback');
+  await upgrade({w, home, env});
+  await on('1.1.0', 'a client started after the second upgrade');
+}
+async function oldClient(t, upgrade, after = null) {
   const built = c.shim();
   assert.ok(built.file != null, `the shim could not be built from this checkout: ${built.problem}`);
   await c.world(async (w) => {
     let shim = null;
-    const {home, env, at} = await installedHome(w, {tree: (dir, version) => h.treeAt(h.RELEASE_1_0_2, dir, version), version: '1.0.2', released: (code, when) => {
+    let old = null;
+    const {home, env, at} = await installedHome(w, {tree: (dir, version) => h.treeAt(h.RELEASE_1_0_3, dir, version), version: '1.0.3', released: (code, when) => {
+      old = code;
       shim = c.releasedPackage(code, c.SHIM_PACKAGE, w.work);
       const pin = c.publishShim(w, shim, shim.pin.version, when);
       return {runtime: c.releasedPackage(code, 'countinghouse', w.work).file, edit: (doc) => { doc.pins[shim.name] = pin; }};
@@ -321,30 +354,44 @@ async function oldClient(t, upgrade) {
       await ask(s, who, 'tools/call', {name: 'smoke_echo', arguments: {text: 'hello'}});
       const seen = await s.notShared();
       assert.ok(seen == null, `${who} is on the shared runtime; ${seen}\n${s.stderr()}`);
+      return s;
     };
-    // (NODE_DEBUG: each look at daemon.json that couldn't read it, and why, in this run's log)
-    const restart = () => {
-      const r = h.ran(process.execPath, [path.join(home, 'bin', 'ch-local.js'), 'restart'], {env: {...env, NODE_DEBUG: 'ch-local'}, timeout: 300000});
-      for (const line of r.stderr.split(/\r?\n/)) if (/daemon\.json, look/.test(line)) t.diagnostic(`restart: ${line}`);
+    // (each shell in turn, so on Windows both run it. NODE_DEBUG: each look at daemon.json that couldn't read it, and
+    // why, in this run's log)
+    const shells = SHELLS[process.platform]();
+    let typed = 0;
+    const restart = (line) => {
+      const shell = shells[typed++ % shells.length];
+      const r = shell.run(line, {env: {...env, NODE_DEBUG: 'ch-local'}, encoding: 'utf8', timeout: 300000});
+      assert.strictEqual(r.status, 0, `${shell.name}, ${line}: ${r.error || ''}\n${r.stdout}\n${r.stderr}`);
+      t.diagnostic(`${shell.name} ran: ${line}`);
+      for (const l of r.stderr.split(/\r?\n/)) if (/daemon\.json, look/.test(l)) t.diagnostic(`restart: ${l}`);
       return r.stdout.trim().split(/\r?\n/);
     };
     try {
-      await opened('the 1.0.2 client, before the upgrade');
+      const shims = {'1.0.3': fs.readFileSync(path.join(home, 'shim', c.SHIM_EXE)), '1.1.0': fs.readFileSync(built.file)};
+      assert.ok(!shims['1.0.3'].equals(shims['1.1.0']), 'two different shims');
+      await opened('the 1.0.3 client, before the upgrade');
+      // the notice 1.0.3 gives its open client when the home has changed, by 1.0.3's own code, and the command in it
+      const notice = require(path.join(old, 'lib', 'packs')).staleLine('1.1.0', 'upgraded', require(path.join(old, 'lib', 'home')).layout(env), true);
+      const [, command] = /^ch-local in this home is now 1\.1\.0 \(upgraded\); run `(node "[^"`]+" restart)` to use it$/.exec(notice) || [];
+      assert.ok(command != null, notice);
       await publishNext(w, env, at, {version: '1.1.0', runtime: onRuntime(w), edit: (doc) => { doc.pins[shim.name] = next; }});
       await upgrade({w, home, env});
       assert.strictEqual(h.launcherVersion(home), '1.1.0');
-      const first = restart();
+      const first = restart(command);
       // (when the old client tries again is its own clock: the next time it is refused after that is waited for, and asked
       // about at once, so no second is counted on. A refusal from before may be too long ago to count)
       const asked = Date.now();
       const run = path.join(home, 'run', 'daemon');
       const read = (name) => { try { return fs.readFileSync(path.join(run, name), 'utf8'); } catch (e) { return null; } };
       const refusedAt = () => { try { return Date.parse(JSON.parse(read('protocol-refusals.json')).last); } catch (e) { return NaN; } };
-      await until(() => refusedAt() > asked, 180000, 'the 1.0.2 client refused again')
+      await until(() => refusedAt() > asked, 180000, 'the 1.0.3 client refused again')
         .catch((e) => { throw new Error(`${e.message}\nrestart said:\n${first.join('\n')}\nthe refusals: ${read('protocol-refusals.json')}\nthe daemon's log:\n${String(read('runtime.log')).slice(-4000)}`); });
-      const said = restart();
+      const said = restart(command);
       assert.match(said[said.length - 1], OLD_CLIENT, `first:\n${first.join('\n')}\nthen:\n${said.join('\n')}`);
-      await opened('a client started after the upgrade');
+      const newer = await opened('a client started after the upgrade');
+      if (after != null) await after({w, home, env, upgrade, opened, newer, shims});
     } finally {
       await c.stopSessions(home, sessions);
     }
@@ -370,11 +417,11 @@ test('what still runs on a home is looked for by this file\'s own run folder onl
   assert.deepStrictEqual([asked, listed.mock.callCount()], [1, 1]);
   assert.ok(said.length === 1 && said[0].includes(path.join(made, 'home')) && /only its recorded runtime was stopped/.test(said[0]), said.join(''));
 });
-test('manual, a 1.0.2 client left open: after `ch-local upgrade`, restart says so, and a new client works', {timeout: 2400000, skip}, (t) => oldClient(t, async ({w, home, env}) => {
+test('manual, a 1.0.3 client left open: after `ch-local upgrade`, the restart its notice names says so, and a new client works; then `rollback` and `upgrade` again', {timeout: 2400000, skip}, (t) => oldClient(t, async ({w, home, env}) => {
   const io = c.chainIo(env, ['yes']);
   assert.strictEqual(await c.upgradeFromHome(home, io, w.fromNpm), 0, `stdout:\n${io.out}\nstderr:\n${io.err}`);
-}));
-test('automatic, a 1.0.2 client left open: after its own auto-apply, restart says so, and a new client works', {timeout: 2400000, skip}, (t) => oldClient(t, async ({w, home, env}) => {
+}, roundTrip));
+test('automatic, a 1.0.3 client left open: after its own auto-apply, the restart its notice names says so, and a new client works', {timeout: 2400000, skip}, (t) => oldClient(t, async ({w, home, env}) => {
   const on = c.chainIo(env, ['y']);
   assert.strictEqual(await c.upgradeFromHome(home, on, w.fromNpm, {auto: 'on'}), 0, `${on.out}\n${on.err}`);
   const T0 = Date.now();
