@@ -121,6 +121,9 @@ test('the whole wait, a check a day, each child later than its parent: the same 
     const h = home();
     const {clock, check, later} = checks(h, {world: w});
     const from = clock();
+    // (the version seen before, with its date: a newer one found after that takes nothing from it)
+    const before = from - 100 * H;
+    writeStampFile(h, {firstSeen: {[SELF]: before}});
     const first = await check();
     assert.strictEqual(first.outcome, 'waiting');
     const seen = stamp(h).firstSeen[TO];
@@ -133,6 +136,7 @@ test('the whole wait, a check a day, each child later than its parent: the same 
       assert.strictEqual(stamp(h).firstSeen[TO], seen, `day ${day}`);
     }
     later(24 * H + 1000);
+    assert.deepStrictEqual(stamp(h).firstSeen, {[SELF]: before, [TO]: seen});
     const done = await check();
     assert.strictEqual(done.outcome, 'installed', done.said.join('\n'));
     assert.match(done.said[0], new RegExp(`^upgraded ch-local ${dots(SELF)} -> ${dots(TO)}; `));

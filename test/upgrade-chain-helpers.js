@@ -14,7 +14,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const {spawnSync} = require('node:child_process');
+const {spawn, spawnSync} = require('node:child_process');
 const h = require('./upgrade-helpers');
 const provenance = require('../lib/provenance');
 const {fakeRegistry} = require('./fake-registry');
@@ -154,13 +154,63 @@ async function autoCheckFromHome(home, env, now) {
   return {r, said, runs};
 }
 
+// A command of the home's own ch-local, as its user types it. -> {status, out}
+function command(home, env, args, input = '') {
+  const p = spawnSync(process.execPath, [path.join(home, 'bin', 'ch-local.js'), ...args], {env: {...env, COUNTINGHOUSE_HOME: home}, input, encoding: 'utf8', timeout: 300000});
+  return {status: p.status, out: `${p.stdout}\n${p.stderr}${p.error != null ? `\n${p.error}` : ''}`};
+}
+
+// start's automatic check by the home's own code, as autoCheckFromHome, with the child it runs: a process of its own, by
+// the command the check gives (test/apply-auto-preload.js gives it the clock and the registry). Both clocks go on by
+// themselves, `ahead` ms before the real one, so the child's times are later than the check's, as on a user's machine.
+// during(): run while the child waits for the registry's first answer. -> {r, said, children: [{args, status, out}]}
+async function checkFromHome(home, env, {reg, root}, ahead, during = null) {
+  const dir = fs.mkdtempSync(path.join(path.dirname(home), 'check-'));
+  const file = path.join(dir, 'given.json');
+  const held = during == null ? {} : {reached: path.join(dir, 'reached'), go: path.join(dir, 'go')};
+  fs.writeFileSync(file, JSON.stringify({lib: path.join(homeCode(home), 'lib'), ahead, registry: reg.url, trustedRoot: root.trustedRoot, npmKeys: root.npmKeys, ...held}));
+  const said = [];
+  const children = [];
+  // (never spawnSync: the fake registry answers from this process)
+  const exec = async (cmd, args, opts) => {
+    const npm = Object.fromEntries(Object.entries(npmEnv()).filter(([k]) => /^npm_config_/i.test(k)));
+    const child = spawn(cmd, ['--require', require.resolve('./apply-auto-preload'), ...args], {...opts, env: {...opts.env, ...npm, CH_CHAIN_APPLY: file}, stdio: ['ignore', 'pipe', 'pipe']});
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8').on('data', (d) => { stdout += d; });
+    child.stderr.setEncoding('utf8').on('data', (d) => { stderr += d; });
+    const closed = new Promise((resolve, reject) => { child.once('error', reject); child.once('close', resolve); });
+    if (during != null) {
+      try {
+        const ended = closed.then(() => true, () => true);
+        while (!fs.existsSync(held.reached)) {
+          if (await Promise.race([ended, new Promise((r) => setTimeout(r, 100))]) === true) throw new Error(`the check ended without asking the registry: ${stdout}\n${stderr}`);
+        }
+        await during();
+      } catch (err) {
+        // (the child ended before the test goes on to take its home away)
+        child.kill('SIGKILL');
+        await closed.catch(() => {});
+        throw err;
+      }
+      fs.writeFileSync(held.go, '');
+    }
+    const status = await closed;
+    children.push({args, status, out: `${stdout}\n${stderr}`});
+    return {status, stdout, stderr};
+  };
+  const io = Object.assign(chainIo(env), {pid: process.pid, exec});
+  const where = homeRequire(home, 'lib/home').layout(env);
+  const r = await require(path.join(homeCode(home), 'lib', 'auto-upgrade')).autoCheck({where, io, say: (x) => said.push(x), host: 'chain', now: Date.now() + ahead});
+  return {r, said, children};
+}
+
 // The shared path, as scripts/shared-acceptance.js runs it: the shim built from this checkout and put in the home, run by
 // a client named claude with a client's session variables, in a repository outside the run's folder. -> {mcp, client,
 // stop}: stop ends the client's tree and the daemon (which outlives the shim by design), on every path. Several on one
 // home: stopSessions.
 // (no shimFile: the shim the home's own install put there)
 async function sharedSession(home, env, {shimFile = null} = {}) {
-  const {spawn} = require('node:child_process');
   const sa = require('../scripts/shared-acceptance');
   const installed = shimFile != null ? sa.installShim(home, shimFile) : path.join(home, 'shim', SHIM_EXE);
   const harness = sa.claudeHarness(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-chain-client-')));
@@ -317,6 +367,20 @@ async function world(fn, prefix = RUN_FOLDER) {
   }
 }
 
+// A tree's smoke step that asks a remote, with the key stored for it, and answers what the remote does
+const KEYED = {module: 'ch-step-smoke', origin: 'https://api.extra.invalid'};
+function askRemote(tree) {
+  addCredential(tree);
+  fs.writeFileSync(path.join(tree, 'test', 'fixtures', 'smoke', 'ch-step-smoke', 'handlers', 'shoutService', 'shout.js'), [
+    '\'use strict\';',
+    'module.exports = async (input, ctx) => {',
+    '  const r = await ctx.call(\'remote:extra/search\', {text: String(input.text)});',
+    '  return {output: {text: r.content[0].text}};',
+    '};',
+    ''].join('\n'));
+  return tree;
+}
+
 // A tree's smoke step given a remote with a credential, at a new version: what a release that adds to a pack carries
 // (lib/describe-module.js reads it from package.json's countinghouse.remotes)
 function addCredential(tree, {variable = 'SMOKE_EXTRA_TOKEN', url = 'https://api.extra.invalid/v1', version = '0.0.2'} = {}) {
@@ -345,4 +409,4 @@ function runtimeAt(runtimeTgz, version, work) {
   return out;
 }
 
-module.exports = {SELF, chainIo, publishRelease, installFromRegistry, upgradeFromHome, autoApplyFromHome, autoCheckFromHome, sharedSession, stopSessions, ownRunFolder, shim, SHIM_PACKAGE, releasedPackage, builtShim, publishShim, fromNpmOf, tmpWork, world, homeCode, identityFor, addCredential, runtimeAt};
+module.exports = {SELF, chainIo, publishRelease, installFromRegistry, upgradeFromHome, autoApplyFromHome, autoCheckFromHome, command, checkFromHome, KEYED, askRemote, sharedSession, stopSessions, ownRunFolder, shim, SHIM_PACKAGE, releasedPackage, builtShim, publishShim, fromNpmOf, tmpWork, world, homeCode, identityFor, addCredential, runtimeAt};
