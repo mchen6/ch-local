@@ -36,8 +36,8 @@
 //   install --pack); GitHub is optional, so it runs first, given a
 //   repository, with no GitHub token (no commit checked, GitHub not reached),
 //   then the home's credentials add
-//   stores one (saying a session on a runtime of its own takes it at its
-//   client's next start), the server starts again, and the same run reads
+//   stores one (saying an agent already open may need a restart to use
+//   it), the server starts again, and the same run reads
 //   the repository's commits through the GitHub stand-in;
 // - upgraded: ch-local --from-version (default 1.0.1) installed from npm with
 //   pack 1, as a user installs it (npx), automatic upgrades turned on at a
@@ -109,7 +109,7 @@ const GATE_SPLIT = 'the gate: the release candidate from npm (its next tag) with
 const AUTO_LIMIT = 'not shown: a real start\'s automatic check against npm, since the stand-in map the run needs holds it by design';
 const driverMark = require('./acceptance-home-driver').MARK;
 // what ch-local's credentials add says after an add, for a session on a runtime of its own (as this run's start is)
-const OWN_RUNTIME_TAKES = 'A session on a runtime of its own takes it at its client\'s next start';
+const OWN_RUNTIME_TAKES = 'An agent you already had open may need a restart to use this key';
 const SCRIPT_CHECK = 'script check, not the gate: development pins, under which only the pack named takes them and a module two packs record at different versions is active at the highest; a released home installs exactly its pins';
 
 // The home's record against the pins: each module of each pack (packs:
@@ -658,7 +658,7 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
       JSON.stringify(Object.fromEntries(Object.entries(standIns).map(([k, s]) => [k, {refused: s.state.refused, unexpected: s.state.unexpected}]))));
 
     // pack 2 alone: run first with no GitHub token, which says so and calls no GitHub; then the home's own
-    // credentials add stores it, saying a session on a runtime of its own takes it at its client's next start, so the
+    // credentials add stores it, saying an agent already open may need a restart to use it, so the
     // server starts again and the run, given a repository, reads its commits through the GitHub stand-in
     let r3 = null;
     if (githubLater) {
@@ -671,7 +671,7 @@ async function main(argv, io = {stdout: process.stdout, stderr: process.stderr})
       if (!await endServer('', ['sentry', 'linear'])) return false;
       const added = launch(['credentials', 'add', SERVERS.github.module, '--to', SERVERS.github.origin], {input: `${tokens.github}\n`, timeout: 30000});
       const said = String(added.stdout) + String(added.stderr);
-      c(`the run's github token stored for ${SERVERS.github.module}, piped on standard input, the add saying a session on a runtime of its own takes it at its client's next start`,
+      c(`the run's github token stored for ${SERVERS.github.module}, piped on standard input, the add saying an agent already open may need a restart to use it`,
         added.status === 0 && !said.includes(tokens.github) && said.includes(OWN_RUNTIME_TAKES), `exit ${added.status}: ${said.slice(-800)}`);
       if (!await serve('-github')) return false;
       const before = standIns.github.state.calls.length;

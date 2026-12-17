@@ -64,8 +64,8 @@ way:
 - **alone**: pack 2 only, in a clean home of its own. GitHub is optional for
   pack 2, so the home first runs, given a repository, with no GitHub token:
   the answer says no commit was checked, and GitHub is not reached. Then
-  `credentials add` stores one and says that a session on a runtime of its own
-  takes it at its client's next start, so the server starts again, and the
+  `credentials add` stores one and says that an agent already open may need a
+  restart to use it, so the server starts again, and the
   same run reads the repository's commits through the GitHub stand-in;
 - **upgraded**: an earlier release (`--from-version`, default 1.0.1) installed
   from npm with `npx`, as a user installs it, automatic upgrades turned on at a

@@ -391,15 +391,15 @@ test('add and remove ask a running daemon to restart its runtime (it drains firs
   const none = io(h, {typed: made()});
   assert.strictEqual(await credentials({action: 'add', name: 'ch-access-github'}, none), 0, none.err);
   assert.doesNotMatch(none.out, /shared runtime/);
-  assert.match(none.out, /A session on a runtime of its own takes it at its client's next start/);
+  assert.match(none.out, /An agent you already had open may need a restart to use this key \(how, for each agent: the README's Quick start\)\. If it replaced another key, the module stays unused in that agent until it takes this one\./);
   // (one serves: it restarts after its running calls finish, bounded)
   t.mock.method(require('../lib/daemon'), 'daemonServing', async () => ({serving: true, pid: 1, by: 'socket'}));
   const f = io(h, {typed: made()});
   assert.strictEqual(await credentials({action: 'add', name: 'ch-access-github'}, f), 0, f.err);
-  assert.match(f.out, /The shared runtime restarts after its running calls finish \(up to 40 s\)\.\nA session on a runtime of its own takes it at its client's next start/);
+  assert.match(f.out, /The shared runtime restarts after its running calls finish \(up to 40 s\)\.\nAn agent you already had open may need a restart to use this key/);
   const r = io(h);
   await credentials({action: 'remove', name: 'ch-access-github'}, r);
-  assert.match(r.out, /A session on a runtime of its own normally unloads the module within seconds; to be sure, restart its client\. Adding the key it started with loads it again there, another one at its client's next start\./);
+  assert.match(r.out, /An agent you already had open stops using the module within seconds; restart it to be sure\. Adding back the key it started with brings the module back there; a different one may need that restart\./);
   assert.doesNotMatch(r.out, /until its client restarts/);
   assert.deepStrictEqual(readRequests(h, 0).requests.map((x) => x.op), ['restart', 'restart', 'restart'], 'each add and remove asks, a daemon there or not');
 });
@@ -652,7 +652,7 @@ test('remove: a key whose module is no longer installed is still removed, by its
   assert.strictEqual(store.readStore(h).modules.get('@countinghouse/ch-gone'), undefined);
   // (no session has it to unload, and no key added would load it)
   assert.match(first.out, /the stored credential for ch-gone is removed/);
-  assert.doesNotMatch(first.out, /A session on a runtime of its own/);
+  assert.doesNotMatch(first.out, /An agent you already had open/);
   // nothing installed at all
   fs.rmSync(path.join(h, 'modules.json'));
   store.bind(h, '@countinghouse/ch-gone', VAR, {origin: ORIGIN, source: 'stored', value: made()}, {held: require('./store-helpers').FIXTURE_HELD});
@@ -730,7 +730,7 @@ test('install\'s end asks for each module, then says the restart once for all of
   const f = io(h, {typed: made(), answers: ['n', 'n']});
   await askMissing(f, [ACCESS, '@countinghouse/ch-access-two']);
   assert.ok(bound(h) != null && bound(h, '@countinghouse/ch-access-two') != null);
-  assert.strictEqual(f.out.split('takes it at its client\'s next start').length - 1, 1, f.out);
+  assert.strictEqual(f.out.split('may need a restart to use this key').length - 1, 1, f.out);
 });
 
 // the Fable pass on L5a, F5: a gh login is only ever for GitHub's origin
