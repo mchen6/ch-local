@@ -82,7 +82,12 @@ function linearWorld(LA, {seed = []} = {}) {
       case 'list_issues': {
         let found = issues.filter((i) => args.team === team.id || args.team === team.key);
         if (args.includeArchived !== true) found = found.filter((i) => i.archivedAt == null);
-        if (typeof args.query === 'string') found = found.filter((i) => `${i.title}\n${i.description}`.includes(args.query));
+        // (a query in quotation marks finds only the issues whose description holds exactly that text, as Linear's
+        // search does: ch-access-linear sends a Sentry link so; any other is matched against the title and description)
+        if (typeof args.query === 'string') {
+          const exact = /^".+"$/.test(args.query) ? args.query.slice(1, -1) : null;
+          found = found.filter((i) => (exact != null ? typeof i.description === 'string' && i.description.includes(exact) : `${i.title}\n${i.description}`.includes(args.query)));
+        }
         if (typeof args.createdAt === 'string') found = found.filter((i) => i.createdAt >= args.createdAt);
         return LA.listIssuesAnswer(found.map(listItem));
       }
