@@ -7,9 +7,10 @@
 1. **Node 24** (22.16 or later works; our tests run on Node 24 on Linux,
    macOS and Windows). Check with `node -v`: it should print `v24.x`. If
    Node is missing, older than 22.16, or you want 24:
-   - Linux: your distribution's package if `node -v` then prints `v24.x`;
-     otherwise https://nodejs.org/en/download: choose v24 and Linux, and it
-     shows the commands to run.
+   - Linux: your distribution's packages if `node -v` then prints `v24.x`
+     (on Debian and Ubuntu that's two, `nodejs` and `npm`); otherwise
+     https://nodejs.org/en/download: choose v24 and Linux, and it shows the
+     commands to run.
    - macOS: the macOS installer (.pkg) from
      https://nodejs.org/dist/latest-v24.x/. Or with Homebrew:
      `brew install node@24`, then add the PATH line that `brew info node@24`
@@ -33,7 +34,11 @@
    ch-access-github?`), the question also says what that token can do.
    If it can write to your repositories (the usual `gh` login), answer N
    and paste a read-only token instead (fine-grained, with Actions read
-   and Contents read; see [Credentials](claude-code.md#credentials)). If
+   and Contents read; see [Credentials](claude-code.md#credentials)). Make
+   it under Settings → Developer settings → Personal access tokens →
+   Fine-grained tokens, for only the repositories you want triaged, with
+   Actions and Contents read-only. If an organization owns them, choose it
+   as the resource owner; it may have to approve the token first. If
    it's a fine-grained token you made with just those rights, answering y
    is fine. Any time later, in your own terminal:
    `ch-local credentials add ch-access-github`.

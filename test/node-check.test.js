@@ -68,8 +68,8 @@ const BLOCKS = {
     '     then open a new terminal'
   ],
   linux: [
-    '     your distribution\'s package if node -v',
-    '     then prints v24.x; otherwise',
+    '     your distribution\'s packages (on Debian and Ubuntu: nodejs and npm)',
+    '     if node -v then prints v24.x; otherwise',
     '       https://nodejs.org/en/download',
     '     choose v24 and Linux, and it shows the commands to run'
   ],

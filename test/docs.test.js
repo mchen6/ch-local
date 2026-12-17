@@ -195,9 +195,9 @@ test('the install README starts with Before you start: Node, the install command
   const next = page.slice(first + 1).search(/^## /m);
   const section = page.slice(first, next < 0 ? page.length : first + 1 + next).replace(/\s+/g, ' ');
   const floor = require('../lib/node-check').FLOOR.replace(/\.0$/, '');
-  for (const text of ['**Node 24**', `${floor} or later works`, 'our tests run on Node 24 on Linux,', '`node -v`', '`v24.x`', '`brew install node@24`', 'add the PATH line that `brew info node@24` prints to your shell\'s startup file (~/.zshrc for zsh, the default; ~/.bash_profile for bash)', 'the macOS installer (.pkg) from https://nodejs.org/dist/latest-v24.x/. Or with Homebrew', 'https://nodejs.org/dist/latest-v24.x/', 'https://nodejs.org/en/download: choose v24 and Linux',
+  for (const text of ['**Node 24**', `${floor} or later works`, 'our tests run on Node 24 on Linux,', '`node -v`', '`v24.x`', '`brew install node@24`', 'add the PATH line that `brew info node@24` prints to your shell\'s startup file (~/.zshrc for zsh, the default; ~/.bash_profile for bash)', 'the macOS installer (.pkg) from https://nodejs.org/dist/latest-v24.x/. Or with Homebrew', 'https://nodejs.org/dist/latest-v24.x/', 'https://nodejs.org/en/download: choose v24 and Linux', 'your distribution\'s packages if `node -v` then prints `v24.x` (on Debian and Ubuntu that\'s two, `nodejs` and `npm`)',
     `ch-local itself checks only for ${floor} or later`, 'answer N and paste a read-only token', 'Use your gh login\'s token for',
-    'npx @countinghouse/ch-local@latest install --pack ci-failure-triage', 'Actions read and Contents read',
+    'npx @countinghouse/ch-local@latest install --pack ci-failure-triage', 'Actions read and Contents read', 'Settings → Developer settings → Personal access tokens → Fine-grained tokens', 'choose it as the resource owner; it may have to approve the token first',
     'ch-local credentials add ch-access-github', 'install asks for each module\'s key that is still missing']) assert.ok(section.includes(text), text);
   // (the prepared-folder route only until a release pins packages: the last test below checks it goes then)
   if (Object.keys(JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'lib', 'release-pins.json'), 'utf8')).pins || {}).length === 0) {
