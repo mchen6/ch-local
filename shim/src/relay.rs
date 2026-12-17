@@ -255,6 +255,13 @@ enum Early {
     Spent,
 }
 
+/// An attach failure's words, kept with the reason they were made for (Relay::lines_for).
+struct StopLines {
+    why: String,
+    startup: Option<String>,
+    session: Option<String>,
+}
+
 #[derive(Debug, PartialEq)]
 enum State {
     Attaching,
@@ -337,6 +344,9 @@ pub struct Relay {
     /// The reason last said on stderr for being unreachable, until an attach: a background retry that fails the same way
     /// says nothing again (an older runtime refusing for hours would fill the client's log otherwise)
     said_unreachable: Option<String>,
+    /// The words for the attach's last failure, with the reason they go with: the start-up form (for an initialize) and
+    /// the session's (for any other request), each None where the forms as before stand.
+    stop_lines: Option<StopLines>,
     /// What each request of a refused session is answered with: the
     /// cant-fall-back answer, or, for a lost tightening, its own.
     refused_with: fn(&[u8]) -> Vec<u8>,
@@ -472,6 +482,7 @@ impl Relay {
             answer_losses: 0,
             answer_wait: None,
             said_unreachable: None,
+            stop_lines: None,
             refused_with: answer::cant_fall_back,
             give_up: None,
         }
@@ -557,12 +568,17 @@ impl Relay {
             Ev::Attached(Err(AttachError::SharedFailed(r))) => return self.shared_failed(r),
             // (said by its own reason, the constant the answers test for, never by how the error displays)
             Ev::Attached(Err(AttachError::DifferentReleases)) => {
+                self.stop_lines = Some(self.lines_for(&AttachError::DifferentReleases));
                 return self.unreachable_or_end(crate::attach::UNPROVEN_PROTOCOL.to_string());
             }
             Ev::Attached(Err(AttachError::StillStarting)) => {
+                self.stop_lines = None;
                 return self.unreachable_or_end(crate::attach::STILL_STARTING.to_string());
             }
-            Ev::Attached(Err(e)) => return self.unreachable_or_end(e.to_string()),
+            Ev::Attached(Err(e)) => {
+                self.stop_lines = Some(self.lines_for(&e));
+                return self.unreachable_or_end(e.to_string());
+            }
             Ev::Retry => {
                 if matches!(self.state, State::Unreachable(_)) {
                     self.attach();
@@ -781,16 +797,34 @@ impl Relay {
         }
     }
 
+    /// The words for an attach's failure: its start-up form and its session form (answer.rs), with its reason.
+    fn lines_for(&self, e: &AttachError) -> StopLines {
+        let root = self.setup.home.root();
+        StopLines {
+            why: e.to_string(),
+            startup: answer::startup_line(e),
+            session: answer::session_line(e, &answer::status_command(root), &answer::restart_command(root)),
+        }
+    }
+
     fn answer_unreachable(&mut self, line: &[u8], why: &str) {
         // (the home's own status command, a line that runs: the reviewer)
         let status = answer::status_command(self.setup.home.root());
-        // (an unproven protocol refusal: a runtime of another release, said so with the restart and where to look --
-        // still retried, never ended)
+        // (a protocol refusal, proven or not: a runtime of another release, said so with the restart and where to look --
+        // still retried, never ended; a proven one is the case after an upgrade, where trying again never helps)
         let restart = answer::restart_command(self.setup.home.root());
-        let releases = why == crate::attach::UNPROVEN_PROTOCOL;
+        let releases = crate::attach::different_releases(why);
         let starting = why == crate::attach::STILL_STARTING;
-        let one = |id: &[u8]| {
-            if releases {
+        // (the attach's own words, only while the reason is the one they were made for)
+        let lines = self.stop_lines.as_ref().filter(|l| l.why == why);
+        let at_start = lines.and_then(|l| l.startup.clone());
+        let in_session = lines.and_then(|l| l.session.clone());
+        let one = |id: &[u8], initialize: bool| {
+            if let (true, Some(said)) = (initialize, &at_start) {
+                answer::error(id, -32603, said)
+            } else if let Some(said) = &in_session {
+                answer::error(id, -32603, said)
+            } else if releases {
                 answer::different_releases(id, &status, &restart)
             } else if starting {
                 answer::still_starting(id)
@@ -799,14 +833,15 @@ impl Relay {
             }
         };
         match message::classify(line) {
-            Line::Request { id, .. } => self.say(&one(&id)),
+            // (an initialize is the session's start: the answer a model sees cut, in the start-up form)
+            Line::Request { id, method } => self.say(&one(&id, method.as_deref() == Some("initialize"))),
             Line::Batch { ids } if !ids.is_empty() => {
                 let mut all = vec![b'['];
                 for (i, id) in ids.iter().enumerate() {
                     if i > 0 {
                         all.push(b',');
                     }
-                    all.extend_from_slice(&one(id));
+                    all.extend_from_slice(&one(id, false));
                 }
                 all.push(b']');
                 self.say(&all);
@@ -1440,7 +1475,7 @@ impl Relay {
         }
         if !matches!(self.state, State::Unreachable(_)) && self.said_unreachable.as_deref() != Some(why.as_str()) {
             self.said_unreachable = Some(why.clone());
-            if why == crate::attach::UNPROVEN_PROTOCOL {
+            if crate::attach::different_releases(&why) {
                 let root = self.setup.home.root();
                 let line =
                     answer::different_releases_line(&answer::status_command(root), &answer::restart_command(root));
@@ -3547,6 +3582,256 @@ mod tests {
         until_op(&mut s, "bye");
         drop(s);
         done.join().unwrap();
+    }
+
+    // a runtime that proves this home's secret and then refuses the protocol: a runtime of another release, the case
+    // after an upgrade (the client's shim is the old one). Every retry meets the same refusal until the client starts a
+    // new shim, so the answer is the different-releases line, which says to restart this client, never "try again"
+    #[test]
+    fn a_proven_protocol_refusal_answers_different_releases_never_try_again() {
+        let (home, sock) = home();
+        let listener = UnixListener::bind(&sock).unwrap();
+        let timing = Timing {
+            attach: Duration::from_secs(1),
+            cold_attach: Duration::from_secs(1),
+            retry_unit: Duration::from_millis(100),
+            ..Timing::default()
+        };
+        let (mut client_in, sink, done) = start_with(home, timing);
+        client_in.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"a\"}\n").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let until = Instant::now() + Duration::from_secs(20);
+        while sink.lines().is_empty() && Instant::now() < until {
+            match listener.accept() {
+                Ok((mut s, _)) => {
+                    s.set_nonblocking(false).unwrap();
+                    // (proved, as a runtime of this home does; then the refusal)
+                    let sk = secret::parse(format!("{}\n", "07".repeat(32)).as_bytes()).unwrap();
+                    let Ok((_, hello)) = frame::read_frame(&mut s, BIG) else { continue };
+                    let hello: Value = serde_json::from_slice(&hello).unwrap();
+                    let nc: [u8; 32] = B64.decode(hello["nc"].as_str().unwrap()).unwrap().try_into().unwrap();
+                    let ns = [9u8; 32];
+                    let prove = format!(
+                        "{{\"ns\":\"{}\",\"ms\":\"{}\"}}",
+                        B64.encode(ns),
+                        B64.encode(mac::server_proof(&sk, crate::handshake::PROTOCOL, &nc, &ns))
+                    );
+                    if frame::write_frame(&mut s, Kind::Prove, prove.as_bytes(), BIG).is_err() {
+                        continue;
+                    }
+                    if frame::read_frame(&mut s, BIG).is_err() {
+                        continue;
+                    }
+                    let _ = frame::write_frame(&mut s, Kind::Refused, br#"{"code":"PROTOCOL","message":"m"}"#, BIG);
+                }
+                Err(_) => thread::sleep(Duration::from_millis(10)),
+            }
+        }
+        listener.set_nonblocking(false).unwrap();
+        let answered: Value = serde_json::from_str(&sink.lines()[0]).unwrap();
+        assert_eq!((answered["id"].as_u64(), answered["error"]["code"].as_i64()), (Some(1), Some(-32603)));
+        let message = answered["error"]["message"].as_str().unwrap();
+        assert!(
+            message.starts_with(
+                "countinghouse's runtime and this session are different releases: restart the shared runtime ("
+            ),
+            "{message}"
+        );
+        assert!(!message.contains("try again"), "{message}");
+        drop(client_in);
+        drop(listener);
+        done.join().unwrap();
+    }
+
+    // a home file that fails its trust check (here daemon.json at 0644): a cause the user can fix, so neither answer says
+    // "try again". The answer to the client's initialize, the start, is the start-up form (the action first, the file
+    // last: Claude Code shows a model only the first 200 characters of it); a later request's, a tools/call, the
+    // session's form, said whole (business's words, 12-17)
+    #[test]
+    fn an_untrusted_home_file_says_trying_again_wont_help_at_the_start_and_after() {
+        let (home, _sock) = home();
+        let daemon_json = home.root().join("run").join("daemon").join("daemon.json");
+        fs::set_permissions(&daemon_json, fs::Permissions::from_mode(0o644)).unwrap();
+        let timing = Timing {
+            attach: Duration::from_secs(1),
+            cold_attach: Duration::from_secs(1),
+            retry_unit: Duration::from_millis(100),
+            ..Timing::default()
+        };
+        let (mut client_in, sink, done) = start_with(home, timing);
+        client_in.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n").unwrap();
+        let until = Instant::now() + Duration::from_secs(20);
+        while sink.lines().is_empty() && Instant::now() < until {
+            thread::sleep(Duration::from_millis(20));
+        }
+        client_in.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\"}\n").unwrap();
+        while sink.lines().len() < 2 && Instant::now() < until {
+            thread::sleep(Duration::from_millis(20));
+        }
+        let first: Value = serde_json::from_str(&sink.lines()[0]).unwrap();
+        assert_eq!((first["id"].as_u64(), first["error"]["code"].as_i64()), (Some(1), Some(-32603)));
+        assert_eq!(
+            first["error"]["message"].as_str(),
+            Some(
+                format!(
+                    "countinghouse didn't start; trying again won't help until this file is fixed: {}: its mode is \
+                     0644, not 0600",
+                    daemon_json.display()
+                )
+                .as_str()
+            )
+        );
+        let second: Value = serde_json::from_str(&sink.lines()[1]).unwrap();
+        assert_eq!((second["id"].as_u64(), second["error"]["code"].as_i64()), (Some(2), Some(-32603)));
+        assert_eq!(
+            second["error"]["message"].as_str(),
+            Some(
+                format!(
+                    "countinghouse could not reach its shared runtime ({} is not trusted: its mode is 0644, not \
+                     0600); trying again won't help until that is fixed",
+                    daemon_json.display()
+                )
+                .as_str()
+            )
+        );
+        drop(client_in);
+        done.join().unwrap();
+    }
+
+    // the socket daemon.json names, in a folder that fails its trust check (here 0755): a file the user can fix, said as
+    // any home file is, never as an address to restart for
+    #[test]
+    fn a_socket_in_an_untrusted_folder_says_trying_again_wont_help_until_it_is_fixed() {
+        let (home, _sock) = home();
+        let folder = home.root().join("sockets");
+        fs::create_dir(&folder).unwrap();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+        let sock = folder.join("s.sock");
+        let _listener = UnixListener::bind(&sock).unwrap();
+        let d = serde_json::json!({"pid": std::process::id(), "socket": sock, "runtimeVersion": "8.0.0", "daemonVersion": "0.1.0", "started": "x"});
+        let daemon_json = home.root().join("run").join("daemon").join("daemon.json");
+        fs::remove_file(&daemon_json).unwrap();
+        private(&daemon_json, d.to_string().as_bytes());
+        let timing = Timing {
+            attach: Duration::from_secs(1),
+            cold_attach: Duration::from_secs(1),
+            retry_unit: Duration::from_millis(100),
+            ..Timing::default()
+        };
+        let (mut client_in, sink, done) = start_with(home, timing);
+        client_in.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n").unwrap();
+        let until = Instant::now() + Duration::from_secs(20);
+        while sink.lines().is_empty() && Instant::now() < until {
+            thread::sleep(Duration::from_millis(20));
+        }
+        let first: Value = serde_json::from_str(&sink.lines()[0]).unwrap();
+        assert_eq!(
+            first["error"]["message"].as_str(),
+            Some(
+                format!(
+                    "countinghouse didn't start; trying again won't help until this file is fixed: {}: its mode is \
+                     0755, not 0700",
+                    folder.display()
+                )
+                .as_str()
+            )
+        );
+        drop(client_in);
+        done.join().unwrap();
+    }
+
+    // a session's start (its initialize) meeting a proven protocol refusal: the start-up form of different releases,
+    // the action first and no command in it
+    #[test]
+    fn an_initialize_after_a_proven_protocol_refusal_gets_the_start_up_releases_line() {
+        let (home, sock) = home();
+        let listener = UnixListener::bind(&sock).unwrap();
+        let timing = Timing {
+            attach: Duration::from_secs(1),
+            cold_attach: Duration::from_secs(1),
+            retry_unit: Duration::from_millis(100),
+            ..Timing::default()
+        };
+        let (mut client_in, sink, done) = start_with(home, timing);
+        client_in.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let until = Instant::now() + Duration::from_secs(20);
+        while sink.lines().is_empty() && Instant::now() < until {
+            match listener.accept() {
+                Ok((mut s, _)) => {
+                    s.set_nonblocking(false).unwrap();
+                    let sk = secret::parse(format!("{}\n", "07".repeat(32)).as_bytes()).unwrap();
+                    let Ok((_, hello)) = frame::read_frame(&mut s, BIG) else { continue };
+                    let hello: Value = serde_json::from_slice(&hello).unwrap();
+                    let nc: [u8; 32] = B64.decode(hello["nc"].as_str().unwrap()).unwrap().try_into().unwrap();
+                    let ns = [9u8; 32];
+                    let prove = format!(
+                        "{{\"ns\":\"{}\",\"ms\":\"{}\"}}",
+                        B64.encode(ns),
+                        B64.encode(mac::server_proof(&sk, crate::handshake::PROTOCOL, &nc, &ns))
+                    );
+                    if frame::write_frame(&mut s, Kind::Prove, prove.as_bytes(), BIG).is_err() {
+                        continue;
+                    }
+                    if frame::read_frame(&mut s, BIG).is_err() {
+                        continue;
+                    }
+                    let _ = frame::write_frame(&mut s, Kind::Refused, br#"{"code":"PROTOCOL","message":"m"}"#, BIG);
+                }
+                Err(_) => thread::sleep(Duration::from_millis(10)),
+            }
+        }
+        listener.set_nonblocking(false).unwrap();
+        let first: Value = serde_json::from_str(&sink.lines()[0]).unwrap();
+        assert_eq!((first["id"].as_u64(), first["error"]["code"].as_i64()), (Some(1), Some(-32603)));
+        assert_eq!(first["error"]["message"].as_str(), Some(answer::STARTUP_DIFFERENT_RELEASES));
+        drop(client_in);
+        drop(listener);
+        done.join().unwrap();
+    }
+
+    // an attach failure's words are used only while the reason is still the one they were made for: a later reason of
+    // the relay's own (here one no attach gives) gets the forms as before, never the earlier failure's words
+    #[test]
+    fn an_earlier_failures_words_are_never_said_for_another_reason() {
+        let (home, _sock) = home();
+        let sink = Sink::default();
+        let mut relay = Relay::new(
+            Setup {
+                home,
+                rest: vec![],
+                client_env: vec![],
+                parent: crate::process::Parent::Pid(1),
+                timing: Timing::default(),
+            },
+            Out::new(Box::new(sink.clone())),
+        );
+        let e = AttachError::Stop(crate::attach::Stopped::Untrusted {
+            path: "/h/run/daemon/daemon.json".into(),
+            why: "its mode is 0644, not 0600".into(),
+        });
+        relay.stop_lines = Some(relay.lines_for(&e));
+        // (its own reason: both forms)
+        relay.answer_unreachable(br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#, &e.to_string());
+        relay.answer_unreachable(br#"{"jsonrpc":"2.0","id":2,"method":"tools/call"}"#, &e.to_string());
+        // (another reason)
+        let other = "the runtime never settled this session (3 tries)";
+        relay.answer_unreachable(br#"{"jsonrpc":"2.0","id":3,"method":"initialize","params":{}}"#, other);
+        relay.answer_unreachable(br#"{"jsonrpc":"2.0","id":4,"method":"tools/call"}"#, other);
+        let said: Vec<String> = sink
+            .lines()
+            .iter()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap()["error"]["message"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(said.len(), 4);
+        assert!(said[0].starts_with(answer::STARTUP_UNTRUSTED), "{}", said[0]);
+        assert!(said[1].ends_with("trying again won't help until that is fixed"), "{}", said[1]);
+        for s in &said[2..] {
+            assert!(
+                s.starts_with(&format!("countinghouse could not reach its shared runtime ({other}); try again")),
+                "{s}"
+            );
+        }
     }
 
     fn start_with(home: Home, timing: Timing) -> (UnixStream, Sink, thread::JoinHandle<Exit>) {
