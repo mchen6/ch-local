@@ -96,11 +96,48 @@ const SETTLE: Duration = Duration::from_millis(2000);
 pub const STILL_STARTING: &str = "the shared runtime is still starting (the machine may be busy); try again";
 /// The reason an unproven PROTOCOL refusal is retried for (and the attach's last reason when the budget runs out on it).
 pub const UNPROVEN_PROTOCOL: &str = "a peer that has not proven this home's secret refused the protocol";
+/// The reason a runtime that proved this home's secret and then refused the protocol is stopped for: a runtime of another
+/// release, as after an upgrade, when the client's shim is the old one. No retry in this session meets anything else.
+pub const PROVEN_PROTOCOL: &str = "the shim and the runtime are different releases (PROTOCOL)";
+
+/// Whether an attach's reason is a runtime of another release, proven or not: said with the different-releases line,
+/// never "try again".
+pub fn different_releases(why: &str) -> bool {
+    why == UNPROVEN_PROTOCOL || why == PROVEN_PROTOCOL
+}
+
+/// What an attach stopped for, never retried in the attach: said whole in the session's answers (its display, as
+/// before), and by its parts at the session's start, the detail last.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Stopped {
+    /// A home file that is there and fails its trust check: its path, and what is wrong.
+    Untrusted { path: String, why: String },
+    /// The runtime's socket, as daemon.json names it, fails its check; `other_owner` when it is another account's.
+    Address { what: String, other_owner: bool },
+    /// A runtime that proved this home's secret refused the protocol: another release.
+    Protocol,
+    /// A runtime that proved this home's secret refused with a code this shim doesn't know.
+    Refused { code: String, message: String },
+    /// Anything else, said as it is.
+    Other(String),
+}
+
+impl fmt::Display for Stopped {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Stopped::Untrusted { path, why } => write!(f, "{path} is not trusted: {why}"),
+            Stopped::Address { what, .. } => write!(f, "daemon.json's socket: {what}"),
+            Stopped::Protocol => write!(f, "{PROVEN_PROTOCOL}"),
+            Stopped::Refused { code, message } => write!(f, "the runtime refused with {code}: {message}"),
+            Stopped::Other(why) => write!(f, "{why}"),
+        }
+    }
+}
 
 #[derive(Debug)]
 pub enum AttachError {
-    /// Not to be retried: the reason, for stderr and the -32603 answers.
-    Stop(String),
+    /// Not to be retried: what it stopped for, for stderr and the -32603 answers.
+    Stop(Stopped),
     /// A daemon gave up (a fresh, valid failed.json): the session runs its
     /// own runtime, or refuses to if it holds records (#236 section 6).
     SharedFailed(crate::failed::Reason),
@@ -138,7 +175,7 @@ enum Next {
     Later(String),
     /// A peer that proved nothing refused the protocol: as Later, and the budget's end is said as different releases
     Unproven,
-    Stop(String),
+    Stop(Stopped),
     /// A fresh, valid failed.json.
     Failed(crate::failed::Reason),
 }
@@ -166,7 +203,8 @@ fn config_next(e: ConfigError) -> Next {
         // one listens (C4c; a new pipe name each start on Windows), so it is
         // "not yet", never a stop (a_null_socket_in_daemon_json_is_waited_for_not_a_stop)
         ConfigError::Malformed { .. } => Next::Later(e.to_string()),
-        other => Next::Stop(other.to_string()),
+        ConfigError::Trust(t) => Next::Stop(Stopped::Untrusted { path: t.path.display().to_string(), why: t.why }),
+        other => Next::Stop(Stopped::Other(other.to_string())),
     }
 }
 
@@ -403,7 +441,13 @@ fn try_once(
         Ok(e) => e,
         // no socket where daemon.json says: a crashed daemon's file
         Err(_) if !endpoint::exists(&info.socket) => return Err(start(home, deadline, spawned)),
-        Err(e) => return Err(Next::Stop(e.to_string())),
+        Err(e) => {
+            return Err(Next::Stop(match e.untrusted {
+                // (the socket's folder: a file the user can fix, said as any home file is)
+                Some((path, why)) => Stopped::Untrusted { path, why },
+                None => Stopped::Address { what: e.why, other_owner: e.other_owner },
+            }));
+        }
     };
     let limit = HANDSHAKE_LIMIT.min(deadline.saturating_duration_since(now()));
     let resume = resume.map(String::from);
@@ -436,8 +480,8 @@ fn try_once(
             Refusal::BadProof => Next::Reread(format!("the runtime refused the proof ({message})")),
             Refusal::ResumeRefused => Next::NewSession,
             Refusal::Busy | Refusal::ShuttingDown => Next::Later(format!("the runtime is busy ({message})")),
-            Refusal::Protocol => Next::Stop("the shim and the runtime are different releases (PROTOCOL)".into()),
-            Refusal::Unknown(code) => Next::Stop(format!("the runtime refused with {code}: {message}")),
+            Refusal::Protocol => Next::Stop(Stopped::Protocol),
+            Refusal::Unknown(code) => Next::Stop(Stopped::Refused { code, message }),
         }),
         Err(other) => Err(Next::Later(other.to_string())),
     }
@@ -627,7 +671,9 @@ mod tests {
         attach(&t.home, None).unwrap();
         assert!(started.elapsed() >= Duration::from_millis(100), "after the jitter");
         let (t, _rx) = ready(vec![Reply::Refuse("PROTOCOL")]);
-        assert!(matches!(attach(&t.home, None), Err(AttachError::Stop(w)) if w.contains("different releases")));
+        assert!(
+            matches!(attach(&t.home, None), Err(AttachError::Stop(w)) if w.to_string().contains("different releases"))
+        );
     }
 
     // an unproven PROTOCOL refusal met in the budget is said as different releases whatever the last try met (here: the
@@ -656,7 +702,7 @@ mod tests {
     fn a_secret_that_fails_its_check_stops_it() {
         let (t, _rx) = ready(vec![]);
         fs::set_permissions(t.home.secret(), fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(matches!(attach(&t.home, None), Err(AttachError::Stop(w)) if w.contains("0644")));
+        assert!(matches!(attach(&t.home, None), Err(AttachError::Stop(w)) if w.to_string().contains("0644")));
     }
 
     /// A4 (the final pass): once this shim has started a daemon, a failed.json
@@ -1537,7 +1583,9 @@ mod tests {
         let made = std::process::Command::new("mkfifo").arg("-m").arg("600").arg(t.home.secret()).status().unwrap();
         assert!(made.success());
         let started = Instant::now();
-        assert!(matches!(attach(&t.home, None), Err(AttachError::Stop(w)) if w.contains("not a regular file")));
+        assert!(
+            matches!(attach(&t.home, None), Err(AttachError::Stop(w)) if w.to_string().contains("not a regular file"))
+        );
         assert!(started.elapsed() < Duration::from_secs(1));
     }
 
@@ -1816,7 +1864,7 @@ net.createServer((s) => {
         let r = attach(&home, None);
         let _ = server.kill();
         match r {
-            Err(AttachError::Stop(w)) => assert!(w.contains("accessible by S-1-1-0"), "{w}"),
+            Err(AttachError::Stop(w)) => assert!(w.to_string().contains("accessible by S-1-1-0"), "{w}"),
             Err(e) => panic!("stopped for another reason: {e}"),
             Ok(_) => panic!("attached through a run directory Everyone can read"),
         }

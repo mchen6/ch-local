@@ -183,6 +183,27 @@ test('every npx install line in the pages, skills and plugin names @latest', () 
   }
 });
 
+// README's Troubleshooting names in full the two commands a session that
+// didn't start names only in words ("ch-local's status command": the shim's
+// start-up answers never carry a command, since a client shows a model only
+// their first 200 characters), at each platform's default home (lib/home.js)
+test('the README\'s Troubleshooting names the status and restart commands in full, at the default homes', () => {
+  const {defaultHome} = require('../lib/home');
+  // (the platform's own join, as lib/home.js uses it: \u\.countinghouse on a Windows runner)
+  assert.strictEqual(defaultHome({}, () => '/u', 'linux'), path.join('/u', '.countinghouse'));
+  assert.strictEqual(defaultHome({LOCALAPPDATA: 'C:\\L'}, () => 'C:\\U', 'win32'), 'C:\\L\\countinghouse');
+  const readme = fs.readFileSync(path.join(__dirname, '..', 'README.md'), 'utf8');
+  const start = readme.indexOf('\n## Troubleshooting\n');
+  assert.ok(start >= 0, 'a Troubleshooting section');
+  const end = readme.indexOf('\n## ', start + 1);
+  const section = readme.slice(start, end < 0 ? readme.length : end).replace(/\s+/g, ' ');
+  for (const text of ['If countinghouse didn\'t start and the message names ch-local\'s status or restart command, run it in your own terminal:',
+    '`node ~/.countinghouse/bin/ch-local.js status` (or `restart`)', 'on Windows, `node "%LOCALAPPDATA%\\countinghouse\\bin\\ch-local.js" status` in cmd',
+    'With `COUNTINGHOUSE_HOME` set, use that folder instead.']) {
+    assert.ok(section.includes(text), `Troubleshooting: ${text}`);
+  }
+});
+
 // README's first section says what a person needs and does before
 // any client page: the Node floor the launcher enforces (read from
 // lib/node-check.js), Node 24 on every route, the install command as the agent
