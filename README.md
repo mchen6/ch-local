@@ -189,6 +189,8 @@ needs the other first). No pack in this release calls outside itself.
 
 If a request answers "Device is not responding", it ran past its time limit (`ch-local settings get` lists it as requestTimeout, in milliseconds), which a first look at a large CI run can do. Ask again, or raise the limit (up to 120 seconds), for example `ch-local settings set requestTimeout 90s`, and answer y when it asks to confirm; if your client has its own limit for a tool call, that one applies too.
 
+If countinghouse didn't start and the message names ch-local's status or restart command, run it in your own terminal: `node ~/.countinghouse/bin/ch-local.js status` (or `restart`); on Windows, `node "%LOCALAPPDATA%\countinghouse\bin\ch-local.js" status` in cmd. With `COUNTINGHOUSE_HOME` set, use that folder instead.
+
 ## How it runs
 
 `ch-local snippet <claude-code|cursor|vscode|codex|claude-desktop>` prints
