@@ -31,16 +31,21 @@
    is still missing, with nothing shown as you type or paste it (when it
    isn't run from a terminal, it prints the line to run instead). If it
    offers your `gh` login's token (`Use your gh login's token for
-   ch-access-github?`), the question also says what that token can do.
-   If it can write to your repositories (the usual `gh` login), answer N
-   and paste a read-only token instead (fine-grained, with Actions read
-   and Contents read; see [Credentials](claude-code.md#credentials)). Make
-   it under Settings → Developer settings → Personal access tokens →
+   ch-access-github?`), the question also says what that token can do. If
+   it's a fine-grained token you made with just those rights, answering y
+   is fine. If it can write to your repositories (the usual `gh` login),
+   answer N and paste a read-only token instead (fine-grained, with
+   Actions read and Contents read; see
+   [Credentials](claude-code.md#credentials)). Make it under your
+   account's Settings → Developer settings → Personal access tokens →
    Fine-grained tokens, for only the repositories you want triaged, with
    Actions and Contents read-only. If an organization owns them, choose it
-   as the resource owner; it may have to approve the token first. If
-   it's a fine-grained token you made with just those rights, answering y
-   is fine. Any time later, in your own terminal:
+   as the resource owner; it may have to approve the token first. A
+   fine-grained token belongs to one resource owner, your account or one
+   organization, and ch-access-github holds one token, so the private
+   repositories pack 1 triages must all belong to that owner. An
+   organization can also forbid fine-grained tokens; then ask its owners.
+   Any time later, in your own terminal:
    `ch-local credentials add ch-access-github`.
 4. **Then your client's page**, below.
 
