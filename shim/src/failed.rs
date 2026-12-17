@@ -205,6 +205,14 @@ mod tests {
         );
     }
 
+    /// ch-local tells a home check that got no answer in time by the runtime's exit (lib/failed-json.js NO_ANSWER_EXIT):
+    /// to a shim it is a daemon that gave up like any other.
+    #[test]
+    fn a_runtime_that_ended_with_75_is_one_that_never_listened() {
+        let file = br#"{"v":1,"at":1794391200000,"exit":75,"signal":null,"reason":"never-listened"}"#;
+        assert_eq!(parse(file, NOW), Some(Reason::NeverListened));
+    }
+
     #[test]
     fn a_file_over_512_bytes_or_not_an_object_is_ignored() {
         let mut big = br#"{"v":1,"at":1794391200000,"exit":null,"signal":null,"reason":"never-listened"}"#.to_vec();

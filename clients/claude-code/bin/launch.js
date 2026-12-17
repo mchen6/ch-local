@@ -183,7 +183,12 @@ function homeProblem(home, launcher, {platform = process.platform, fileAcls = nu
     // (the three in one PowerShell run, which costs 1 to 10 s: the medium, 2)
     const winAcl = require('./win-acl');
     let acls;
-    try { acls = (fileAcls || winAcl.fileAcls)(reals); } catch (err) { return {problem: `the access lists of ${reals[0]} could not be read (${err.code || err.message}), ${OPEN}`}; }
+    // (no answer in time: said as that, in lib/home.js noAnswer's words, never that another user could change it. whole: the
+    // line says all of it)
+    try { acls = (fileAcls || winAcl.fileAcls)(reals); } catch (err) {
+      if (err.code === 'ETIMEDOUT') return {whole: true, problem: `Windows didn't answer in time when ch-local checked who can change ${reals[0]}, so nothing was started. Nothing is known to be wrong with the folder. Try again; if it keeps happening, restart Windows.`};
+      return {problem: `the access lists of ${reals[0]} could not be read (${err.code || err.message}), ${OPEN}`};
+    }
     for (let i = 0; i < items.length; i++) {
       const directory = items[i][1];
       const why = winAcl.privateProblem(reals[i], acls[i], {directory});
@@ -240,7 +245,7 @@ function main() {
   const checked = runHome(launcher, process.argv.slice(2), {named: set != null ? ['COUNTINGHOUSE_HOME', process.env.COUNTINGHOUSE_HOME] : ['LOCALAPPDATA', process.env.LOCALAPPDATA],
     dropped: dropClientCa(process.env)});
   // (refused: said, exit 2; otherwise the launcher runs, in place of this process or as its child)
-  if (checked.problem != null) fail(checked.share === true ? checked.problem : `${checked.problem}; nothing was started`, 2);
+  if (checked.problem != null) fail(checked.share === true || checked.whole === true ? checked.problem : `${checked.problem}; nothing was started`, 2);
 }
 
 // The client's NODE_EXTRA_CA_CERTS dropped from env (extra certificate authorities come from ch-local's own setting

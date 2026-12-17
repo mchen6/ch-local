@@ -59,11 +59,17 @@ const powershellPath = () => path.win32.join(windowsDir(), 'System32', 'WindowsP
 // skipped and never run again past its bound: a run that outlasts it is
 // refused, as any other failed read is. The synchronous and asynchronous
 // runs share the process's bounds.
+// A read of access lists has two tries within BOUND_MS, the second only after
+// the first timed out: one PowerShell that hangs is then not the end of it. A
+// first run keeps its bound in one piece (it may only be slow), and a run that
+// writes is never made twice (test/win-acl-two-tries.test.js).
+// (a read that always takes 6 to 10 s is refused now: a start makes several, so one that slow was past its 20 s before too)
 const BOUND_MS = 10000;
 const FIRST_BOUND_MS = 20000;
+const READ_TRIES_MS = [4000, 6000];
 function makeBounds() {
   let ended = false;
-  return {next: () => (ended ? BOUND_MS : FIRST_BOUND_MS), ended: () => { ended = true; }};
+  return {next: () => (ended ? BOUND_MS : FIRST_BOUND_MS), first: () => !ended, ended: () => { ended = true; }};
 }
 const processBounds = makeBounds();
 
@@ -71,18 +77,24 @@ const processBounds = makeBounds();
 // part 3's pin: the daemon's first start counts them, on Windows).
 let runs = 0;
 const runCount = () => runs;
-// (exec and bounds: a test's own)
-function runPowershell(script, extraEnv = {}, input = '', {exec = execFileSync, bounds = processBounds} = {}) {
+// read: the script only reads, so a try that timed out may be made again, as above; once: only the first of the two (a
+// caller whose time is nearly up). A timeout's error says how many tries it had (e.tries). (exec and bounds: a test's own)
+function runPowershell(script, extraEnv = {}, input = '', {exec = execFileSync, bounds = processBounds, read = false, once = false} = {}) {
   const root = windowsDir();
-  runs++;
   const system32 = path.win32.join(root, 'System32');
-  const timeout = bounds.next();
-  try {
-    return exec(powershellPath(),
-      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script],
-      {cwd: system32, env: Object.assign({SystemRoot: root, windir: root}, extraEnv), input: input, timeout: timeout, encoding: 'utf8', windowsHide: true});
-  } finally {
-    bounds.ended();
+  const tries = read && !bounds.first() ? READ_TRIES_MS.slice(0, once ? 1 : 2) : [bounds.next()];
+  for (let i = 0; ; i++) {
+    runs++;
+    try {
+      return exec(powershellPath(),
+        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script],
+        {cwd: system32, env: Object.assign({SystemRoot: root, windir: root}, extraEnv), input: input, timeout: tries[i], encoding: 'utf8', windowsHide: true});
+    } catch (e) {
+      if (e == null || e.code !== 'ETIMEDOUT') throw e;
+      if (i + 1 === tries.length) throw Object.assign(e, {tries: tries.length});
+    } finally {
+      bounds.ended();
+    }
   }
 }
 
@@ -177,9 +189,10 @@ const FILE_ACL_SCRIPT = PRELUDE.concat(ACL_FN, [
   '$u = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value',
   "(A $env:CH_ACL_FILE).Replace('{\"owner\"', '{\"user\":\"' + $u + '\",\"owner\"')"
 ]).join('\n');
-function fileAcl(file) {
+// (opts: runPowershell's once, or a test's own exec and bounds)
+function fileAcl(file, opts = {}) {
   // absolute: PowerShell's working directory is System32
-  return JSON.parse(runPowershell(FILE_ACL_SCRIPT, {CH_ACL_FILE: path.resolve(file)}));
+  return JSON.parse(runPowershell(FILE_ACL_SCRIPT, {CH_ACL_FILE: path.resolve(file)}, '', {...opts, read: true}));
 }
 
 // Several paths' ACLs in one PowerShell run (each run costs 1 to 10 s on a
@@ -197,9 +210,9 @@ const pathList = (files) => {
   if (list.length === 0 || list.some((f) => /[\r\n]/.test(f))) throw new Error('one or more paths, none with a line break');
   return list;
 };
-function fileAcls(files) {
+function fileAcls(files, opts = {}) {
   const list = pathList(files);
-  const acls = JSON.parse(runPowershell(FILE_ACLS_SCRIPT, {CH_ACL_FILES: list.join('\n')}));
+  const acls = JSON.parse(runPowershell(FILE_ACLS_SCRIPT, {CH_ACL_FILES: list.join('\n')}, '', {...opts, read: true}));
   if (!Array.isArray(acls) || acls.length !== list.length) throw new Error('fileAcls: not one ACL per path');
   return acls;
 }
@@ -230,8 +243,8 @@ const FILE_ACLS_EACH_SCRIPT = PRELUDE.concat(ACL_FN, [
 //   refusal comes no later than today's first single read, with its code.
 // A reader serves the one read it was made for and is dropped with it, so a
 // later read reads fresh.
-// run, lstat: a test's; single: the caller's own reader (else fileAcl's export).
-function prefetch(paths, {run = runPowershell, lstat = (p) => fs.lstatSync(p), single = (p) => module.exports.fileAcl(p)} = {}) {
+// run, lstat, exec, bounds: a test's; single: the caller's own reader (else fileAcl's export).
+function prefetch(paths, {run = runPowershell, lstat = (p) => fs.lstatSync(p), single = (p) => module.exports.fileAcl(p), ...opts} = {}) {
   const known = new Map();
   const plain = [];
   const left = [];
@@ -254,7 +267,7 @@ function prefetch(paths, {run = runPowershell, lstat = (p) => fs.lstatSync(p), s
   let timedOut = null;
   if (plain.length > 0) {
     let out = null;
-    try { out = JSON.parse(run(FILE_ACLS_EACH_SCRIPT, {CH_ACL_FILES: pathList(plain).join('\n')})); } catch (e) { out = null; if (e != null && e.code === 'ETIMEDOUT') timedOut = e; }
+    try { out = JSON.parse(run(FILE_ACLS_EACH_SCRIPT, {CH_ACL_FILES: pathList(plain).join('\n')}, '', {...opts, read: true})); } catch (e) { out = null; if (e != null && e.code === 'ETIMEDOUT') timedOut = e; }
     if (Array.isArray(out) && out.length === plain.length) {
       plain.forEach((p, i) => { if (out[i] != null && typeof out[i] === 'object' && out[i].failed !== true) known.set(p, out[i]); });
     }
@@ -295,10 +308,11 @@ const PRIVATE_DIRS_SCRIPT = PRELUDE.concat(ACL_FN, [
   "'[' + ($out -join ',') + ']'"
 ]).join('\n');
 // -> the ACLs of `read`, read after `dirs` were made private
-function makePrivateDirs(dirs, read) {
+// (opts: a test's own exec and bounds)
+function makePrivateDirs(dirs, read, opts = {}) {
   const d = pathList(dirs);
   const r = pathList(read);
-  const acls = JSON.parse(runPowershell(PRIVATE_DIRS_SCRIPT, {CH_ACL_DIRS: d.join('\n'), CH_ACL_FILES: r.join('\n')}));
+  const acls = JSON.parse(runPowershell(PRIVATE_DIRS_SCRIPT, {CH_ACL_DIRS: d.join('\n'), CH_ACL_FILES: r.join('\n')}, '', opts));
   if (!Array.isArray(acls) || acls.length !== r.length) throw new Error('makePrivateDirs: not one ACL per path');
   return acls;
 }
@@ -562,4 +576,4 @@ function fixHint(file, acl, {directory = false} = {}) {
     `  icacls ${p} /setowner *${user}`].join('\n');
 }
 
-module.exports = {windowsDir, powershellPath, runPowershell, runPowershellAsync, runCount, makeBounds, BOUND_MS, FIRST_BOUND_MS, fileAcl, fileAcls, prefetch, FILE_ACLS_EACH_SCRIPT, makePrivateDirs, createPrivate, createPrivates, CREATE_MANY_SCRIPT, createInput, privateProblem, readingJudged, readerMismatch, openPrincipals, principalNames, foreignChange, fixHint, PRELUDE, ACL_FN, FILE_ACL_SCRIPT, FILE_ACLS_SCRIPT, PRIVATE_DIRS_SCRIPT, NAMES_SCRIPT, CREATE_SCRIPT, SYSTEM, ADMINISTRATORS, DRIVE_PATH};
+module.exports = {windowsDir, powershellPath, runPowershell, runPowershellAsync, runCount, makeBounds, BOUND_MS, FIRST_BOUND_MS, READ_TRIES_MS, fileAcl, fileAcls, prefetch, FILE_ACLS_EACH_SCRIPT, makePrivateDirs, createPrivate, createPrivates, CREATE_MANY_SCRIPT, createInput, privateProblem, readingJudged, readerMismatch, openPrincipals, principalNames, foreignChange, fixHint, PRELUDE, ACL_FN, FILE_ACL_SCRIPT, FILE_ACLS_SCRIPT, PRIVATE_DIRS_SCRIPT, NAMES_SCRIPT, CREATE_SCRIPT, SYSTEM, ADMINISTRATORS, DRIVE_PATH};

@@ -345,6 +345,22 @@ test('a runtime still running past its stop\'s bound is killed once, whatever si
   assert.deepStrictEqual(lines, ['ch-local: this session\'s own runtime did not end within 1 s of its stop; it was killed: a call still running is cut, and a charge not yet written may be lost']);
 });
 
+// (75 is start's own exit for a check of the home that Windows didn't answer in time, which failed.json keeps and restart
+// and status say as that: a runtime that itself ends with 75 is not that, so start ends with 1 for it; any other code
+// passes through as the runtime's)
+test('a runtime that ends with 75 makes start end with 1, never with the exit kept for a check Windows didn\'t answer', async () => {
+  const {NO_ANSWER_EXIT} = require('../lib/failed-json');
+  for (const [own, said] of [[NO_ANSWER_EXIT, 1], [3, 3], [0, 0]]) {
+    const f = io(installedHome(), {platform: 'linux'});
+    f.spawn = (cmd, args) => {
+      f.spawned.push({cmd, args});
+      return {kill: () => {}, exited: Promise.resolve(own)};
+    };
+    assert.strictEqual(await start({passThrough: []}, f), said, `a runtime ending with ${own}`);
+    assert.strictEqual(f.spawned.length, 1);
+  }
+});
+
 test('a runtime that ends within its stop\'s bound is not killed', async () => {
   const f = io(installedHome(), {platform: 'linux'});
   f.ownKillMs = 200;
