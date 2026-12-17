@@ -42,8 +42,19 @@ test('a read that answers is made once', () => {
 
 test('two timeouts are refused as a timeout, with no third try', () => {
   const r = rig([timedOut(), timedOut(), ACL]);
-  assert.throws(() => winAcl.fileAcl('/x', r.opts), (e) => e.code === 'ETIMEDOUT');
+  assert.throws(() => winAcl.fileAcl('/x', r.opts), (e) => e.code === 'ETIMEDOUT' && e.tries === 2);
   assert.deepStrictEqual(r.seen, [4000, 6000]);
+});
+
+// (once: a caller whose time is nearly up, as a session after its first read, makes only the first of the two tries, and
+// its error says it had one)
+test('a read asked once makes only the first try, and its timeout says it had one', () => {
+  const r = rig([timedOut(), ACL]);
+  assert.throws(() => winAcl.fileAcl('/x', {...r.opts, once: true}), (e) => e.code === 'ETIMEDOUT' && e.tries === 1);
+  assert.deepStrictEqual(r.seen, [4000]);
+  const answered = rig([ACL]);
+  assert.strictEqual(winAcl.fileAcl('/x', {...answered.opts, once: true}).owner, 'S-1-5-21-9');
+  assert.deepStrictEqual(answered.seen, [4000]);
 });
 
 test('any other failure is refused at once', () => {

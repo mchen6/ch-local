@@ -64,7 +64,11 @@ for (const [what, args] of [['by the shim\'s hand-over', (home) => [CLI, 'start'
       for (const name of ['stdout', 'stderr']) child[name].on('data', (d) => { got[name] += d; });
       child.stdin.on('error', () => { /* it ended first */ });
       child.stdin.write(`${JSON.stringify({jsonrpc: '2.0', id: 1, method: 'initialize', params: {protocolVersion: '2025-11-25', capabilities: {}, clientInfo: {name: 'a-client', version: '1'}}})}\n`);
-      const code = await new Promise((resolve) => child.on('close', resolve));
+      // (bounded: a session that never ends is killed and said, never left to the runner's own limit)
+      const code = await new Promise((resolve) => {
+        const bound = setTimeout(() => { child.kill('SIGKILL'); resolve('did not end within 60 s'); }, 60000);
+        child.on('close', (c) => { clearTimeout(bound); resolve(c); });
+      });
       assert.deepStrictEqual([code, got.stdout], [2, ''], got.stderr);
       assert.ok(got.stderr.endsWith(`: ${NO_ANSWER(home, 'nothing was started')}\n`), got.stderr);
     } finally {
