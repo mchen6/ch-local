@@ -207,6 +207,11 @@ b.main(process.argv.slice(2), io).then((c) => { process.exitCode = c; }, (e) => 
 const sharedLog = (w) => { try { return fs.readFileSync(path.join(w.home, 'run', 'daemon', 'runtime.log'), 'utf8'); } catch (e) { return ''; } };
 // how many times the shared runtime has started, by its own words
 const sharedStarts = (w) => sharedLog(w).split(`remote origin mapped: ${SERVERS.sentry.origin} `).length - 1;
+const sharedAlive = (w) => {
+  const pid = shared.daemonPid(w.home);
+  if (pid == null) return false;
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+};
 // a client's session on the shared runtime
 async function sharedSession(w) {
   notStopped(w);
@@ -218,6 +223,16 @@ async function sharedSession(w) {
     w.stopped = 'a session is not on the shared runtime: no call is made';
     throw new Error(`${w.stopped}: ${why}\n${s.stderr()}`);
   }
+  // closed by its input's end: the shim leaves and the shared runtime stays.
+  // (On Windows the helper's own end takes the client's whole process tree,
+  // and the runtime its shim started with it.)
+  const kill = s.end;
+  s.end = async () => {
+    const gone = () => s.client.exitCode != null || s.client.signalCode != null;
+    try { s.client.stdin.end(); } catch (e) { /* gone */ }
+    for (const until = Date.now() + 15000; !gone() && Date.now() < until;) await sleep(100);
+    if (!gone()) await kill();
+  };
   s.said = () => sharedLog(w);
   s.mapped = () => mappedIn(w, s.said());
   return guarded(w, s);
@@ -279,11 +294,12 @@ const SAYS = {linear: /Nothing was written\..*Linear.*key/, sentry: /Sentry refu
 async function wrongKey(w, open, s, n, {restart}) {
   w.sentryHas(n);
   const starts = sharedStarts(w);
-  w.addKey(s, w.wrong[s]);
+  if (!restart) assert.ok(sharedAlive(w), 'the shared runtime is still there, with no client open');
+  const stored = w.addKey(s, w.wrong[s]);
   // (the shared runtime restarts for it: never a call to the one before, which holds the right key)
   if (!restart) {
     for (const until = Date.now() + HEALS_MS; sharedStarts(w) === starts && Date.now() < until;) await sleep(200);
-    assert.ok(sharedStarts(w) > starts, `the shared runtime did not restart for the key:\n${sharedLog(w).slice(-3000)}`);
+    assert.ok(sharedStarts(w) > starts, `the shared runtime did not restart for the key (its daemon is ${sharedAlive(w) ? 'there' : 'gone'}); credentials add said:\n${stored}\n${sharedLog(w).slice(-3000)}`);
   }
   let before = saves(w);
   let se = await open(w);
