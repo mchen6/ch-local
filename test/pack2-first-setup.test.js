@@ -356,6 +356,44 @@ test('pack 2\'s first setup, as a user makes it', {skip: RUN ? false : 'it build
     await t.test('the shared runtime: the first call makes one issue, and the answer names it', () => firstCall(w, sharedSession, 4));
     await t.test('the shared runtime: a wrong Linear key is said and nothing is written; the right one works with the client left open', () => wrongKey(w, sharedSession, 'linear', 5, {restart: false}));
     await t.test('the shared runtime: a wrong Sentry key is refused and nothing is written; the right one works with the client left open', () => wrongKey(w, sharedSession, 'sentry', 6, {restart: false}));
+    await t.test('draft only: a key stored while no shared runtime runs is the next session\'s', async () => {
+      w.sentryHas(7);
+      for (const k of ['wrong', 'right']) {
+        await chain.stopSessions(w.home, []);
+        assert.ok(!sharedAlive(w), 'no shared runtime');
+        say(`no shared runtime, credentials add (${k}) says: ${w.addKey('linear', w[k].linear).trim()}`);
+        const before = saves(w);
+        const s = await sharedSession(w);
+        try {
+          assert.ok(await untilListed(s.mcp), s.stderr());
+          const c = await call(s.mcp);
+          say(`the next session, ${k} key: ${c.error ? c.text.split('\n')[0] : `made ${JSON.stringify(c.made)}`}`);
+          if (k === 'right') madeOne(w, c, 7, before);
+          else { assert.strictEqual(c.error, true, c.text); assert.match(c.text, SAYS.linear); assert.strictEqual(saves(w), before); }
+        } finally { await s.end(); }
+      }
+    });
+    await t.test('draft only, a look: the client that started the shared runtime is ended with its whole tree', async () => {
+      try {
+        w.sentryHas(8);
+        await chain.stopSessions(w.home, []);
+        const first = await sharedSession(w);
+        const other = await sharedSession(w);
+        const pid = shared.daemonPid(w.home);
+        say(`the look: the other client is served (${await untilListed(other.mcp) ? 'its tools are listed' : 'no tools'}), the runtime's daemon is ${pid}`);
+        if (process.platform === 'win32') spawnSync('taskkill', ['/T', '/F', '/PID', String(first.client.pid)]);
+        else process.kill(-first.client.pid, 'SIGKILL');
+        const from = Date.now();
+        const there = () => { try { process.kill(pid, 0); return 'there'; } catch (e) { return 'gone'; } };
+        say(`the look: the first client's tree is ended, its daemon is ${there()}`);
+        const c = await Promise.race([watch('the look: the other client', other, 180000, (x) => !x.error), sleep(240000).then(() => null)]);
+        say(`the look: after ${((Date.now() - from) / 1000).toFixed(1)} s the other client ${c == null ? 'had no answer at all' : c.error ? `still failed: ${c.text}` : `was answered, made ${JSON.stringify(c.made)}`}`);
+        const now = shared.daemonPid(w.home);
+        say(`the look: the first daemon is ${there()}, daemon.json names ${now}; not on the shared runtime: ${await other.notShared()}`);
+        say(`the look: the other client's own words:\n${other.stderr().slice(-3000)}`);
+        await other.end();
+      } catch (e) { say(`the look ended early: ${e.stack}`); }
+    });
     await t.test('draft only: a session the shim hands over to a runtime of its own', async () => {
       const line = (out) => out.split('\n').filter((l) => /client/.test(l));
       const shown = line(w.addKey('linear', w.right.linear));
