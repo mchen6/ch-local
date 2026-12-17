@@ -205,14 +205,14 @@ async function main(argv, io) {
     // (the background check, upgrade --apply-auto, says its own paused line:
     // the medium on #126's round 2)
     if (ON_HOME.has(command) && !(command === 'upgrade' && p.applyAuto)) {
-      const {layout, openHomeLine} = require('../lib/home');
+      const {layout, openHomeLine, withOutcome, saysNoAnswer} = require('../lib/home');
       const open = openHomeLine(layout(io.env, io.homedir).home);
       if (open != null) {
-        io.stderr.write(`ch-local: ${open}; nothing was changed\n`);
+        io.stderr.write(`ch-local: ${withOutcome(open, 'nothing was changed')}\n`);
         // (uninstall: the client entries it would remove are named from
         // ch-local's own list of the files `add` writes, never from the home's
         // record of them: the reviewer on #126's round 2, (6))
-        if (command === 'uninstall') {
+        if (command === 'uninstall' && !saysNoAnswer(open)) {
           const {FILES} = require('../lib/clients');
           const files = Object.values(FILES).map((f) => f(io.homedir(), io.env));
           io.stderr.write(`ch-local: the client entries \`add\` writes are not removed from a home that can't be trusted: remove the "countinghouse" server from each of these by hand, if it is there: ${files.join(', ')}; or move the home aside, install again, and uninstall then. (add writes no file for Claude Code or Claude Desktop: the Claude Code plugin is removed with Claude Code's own /plugin)\n`);
@@ -509,6 +509,7 @@ function kernelHome(v) {
 }
 // start's --home value: an absolute path to a directory this user owns, as its real path by the kernel (never the JS
 // one, which spells some Windows paths otherwise) -> {home, problem}
+const homeFlagProblem = (v, owned) => { const {TIMED_OUT, noAnswer} = require('../lib/home'); return owned === TIMED_OUT ? noAnswer(v, 'nothing was started') : `--home ${v}: ${owned}`; };
 function startHome(v) {
   const {isFullPath, homeOwnershipProblem} = require('../lib/home');
   if (typeof v !== 'string' || !isFullPath(v)) return {problem: '--home must be an absolute path'};
@@ -520,7 +521,7 @@ function startHome(v) {
   if (r.problem != null) return {problem: r.problem};
   const home = r.home;
   const owned = homeOwnershipProblem(home);
-  if (owned != null) return {problem: `--home ${v}: ${owned}`};
+  if (owned != null) return {problem: homeFlagProblem(v, owned)};
   return {home, problem: null};
 }
 
@@ -582,7 +583,7 @@ async function sessionFromOutside(home, io) {
   const dropped = io.extraCa != null && Array.isArray(io.extraCa.dropped) ? io.extraCa.dropped : [];
   const r = launch.runHome(launcher, ['session', '--home', where.home], {named, dropped, failWith});
   if (r != null && r.problem != null) {
-    io.stderr.write(`ch-local session: ${r.share === true ? r.problem : `${r.problem}; nothing was started`}\n`);
+    io.stderr.write(`ch-local session: ${r.share === true || r.whole === true ? r.problem : `${r.problem}; nothing was started`}\n`);
     return 2;
   }
   return await r;
@@ -619,4 +620,4 @@ function run() {
 
 if (require.main === module) run();
 
-module.exports = {main, run, parseCommand, realIo, trustWhere, startOptions, FETCHES};
+module.exports = {main, run, parseCommand, realIo, trustWhere, startOptions, homeFlagProblem, FETCHES};
