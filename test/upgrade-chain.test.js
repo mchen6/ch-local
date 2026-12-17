@@ -455,8 +455,12 @@ async function oldClientIn(t, upgrade, {slow, whole}) {
       let first;
       try {
         first = restart();
-        // (asked in the moment of the hand-over, restart can end before the new daemon has given up)
-        for (let i = 0; slow && i < 6; i++) { t.diagnostic(`restart said, after ${Date.now() - before} ms: ${first.join(' / ')}`); await new Promise((r) => setTimeout(r, 4000)); first = restart(); }
+        // (asked in the moment of the hand-over, restart can end without the new daemon's answer: its give-up is waited for)
+        if (slow) {
+          t.diagnostic(`the first restart ended well after ${Date.now() - before} ms: ${first.join(' / ')}`);
+          await until(() => read('failed.json') != null, 90000, 'the new daemon gave up');
+          throw new Error(`gave up ${Date.now() - before} ms after the first restart was asked for`);
+        }
       } catch (err) {
         // (what the user is left with: the open session, one opened now, a second restart, both again, one opened after)
         t.diagnostic(`restart failed after ${Date.now() - before} ms: ${err.message.slice(0, 600)}`);
