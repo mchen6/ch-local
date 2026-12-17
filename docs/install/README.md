@@ -35,10 +35,14 @@
    If it can write to your repositories (the usual `gh` login), answer N
    and paste a read-only token instead (fine-grained, with Actions read
    and Contents read; see [Credentials](claude-code.md#credentials)). Make
-   it under Settings → Developer settings → Personal access tokens →
-   Fine-grained tokens, for only the repositories you want triaged, with
-   Actions and Contents read-only. If an organization owns them, choose it
-   as the resource owner; it may have to approve the token first. If
+   it under your account's Settings → Developer settings → Personal access
+   tokens → Fine-grained tokens, for only the repositories you want triaged,
+   with Actions and Contents read-only. If an organization owns them, choose
+   it as the resource owner; it may have to approve the token first. A
+   fine-grained token belongs to one resource owner, your account or one
+   organization, and ch-access-github holds one token, so the repositories
+   pack 1 triages must all belong to that owner. An organization can also
+   forbid fine-grained tokens; then ask its owners. If
    it's a fine-grained token you made with just those rights, answering y
    is fine. Any time later, in your own terminal:
    `ch-local credentials add ch-access-github`.
