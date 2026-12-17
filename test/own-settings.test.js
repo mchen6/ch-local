@@ -276,3 +276,16 @@ test('the ceiling on an own module: a fixed value refuses, a confirm asks, an un
   assert.match(u.io.err, /cannot be trusted/);
   assert.strictEqual(fileValues(unt.home)['module.my-tool.units'], undefined);
 });
+
+test('status: an own module whose required setting has no value is not ready, named with the command that sets it', async () => {
+  const h = await installed();
+  // (the runtime's reader with its effective values: countinghouse 8.0.x's shape)
+  fs.writeFileSync(path.join(h.home, 'app', 'node_modules', 'countinghouse', 'lib', 'module-settings.js'), require('./module-settings-reader').READER);
+  require('../lib/module-values').resetForTests();
+  h.own({team: {type: 'string', maxLength: 20, required: true, title: 'Team'}});
+  const io = fakeIo({env: {COUNTINGHOUSE_HOME: h.home}});
+  assert.strictEqual(await require('../lib/packs-command').status({}, io), 0, io.err);
+  const line = (io.out.split('\n').find((l) => /^ {2}my-tool \(own, unpinned, /.test(l)) || '').replace(/^ +my-tool \(own, unpinned, [0-9a-f]+\) +/, '');
+  const set = require('../lib/command-line').chLocal(h.where, 'settings set my-tool.team');
+  assert.strictEqual(line, `not ready: needs my-tool.team (run \`${set}\` in your own terminal); tools: (none described)`, io.out);
+});

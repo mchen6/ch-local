@@ -145,13 +145,14 @@ test('a value over 64 characters is recorded cut, with the SHA-256 of the whole'
   assert.strictEqual(fileValues(home)[STORED('note')], long);
 });
 
-test('with no runtime reader installed, a module setting is refused, saying how to get one', async () => {
+test('with no runtime reader installed, a module setting is refused, saying how to repair it', async () => {
   const home = await installed({reader: false});
   const r = await cli(home, ['settings', 'set', 'ch-pack-ci-failure-triage.units', 'imperial']);
   assert.strictEqual(r.code, 2);
   // (the home's launcher, which the install wrote: lib/command-line.js)
-  const upgrade = require('../lib/command-line').chLocal(require('../lib/home').layout({COUNTINGHOUSE_HOME: home}), 'upgrade');
-  assert.ok(r.io.err.includes(`the installed countinghouse cannot check a module's setting: run \`${upgrade}\``), r.io.err);
+  const again = require('../lib/command-line').chLocal(require('../lib/home').layout({COUNTINGHOUSE_HOME: home}), 'install');
+  assert.ok(r.io.err.includes(`the installed countinghouse can't check a module's settings, so nothing was changed; install ch-local again to repair it (\`${again}\`)\n`), r.io.err);
+  assert.doesNotMatch(r.io.err, / upgrade`/);
 });
 
 // L3 (#413 section 4.3): the outside-edits check learns module.* and
@@ -424,3 +425,31 @@ test('settings modules <scenario>: a module two installed packs list is listed o
   assert.strictEqual(none.io.out, 'ch-pack-other and the modules it calls declare no settings\n');
 });
 
+
+test('with nothing installed, a module setting is refused with install\'s own advice, naming only the packs pinned; the listing with no reader does not say nothing was changed', async () => {
+  // (the packs named: those the release pins, as install --pack checks them; one, then two)
+  const two = require('./install-helpers').release().allow;
+  const one = {...two, packs: {'ci-failure-triage': two.packs['ci-failure-triage']}};
+  const fresh = async (allow) => {
+    const home = tmp('ch-home-');
+    const io = Object.assign(fakeIo({env: {COUNTINGHOUSE_HOME: home}}), {interactive: false, release: allow});
+    const code = await main(['settings', 'set', 'ch-pack-ci-failure-triage.units', 'imperial'], io);
+    assert.strictEqual(code, 2);
+    assert.doesNotMatch(io.err, /install ch-local again/);
+    return {err: io.err, cmd: (args) => require('../lib/command-line').chLocal(require('../lib/home').layout({COUNTINGHOUSE_HOME: home}), args)};
+  };
+  const a = await fresh(one);
+  assert.ok(a.err.includes(`nothing is installed here yet: run \`${a.cmd('install --pack ci-failure-triage')}\`; nothing was changed\n`), a.err);
+  const b = await fresh(two);
+  assert.ok(b.err.includes(`nothing is installed here yet: run \`${b.cmd('install --pack ci-failure-triage')}\` (or \`--pack other\`); nothing was changed\n`), b.err);
+  // (a pack listed but not pinned is never named)
+  const unpinned = {...two, pins: Object.fromEntries(Object.entries(two.pins).filter(([m]) => m !== '@countinghouse/ch-step-other'))};
+  const c = await fresh(unpinned);
+  assert.doesNotMatch(c.err, /--pack other/);
+  const h = await installed({reader: false});
+  const l = await cli(h, ['settings', 'modules']);
+  assert.strictEqual(l.code, 2);
+  const again = require('../lib/command-line').chLocal(require('../lib/home').layout({COUNTINGHOUSE_HOME: h}), 'install');
+  assert.ok(l.io.err.includes(`the installed countinghouse can't check a module's settings; install ch-local again to repair it (\`${again}\`)\n`), l.io.err);
+  assert.doesNotMatch(l.io.err, /nothing was changed/);
+});
