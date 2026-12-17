@@ -620,4 +620,4 @@ function run() {
 
 if (require.main === module) run();
 
-module.exports = {main, run, parseCommand, realIo, trustWhere, startOptions, homeFlagProblem, FETCHES};
+module.exports = {main, run, parseCommand, realIo, trustWhere, startOptions, FETCHES};

@@ -117,10 +117,33 @@ test('the plugin\'s entry, and ch-local session from outside the home: the same,
   }
 });
 
-test('start --home, as the shim runs it: its own first check says the same', () => {
-  const {homeFlagProblem} = require('../bin/ch-local');
-  assert.strictEqual(homeFlagProblem('C:\\h', 'its access list could not be read (ETIMEDOUT)'), NO_ANSWER('C:\\h', 'nothing was started'));
-  assert.strictEqual(homeFlagProblem('C:\\h', 'it is owned by S-1-5-21-7, not this user'), '--home C:\\h: it is owned by S-1-5-21-7, not this user');
+test('start --home, as the shim runs it: its own first check says the same; any other why as before', () => {
+  const homeLib = require('../lib/home');
+  const {startOptions} = require('../bin/ch-local');
+  const home = tmpHome();
+  const real = homeLib.homeOwnershipProblem;
+  const said = () => startOptions(['--stdio', '--own-runtime', '--home', home]).problem;
+  try {
+    homeLib.homeOwnershipProblem = (dir) => real(dir, 'win32', {fileAcl: late});
+    assert.strictEqual(said(), NO_ANSWER(home, 'nothing was started'));
+    homeLib.homeOwnershipProblem = () => 'it is owned by S-1-5-21-7, not this user';
+    assert.strictEqual(said(), `--home ${home}: it is owned by S-1-5-21-7, not this user`);
+  } finally {
+    homeLib.homeOwnershipProblem = real;
+    fs.rmSync(home, {recursive: true, force: true});
+  }
+});
+
+test('the daemon\'s own first check: said the same, and nothing is written into a home not yet found this user\'s', async() => {
+  const home = tmpHome();
+  try {
+    const io = Object.assign(daemonIo(home), {platform: 'win32', winAcl: {fileAcl: late}});
+    assert.strictEqual(await require('../lib/daemon').daemon({home}, io, {run: () => assert.fail('no runtime is begun')}), 2);
+    assert.ok(io.err.includes(`ch-local daemon: ${NO_ANSWER(home, 'the shared runtime wasn\'t started')}\n`), io.err);
+    assert.deepStrictEqual(fs.readdirSync(home), []);
+  } finally {
+    fs.rmSync(home, {recursive: true, force: true});
+  }
 });
 
 test('install, and the commands that only report: said as no answer, with no repair and nothing about another user', () => {
