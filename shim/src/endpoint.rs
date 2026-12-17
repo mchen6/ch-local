@@ -19,11 +19,23 @@ use std::io::{self, Read, Write};
 use std::time::Duration;
 
 #[derive(Debug)]
-pub struct EndpointError(pub String);
+pub struct EndpointError {
+    pub why: String,
+    /// The socket is another account's: said as such, since trying again never helps.
+    pub other_owner: bool,
+    /// The socket's folder fails its trust check (a file the user can fix): its path, and what is wrong.
+    pub untrusted: Option<(String, String)>,
+}
+
+impl EndpointError {
+    fn new(why: String) -> EndpointError {
+        EndpointError { why, other_owner: false, untrusted: None }
+    }
+}
 
 impl fmt::Display for EndpointError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "daemon.json's socket: {}", self.0)
+        write!(f, "daemon.json's socket: {}", self.why)
     }
 }
 
@@ -66,20 +78,28 @@ mod imp {
     pub fn check(socket: &str) -> Result<Endpoint, EndpointError> {
         let path = Path::new(socket);
         if !path.is_absolute() {
-            return Err(EndpointError(format!("{socket} is not an absolute path")));
+            return Err(EndpointError::new(format!("{socket} is not an absolute path")));
         }
         // the limit counts the terminating NUL
         if socket.len() >= LIMIT {
-            return Err(EndpointError(format!("{socket} is longer than this platform's {LIMIT}-byte limit")));
+            return Err(EndpointError::new(format!("{socket} is longer than this platform's {LIMIT}-byte limit")));
         }
-        let dir = path.parent().ok_or_else(|| EndpointError(format!("{socket} has no directory")))?;
-        trust::check_dir(dir).map_err(|e| EndpointError(e.to_string()))?;
-        let m = fs::symlink_metadata(path).map_err(|e| EndpointError(format!("{socket} cannot be read ({e})")))?;
+        let dir = path.parent().ok_or_else(|| EndpointError::new(format!("{socket} has no directory")))?;
+        trust::check_dir(dir).map_err(|e| {
+            let untrusted =
+                (e.kind == trust::TrustKind::Refused).then(|| (e.path.display().to_string(), e.why.clone()));
+            EndpointError { untrusted, ..EndpointError::new(e.to_string()) }
+        })?;
+        let m = fs::symlink_metadata(path).map_err(|e| EndpointError::new(format!("{socket} cannot be read ({e})")))?;
         if !m.file_type().is_socket() {
-            return Err(EndpointError(format!("{socket} is not a socket")));
+            return Err(EndpointError::new(format!("{socket} is not a socket")));
         }
         if m.uid() != rustix::process::geteuid().as_raw() {
-            return Err(EndpointError(format!("{socket} is owned by uid {}, not this user", m.uid())));
+            return Err(EndpointError {
+                why: format!("{socket} is owned by uid {}, not this user", m.uid()),
+                other_owner: true,
+                untrusted: None,
+            });
         }
         Ok(Endpoint(path.to_path_buf()))
     }
@@ -115,7 +135,7 @@ mod imp {
         if pipe_name_ok(socket) {
             Ok(Endpoint(socket.to_string()))
         } else {
-            Err(EndpointError(format!("{socket} is not \\\\.\\pipe\\countinghouse-<32 hex>")))
+            Err(EndpointError::new(format!("{socket} is not \\\\.\\pipe\\countinghouse-<32 hex>")))
         }
     }
 

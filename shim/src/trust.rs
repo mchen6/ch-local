@@ -29,6 +29,11 @@ pub enum TrustKind {
     Refused,
 }
 
+/// What a check says when Windows couldn't tell who this user is (its own words follow), and when it couldn't read an
+/// access list: no cause the user can fix, said as such (business's words, 12-17).
+pub const NO_SID: &str = "this user's SID cannot be read";
+pub const NO_ACL: &str = "its access list could not be read";
+
 #[derive(Debug)]
 pub struct TrustError {
     pub path: PathBuf,
@@ -320,9 +325,8 @@ mod windows {
         if !dir && !m.is_file() {
             return Err(refuse(path, "it is not a regular file"));
         }
-        let user =
-            win_ffi::current_user_sid().map_err(|e| refuse(path, format!("this user's SID cannot be read ({e})")))?;
-        let acl = win_ffi::file_acl(f).map_err(|_| refuse(path, "its access list could not be read"))?;
+        let user = win_ffi::current_user_sid().map_err(|e| refuse(path, format!("{} ({e})", super::NO_SID)))?;
+        let acl = win_ffi::file_acl(f).map_err(|_| refuse(path, super::NO_ACL))?;
         let aces: Vec<Ace<'_>> = acl
             .rules
             .iter()
